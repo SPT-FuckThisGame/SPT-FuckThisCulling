@@ -1,0 +1,106 @@
+<Solution>
+  <Project Path="src/FuckThisCulling/FuckThisCulling.csproj" />
+  <Folder Name="/tests/" />
+  <Folder Name="/tests/analysis/">
+    <File Path="tests/analysis/AnalyzeAuditPopulation.py" />
+    <File Path="tests/analysis/AnalyzeRuntimeMetrics.py" />
+    <File Path="tests/analysis/AuditIncrementalCsv.mjs" />
+    <File Path="tests/analysis/TestAnalyzeAuditPopulation.py" />
+  </Folder>
+  <Folder Name="/tests/fixtures/">
+    <File Path="tests/fixtures/AuditPopulationFixture.cs" />
+    <File Path="tests/fixtures/BoundedCoverageFixture.cs" />
+    <File Path="tests/fixtures/BudgetQueueFixture.cs" />
+    <File Path="tests/fixtures/BundleFixture.cs" />
+    <File Path="tests/fixtures/BundleFixtureStatus.cs" />
+    <File Path="tests/fixtures/CensusSmokeFixture.cs" />
+    <File Path="tests/fixtures/ChunkedHandoffFixture.cs" />
+    <File Path="tests/fixtures/ClassificationActionsCpuFixture.cs" />
+    <File Path="tests/fixtures/ColdRecoveryFixture.cs" />
+    <File Path="tests/fixtures/ConfirmationScheduleCpuFixture.cs" />
+    <File Path="tests/fixtures/ConsumerFixture.cs" />
+    <File Path="tests/fixtures/CoverageGeometryFixture.cs" />
+    <File Path="tests/fixtures/CoverageHookFixture.cs" />
+    <File Path="tests/fixtures/DetailPolicyCpuFixture.cs" />
+    <File Path="tests/fixtures/DisplayPixelSpaceCpuFixture.cs" />
+    <File Path="tests/fixtures/DistantDetailGpuFixture.cs" />
+    <File Path="tests/fixtures/DistantDetailGpuStatus.cs" />
+    <File Path="tests/fixtures/FreezeFixture.cs" />
+    <File Path="tests/fixtures/GpuChangeChainCpuFixture.cs" />
+    <File Path="tests/fixtures/GpuWordChangesFixture.cs" />
+    <File Path="tests/fixtures/GpuWordChangesStatus.cs" />
+    <File Path="tests/fixtures/IncrementalMotionCpuFixture.cs" />
+    <File Path="tests/fixtures/MotionPacketCpuFixture.cs" />
+    <File Path="tests/fixtures/NativeTimingFixture.cs" />
+    <File Path="tests/fixtures/OverlayHistoryFixture.cs" />
+    <File Path="tests/fixtures/OwnershipFixture.cs" />
+    <File Path="tests/fixtures/PcDesiredSeedFixture.cs" />
+    <File Path="tests/fixtures/PcDynamicGridFixture.cs" />
+    <File Path="tests/fixtures/PcLightChunkedFixture.cs" />
+    <File Path="tests/fixtures/PcLightHandoffFixture.cs" />
+    <File Path="tests/fixtures/QueryCadenceCpuFixture.cs" />
+    <File Path="tests/fixtures/RuntimeMetricsEngineFixture.cs" />
+    <File Path="tests/fixtures/RuntimeMetricsRecorderFixture.cs" />
+    <File Path="tests/fixtures/ShadowPolicyCpuFixture.cs" />
+    <File Path="tests/fixtures/SiblingShadowCpuFixture.cs" />
+    <File Path="tests/fixtures/SmallObjectGpuFixture.cs" />
+    <File Path="tests/fixtures/SmallObjectGpuStatus.cs" />
+    <File Path="tests/fixtures/StagedEngineNativeFixture.cs" />
+    <File Path="tests/fixtures/StagedRangeCpuFixture.cs" />
+    <File Path="tests/fixtures/StagedRuntimeGpuFixture.cs" />
+    <File Path="tests/fixtures/StagedSnapshotGpuFixture.cs" />
+    <File Path="tests/fixtures/StagedSnapshotGpuStatus.cs" />
+    <File Path="tests/fixtures/StartupPreparationFixture.cs" />
+    <File Path="tests/fixtures/StartupVisibilityCpuFixture.cs" />
+    <File Path="tests/fixtures/TargetedCacheCpuFixture.cs" />
+    <File Path="tests/fixtures/TinyHoleSparseCpuFixture.cs" />
+    <File Path="tests/fixtures/VisibilityStabilityCacheFixture.cs" />
+    <File Path="tests/fixtures/VisibilityStabilityCpuFixture.cs" />
+  </Folder>
+  <Folder Name="/tests/measurement/">
+    <File Path="tests/measurement/CaptureMeasurementView.cs" />
+    <File Path="tests/measurement/DisposeMeasurementPlugin.cs" />
+    <File Path="tests/measurement/EnterPlayTrace.cs" />
+    <File Path="tests/measurement/FinishMeasurementEditor.cs" />
+    <File Path="tests/measurement/LoadMeasurementPlugin.cs" />
+    <File Path="tests/measurement/MeasurementCaptureStatus.cs" />
+    <File Path="tests/measurement/MeasurementOverheadStatus.cs" />
+    <File Path="tests/measurement/MeasurementRaidStatus.cs" />
+    <File Path="tests/measurement/PrepareCaptureEnvironment.cs" />
+    <File Path="tests/measurement/RaidReadyTrace.cs" />
+    <File Path="tests/measurement/RunMeasurementCapture.cs" />
+    <File Path="tests/measurement/RunMeasurementOverhead.cs" />
+    <File Path="tests/measurement/StopOwnedMeasurementRaid.cs" />
+  </Folder>
+  <Folder Name="/tests/perf/">
+    <File Path="tests/perf/DistantDetailEnvelopeFixture.cs" />
+    <File Path="tests/perf/GpuOptionCpuProbe.cs" />
+    <File Path="tests/perf/StagedDecodePerfCpu.cs" />
+  </Folder>
+  <Folder Name="/tests/tools/">
+    <File Path="tests/tools/OverlayPreview.cs" />
+    <File Path="tests/tools/OverlayPreviewCapture.cs" />
+    <File Path="tests/tools/OverlayPreviewClose.cs" />
+  </Folder>
+  <Folder Name="/scripts/">
+    <File Path="scripts/Build.ps1" />
+    <File Path="scripts/Build-Assets.ps1" />
+    <File Path="scripts/Invoke-Bridge.ps1" />
+    <File Path="scripts/Run-Fixtures.ps1" />
+  </Folder>
+  <Folder Name="/docs/">
+    <File Path="docs/architecture.md" />
+    <File Path="docs/development.md" />
+    <File Path="docs/history.md" />
+    <File Path="docs/known-issues.md" />
+    <File Path="docs/migration.md" />
+  </Folder>
+  <Folder Name="/Solution Items/">
+    <File Path="README.md" />
+    <File Path="AGENTS.md" />
+    <File Path="LICENSE" />
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Build.targets" />
+    <File Path="Directory.Build.local.props.example" />
+  </Folder>
+</Solution>

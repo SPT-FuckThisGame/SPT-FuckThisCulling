@@ -1,0 +1,96 @@
+// CPU-only reflection fixture. No rendering, GPU work or lifecycle hooks.
+const string root="@@REPO@@";
+const BindingFlags flags=BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance;
+Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");
+var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
+var engineType=assembly.GetType("FuckThisCulling.VisibilityEngine",true);
+var pluginType=assembly.GetType("FuckThisCulling.Plugin",true);
+var entryType=engineType.GetNestedType("Entry",BindingFlags.NonPublic);
+var boxType=engineType.GetNestedType("Box",BindingFlags.NonPublic);
+var slotType=engineType.GetNestedType("Slot",BindingFlags.NonPublic);
+object Empty(Type type)=>System.Runtime.Serialization.FormatterServices.GetUninitializedObject(type);
+void Set(object obj,string name,object value)=>obj.GetType().GetField(name,flags).SetValue(obj,value);
+object Get(object obj,string name)=>obj.GetType().GetField(name,flags).GetValue(obj);
+object Call(object obj,string name,params object[] args)=>obj.GetType().GetMethod(name,flags).Invoke(obj,args);
+int checks=0;void Check(bool value,string message){checks++;if(!value)throw new Exception("Budget queue fixture: "+message);}
+var genericEntry=AppDomain.CurrentDomain.GetAssemblies().Select(a=>a.GetType("BepInEx.Configuration.ConfigEntry`1")).First(t=>t!=null);
+var host=Empty(pluginType);var engine=Empty(engineType);
+object Config<T>(string name,T value){var config=Empty(genericEntry.MakeGenericType(typeof(T)));Set(config,"_typedValue",value);Set(host,name,config);return config;}
+Config("KeepShadows",true);Config("StableQueries",1);Config("CoverJitterCycle",false);
+var hideBudget=Config("HideBudget",1);Config("DisabledCheckBudget",2);
+Set(engine,"host",host);Set(engine,"pendingHead",-1);Set(engine,"pendingTail",-1);Set(engine,"budgetFrame",-1);
+Set(engine,"generation",1);Set(engine,"admissionToken",-1);
+foreach(string name in new[]{"owned","desired","retry","waiting","dynamicEntries"})Set(engine,name,new List<int>());
+foreach(string name in new[]{"Suppressed","InFrustum","AlreadyDisabled"})Set(engine,name,new int[3]);
+Set(engine,"applyQueue",new int[4]);Set(engine,"slots",Array.CreateInstance(slotType,0));
+var cache=Activator.CreateInstance(assembly.GetType("FuckThisCulling.VisibilityDeltaCache"),flags,null,new object[]{4},null);Set(engine,"deltaCache",cache);
+var entries=(System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(entryType));Set(engine,"entries",entries);
+var boxes=Array.CreateInstance(boxType,4);Set(engine,"boxes",boxes);
+var objects=new List<GameObject>();var renderers=new List<MeshRenderer>();var data=new uint[5];
+int Pending()=>(int)Get(engine,"pendingCount");
+bool Owned(int index)=>(bool)Get(entries[index],"owned");
+void NewFrame()=>Set(engine,"budgetFrame",-1);
+void Consume(uint packed,bool debug=false){data[4]=packed;Call(engine,"ConsumeData",data,debug);}
+void Reset(){Call(engine,"RestoreAll");Call(engine,"ResetClassification");Set(engine,"retained",null);NewFrame();foreach(var renderer in renderers)renderer.enabled=true;}
+void Queue(int index){Call(engine,"AddDesired",index);Set(entries[index],"admitted",true);Call(engine,"QueueHide",index);Set(engine,"reapplyDesired",false);}
+try
+{
+    for(int i=0;i<4;i++)
+    {
+        var go=new GameObject("FuckThisCulling budget CPU renderer "+i);objects.Add(go);var renderer=go.AddComponent<MeshRenderer>();renderers.Add(renderer);
+        renderer.shadowCastingMode=UnityEngine.Rendering.ShadowCastingMode.On;
+        var entry=Activator.CreateInstance(entryType,true);Set(entry,"renderer",renderer);Set(entry,"kind",(byte)0);entries.Add(entry);
+        var box=Activator.CreateInstance(boxType);Set(box,"valid",1u);boxes.SetValue(box,i);
+    }
+    Consume(0x01010101);
+    Check(((List<int>)Get(engine,"owned")).Count==1&&Pending()==0&&((List<int>)Get(engine,"waiting")).Count==3,"one hide; three mature admissions remain scheduled under shared budget");
+    long writes=(long)Get(engine,"StateWrites");
+    for(int i=0;i<8;i++)Consume(0x01010101);
+    Check((long)Get(engine,"StateWrites")==writes&&Pending()==0&&((List<int>)Get(engine,"waiting")).Count==3,"same-frame repeated consumption cannot exceed admission/hide budget");
+    int first=((List<int>)Get(engine,"waiting"))[0],next=((List<int>)Get(engine,"waiting"))[1];
+    uint visible=0x01010101u&~(255u<<(first*8));Consume(visible);
+    Check(!(bool)Get(entries[first],"waiting")&&((List<int>)Get(engine,"waiting")).Count==2,"new visible classification cancels mature admission immediately");
+    uint uncertain=visible&~(255u<<(next*8));uncertain|=2u<<(next*8);Consume(uncertain);
+    Check(!(bool)Get(entries[next],"waiting")&&((List<int>)Get(engine,"waiting")).Count==1,"new uncertain classification cancels next mature admission immediately");
+    int survivor=((List<int>)Get(engine,"waiting"))[0];NewFrame();Consume(uncertain);
+    Check(Owned(survivor)&&Pending()==0&&((List<int>)Get(engine,"waiting")).Count==0,"remaining mature candidate drains on next simulated frame");
+
+    Reset();Queue(0);Queue(1);Queue(2);Call(engine,"CancelHide",1,false);
+    Check((int)Get(engine,"pendingHead")==0&&(int)Get(entries[0],"pendingNext")==2&&(int)Get(entries[2],"pendingPrevious")==0,"middle cancellation preserves intrusive FIFO links");
+    Set(entries[0],"version",(int)Get(entries[0],"version")+1);Call(engine,"PumpSuppression",false);
+    Check(!Owned(0)&&Pending()==1&&(int)Get(engine,"pendingHead")==2,"version mismatch discards queued stale head within budget");
+    Set(engine,"generation",2);NewFrame();Call(engine,"PumpSuppression",false);
+    Check(!Owned(2)&&Pending()==0,"generation mismatch discards stale queue without hide");
+
+    Reset();Queue(0);Queue(1);Call(engine,"PumpSuppression",true);
+    Check(Pending()==0&&((List<int>)Get(engine,"owned")).Count==0,"debug clears queued suppression");
+    Queue(0);Queue(1);Call(engine,"ResetClassification");
+    Check(Pending()==0&&(int)Get(engine,"pendingHead")==-1&&(int)Get(engine,"pendingTail")==-1,"classification reset clears queue and endpoints");
+    Queue(0);Call(engine,"RestoreAll");Check(Pending()==0,"full restore clears queued suppression");
+    Queue(0);var freezeSlot=Activator.CreateInstance(slotType,true);Set(freezeSlot,"token",50);Set(engine,"retained",freezeSlot);Set(engine,"applied",true);
+    Call(engine,"ToggleFreeze");Check(Pending()==0&&(bool)engineType.GetProperty("Frozen",flags).GetValue(engine),"freeze clears pending queue");
+    Call(engine,"ToggleFreeze");Check(!(bool)engineType.GetProperty("Frozen",flags).GetValue(engine),"resume restores normal state");
+
+    Reset();Set(hideBudget,"_typedValue",4);foreach(var renderer in renderers)renderer.enabled=false;Consume(0x01010101);
+    Check(((List<int>)Get(engine,"retry")).Count==4&&Pending()==0,"native-disabled entries move to status-only retry set");
+    writes=(long)Get(engine,"StateWrites");NewFrame();Set(engine,"ExternalDisabledChecks",0);
+    foreach(var entry in entries)Set(entry,"nextStatusCheck",-1f);
+    for(int i=0;i<20;i++)Consume(0x01010101);
+    Check((long)Get(engine,"StateWrites")==writes&&(int)Get(engine,"ApplyOperations")==0,"repeated native-disabled entries produce no writes or apply operations");
+    Check((int)Get(engine,"statusChecks")==2&&(int)Get(engine,"ExternalDisabledChecks")<=2,"status checks remain bounded across repeated same-frame callbacks");
+    Set(hideBudget,"_typedValue",1);renderers[0].enabled=true;Set(entries[0],"nextStatusCheck",-1f);Set(engine,"retryCursor",((List<int>)Get(engine,"retry")).IndexOf(0));NewFrame();Call(engine,"PumpSuppression",false);
+    Check(Owned(0)&&!((bool)Get(entries[0],"retry")),"native re-enable returns through suppression queue and acquires ownership");
+
+    Reset();Consume(0);Call(cache,"Invalidate",2);Consume(0);
+    Check((int)cache.GetType().GetProperty("ChangedCount",flags).GetValue(cache)==1,"invalidating unchanged raw state re-emits one lane");
+    Check(((int[])Get(cache,"ChangedIndices"))[0]==2&&((byte[])Get(cache,"CurrentStates"))[0]==0&&((byte[])Get(cache,"PreviousStates"))[0]==255,"invalidated lane carries correct index and fresh previous-state sentinel");
+    var dynamicIndices=(List<int>)Get(engine,"dynamicEntries");dynamicIndices.Add(0);dynamicIndices.Add(1);
+    var slot=Activator.CreateInstance(slotType,true);Set(slot,"data",new uint[]{0,0,0,0,0x01010101});
+    Set(slot,"entryVersions",new[]{(int)Get(entries[0],"version"),(int)Get(entries[1],"version")-1,0,0});
+    Call(engine,"ValidateCoverageResult",slot);uint masked=((uint[])Get(slot,"data"))[4];
+    Check((masked&3)==1&&((masked>>8)&3)==2,"matching incarnation retained and mismatched dynamic incarnation becomes uncertain");
+    Check(((masked>>16)&0xffff)==0x0101,"version masking preserves unrelated lanes");
+    var result="BUDGET_QUEUE_FIXTURE_PASS checks="+checks+"; hide budgets, FIFO cancellation, stale versions/generations, debug/freeze/reset, bounded native-disabled checks, re-enable, forced deltas and dynamic result masking. CPU-only; no rendering or performance claim.";
+    System.IO.File.WriteAllText("@@OUT@@/budget-queue-fixture-"+assembly.GetName().Version.ToString(3)+".txt",result);return result;
+}
+finally{Call(engine,"RestoreAll");foreach(var go in objects)Object.DestroyImmediate(go);}

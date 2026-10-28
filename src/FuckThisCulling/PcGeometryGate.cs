@@ -1,0 +1,925 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using Koenigz.PerfectCulling;
+using Koenigz.PerfectCulling.EFT;
+using Unity.Jobs;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace FuckThisCulling
+{
+    // Main-thread only. The caller must restore its own HiZ flags before any gate transition.
+    internal sealed class PcGeometryGate
+    {
+        internal readonly HashSet<Renderer> Owned = new HashSet<Renderer>();
+        internal readonly HashSet<Renderer> Proxies = new HashSet<Renderer>();
+        internal readonly List<ShadowLodGroup> ShadowGroups = new List<ShadowLodGroup>();
+        internal readonly HashSet<Renderer> ShadowLods = new HashSet<Renderer>();
+
+        internal sealed class ShadowLodGroup
+        {
+            internal readonly HashSet<Renderer> Details = new HashSet<Renderer>();
+            internal readonly HashSet<Renderer> Shadows = new HashSet<Renderer>();
+            internal bool SwitcherChildren, Suppressed;
+        }
+        internal bool IsOff => snapshot != null;
+        internal string Status { get; private set; } = "PC geometry gate not discovered";
+
+        private const BindingFlags Fields = BindingFlags.Public | BindingFlags.NonPublic |
+                                            BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+        private readonly HashSet<Renderer> details = new HashSet<Renderer>();
+        private readonly HashSet<Renderer> startupHidden = new HashSet<Renderer>();
+        private readonly Dictionary<Renderer,bool> desiredVisibility = new Dictionary<Renderer,bool>();
+        private Camera decodeCamera;
+        private double seedWaitStart=double.NaN,seedWaited;
+        private bool desiredSeedRequested,useDesiredSeed;
+        private string seedFallback="decode readiness not observed";
+        private long seedDecodeGeneration;
+        private int seedCell=-1,seedGroupsVisible,seedGroupsTotal;
+
+        internal void ObserveGameplayCamera(Camera camera)
+        {
+            if(camera==null||ReferenceEquals(camera,decodeCamera))return;
+            dynamicGrid.Observe();
+            var layout=preparedLayout??new Layout();
+            var samplers=preparedSamplers??Resources.FindObjectsOfTypeAll<PerfectCullingCrossSceneSampler>();
+            foreach(var sampler in samplers)
+                if(SceneObject(sampler)&&layout.RecomputeJob.GetValue(sampler) is JobHandle pending&&!pending.IsCompleted)return;
+            foreach(var sampler in samplers)if(SceneObject(sampler))Complete(sampler,layout.RecomputeJob);
+            decodeCamera=camera;seedWaitStart=double.NaN;desiredSeedRequested=false;
+            PcDynamicGridPassthrough.NewObserver();
+            // A stationary spawn camera may already have selected this cell before observation began.
+            // Invalidate only the native cell cache: its next ordinary job must decode it again.
+            PerfectCullingCrossSceneSampler.SetCullingCellLocked(null);
+        }
+
+        internal static bool SeedWaitDecision(bool ready,double waited)=>ready||waited>=5d;
+        internal bool SeedReady(double now,Camera camera,double windowStart)
+        {
+            if(double.IsNaN(seedWaitStart))seedWaitStart=double.IsNaN(windowStart)?now:windowStart;
+            seedWaited=Math.Max(0d,now-seedWaitStart);
+            bool decoded=PcDynamicGridPassthrough.DesiredReady(camera.transform.position,out seedDecodeGeneration,out seedCell,out seedFallback);
+            bool ready=ReferenceEquals(camera,decodeCamera)&&decoded;
+            if(!ReferenceEquals(camera,decodeCamera))seedFallback="gameplay camera not active";
+            if(ready&&preparedComponents!=null)
+                foreach(var component in preparedComponents)
+                {
+                    if(!SceneObject(component)||!component.AllowAdaptiveGridMapping)continue;
+                    lock(preparedLayout.VisibilityLock.GetValue(component))
+                        if(!PcDynamicGridPassthrough.GroupDecoded(component,(int)preparedLayout.GroupCounter.GetValue(component)))
+                        { ready=false;seedFallback="cross-scene group has no matching completed decode";break; }
+                }
+            desiredSeedRequested=ready;
+            return SeedWaitDecision(ready,seedWaited);
+        }
+        private Snapshot snapshot;
+        private readonly PcDynamicGridPassthrough dynamicGrid = new PcDynamicGridPassthrough();
+        Snapshot preparedSnapshot;
+        Layout preparedLayout;
+        PerfectCullingCamera[] preparedCameras;
+        PerfectCullingCrossSceneSampler[] preparedSamplers;
+        PerfectCullingCrossSceneGroup[] preparedComponents;
+        ScreenDistanceSwitcher[] preparedSwitchers;
+        readonly List<PerfectCullingBakeGroup> preparedGroups=new List<PerfectCullingBakeGroup>();
+        readonly HashSet<CullingObject> preparedLights=new HashSet<CullingObject>();
+        int preparedGeneration=-1;
+        internal static int TopologyGeneration { get; private set; }
+        internal static string TopologyMutationSource { get; private set; }="explicit topology invalidation";
+        static readonly HashSet<PerfectCullingBakeGroup> mapGroups=new HashSet<PerfectCullingBakeGroup>();
+        static PcGeometryGate activeGate;
+        internal static void TopologyChanged() { unchecked { TopologyGeneration++; } }
+        internal static void RecordTopologyMutation(object instance,string method)
+        {
+            // CullingObject/light/player lifetimes do not change baked map membership.
+            // Camera writers are journalled but stay live: Update feeds the dynamic grid's observation point.
+            if(instance is PerfectCullingCamera writer)
+            {
+                if(activeGate?.snapshot!=null&&SceneObject(writer))
+                {
+                    var saved=activeGate.snapshot;
+                    if(!saved.Writers.ContainsKey(writer))saved.Writers.Add(writer,writer.enabled);
+                    Complete(writer,activeGate.preparedLayout.CameraJob);
+                }
+                return;
+            }
+            if(instance is PerfectCullingBakeGroup group)
+            {
+                if(!mapGroups.Contains(group)&&!MapGroup(group))return;
+                string example="previously registered group (no surviving map renderer)";
+                foreach(var renderer in group.renderers??Array.Empty<Renderer>())
+                    if(MapComponent(renderer)){example=CoverageLifecycle.Describe(renderer);break;}
+                TopologyMutationSource=group.GetType().Name+"."+method+": "+example;
+            }
+            else if(instance is Component component&&
+                (component is PerfectCullingCrossSceneSampler||component is PerfectCullingCrossSceneGroup||component is ScreenDistanceSwitcher)&&MapComponent(component))
+                TopologyMutationSource=CoverageLifecycle.Describe(component)+"."+method;
+            else return;
+            TopologyChanged();
+        }
+        static bool MapComponent(Component component)=>SceneObject(component)&&
+            VisibilityEngine.StartupPreparation.LocationScene(component.gameObject.scene)&&component.GetComponentInParent<EFT.Player>(true)==null;
+        static bool MapGroup(PerfectCullingBakeGroup group)
+        {
+            foreach(var renderer in group.renderers??Array.Empty<Renderer>())if(MapComponent(renderer))return true;
+            foreach(var content in group.RuntimeGroupData??Array.Empty<PerfectCullingBakeGroup.RuntimeGroupContent>())
+                if(MapComponent(content.Renderer))return true;
+            return false;
+        }
+        internal bool TopologyValid=>preparedLayout!=null&&preparedGeneration==TopologyGeneration;
+        internal double PauseDrainMs,SnapshotMs,LightsMs,ReconcileMs;
+        internal void ReserveHandoffRenderers(int candidates,int shadows)
+        {
+            preparedSnapshot?.Renderers.EnsureCapacity(Owned.Count+candidates+shadows);
+        }
+        internal void ForgetTopology()
+        {
+            if(IsOff)return;
+            preparedLayout=null;preparedCameras=null;preparedSamplers=null;preparedComponents=null;preparedSwitchers=null;
+            preparedGeneration=-1;Owned.Clear();Proxies.Clear();details.Clear();ShadowGroups.Clear();ShadowLods.Clear();
+            preparedGroups.Clear();preparedLights.Clear();
+            desiredVisibility.Clear();decodeCamera=null;seedWaitStart=double.NaN;desiredSeedRequested=useDesiredSeed=false;
+            dynamicGrid.StopObserving();
+            mapGroups.Clear();
+            preparedSnapshot=null;startupHidden.Clear();
+            Owned.TrimExcess();Proxies.TrimExcess();details.TrimExcess();ShadowLods.TrimExcess();startupHidden.TrimExcess();
+            ShadowGroups.TrimExcess();preparedGroups.TrimExcess();preparedLights.TrimExcess();
+        }
+
+        private struct Flags
+        {
+            internal bool Enabled, Forced;
+            internal ShadowCastingMode Shadow;
+            internal bool ShadowCaptured;
+        }
+
+        private sealed class Snapshot
+        {
+            internal readonly Dictionary<Behaviour,bool> Writers;
+            internal readonly Dictionary<Renderer,Flags> Renderers;
+            internal readonly Dictionary<PerfectCullingBakeGroup,bool> Groups;
+            internal readonly Dictionary<CullingObject,bool> LightAutocull;
+            internal readonly HashSet<CullingObject> WrittenLights;
+            internal bool WorkerDisabled,SwitchersAllowed;
+            internal Snapshot():this(0,0,0,0) { }
+            internal Snapshot(int writers,int renderers,int groups,int lights)
+            {
+                Writers=new Dictionary<Behaviour,bool>(writers);Renderers=new Dictionary<Renderer,Flags>(renderers);
+                Groups=new Dictionary<PerfectCullingBakeGroup,bool>(groups);LightAutocull=new Dictionary<CullingObject,bool>(lights);
+                WrittenLights=new HashSet<CullingObject>(lights);
+            }
+        }
+
+        private static class NativeLightLayout
+        {
+            internal static readonly FieldInfo Worker = RequireField(typeof(CullingObject), "_setComponentsEnabledWorker", typeof(IEnumerator));
+        }
+
+        private sealed class Layout
+        {
+            internal readonly FieldInfo Threads = RequireField(typeof(PerfectCullingCrossSceneSampler), "_workThreads", typeof(Thread[]));
+            internal readonly FieldInfo AdaptiveTask = RequireField(typeof(PerfectCullingCrossSceneSampler), "_adaptiveGridUpdateTask", typeof(Task));
+            internal readonly FieldInfo CameraJob = RequireField(typeof(PerfectCullingCamera), "lastJobHandle", typeof(JobHandle?));
+            internal readonly FieldInfo WorkerJob = RequireField(typeof(PerfectCullingCrossSceneSampler), "_lastWorkerJob", typeof(JobHandle?));
+            internal readonly FieldInfo RecomputeJob = RequireField(typeof(PerfectCullingCrossSceneSampler), "_recomputeVisibilityJobHandle", typeof(JobHandle));
+            internal readonly FieldInfo Content = RequireField(typeof(PerfectCullingCrossSceneSampler), "_cullingGridContentSwitcher", typeof(CullingGridContentSwitcher), true);
+            internal readonly FieldInfo DynamicJob = RequireField(typeof(CullingGridContentSwitcher), "_dynamicVisibilityUpdateJobHandle", typeof(JobHandle));
+            internal readonly FieldInfo StaticJob = RequireField(typeof(CullingGridContentSwitcher), "_staticVisibilityJobUpdateHandle", typeof(JobHandle));
+            internal readonly FieldInfo SwitcherRenderers = RequireField(typeof(ScreenDistanceSwitcher), "_runtimeRenderers", typeof(Renderer[]));
+            internal readonly FieldInfo SwitcherDelegates = RequireField(typeof(ScreenDistanceSwitcher), "_runtimeDelegates", typeof(IBakedLODDelegate[]));
+            internal readonly FieldInfo GroupCounter = RequireField(typeof(PerfectCullingCrossSceneGroup), "int_0", typeof(int));
+            internal readonly FieldInfo VisibilityLock = RequireField(typeof(PerfectCullingCrossSceneGroup), "lockUpdateVisibilityQueues", typeof(object));
+
+            internal Layout()
+            {
+                // A new job/thread/task field means this gate no longer proves all writers are drained.
+                RequireWorkerLayout(typeof(PerfectCullingCamera), CameraJob);
+                RequireWorkerLayout(typeof(PerfectCullingCrossSceneSampler), Threads, AdaptiveTask, WorkerJob, RecomputeJob);
+                RequireWorkerLayout(typeof(CullingGridContentSwitcher), DynamicJob, StaticJob);
+            }
+        }
+
+        internal static bool SceneObject(Component component)
+        {
+            return component != null && component.gameObject.scene.IsValid() && component.gameObject.scene.isLoaded;
+        }
+
+
+        private static FieldInfo RequireField(Type type, string name, Type valueType, bool isStatic = false)
+        {
+            var field = type.GetField(name, Fields);
+            if (field == null || field.FieldType != valueType || field.IsStatic != isStatic)
+                throw new NotSupportedException("Unsupported PC layout: " + type.FullName + "." + name);
+            return field;
+        }
+
+        private static void RequireWorkerLayout(Type type, params FieldInfo[] expected)
+        {
+            foreach (var field in type.GetFields(Fields))
+            {
+                var t = field.FieldType;
+                bool worker = t == typeof(JobHandle) || t == typeof(JobHandle?) ||
+                              typeof(Task).IsAssignableFrom(t) || t == typeof(Thread) || t == typeof(Thread[]);
+                if (worker && !expected.Contains(field))
+                    throw new NotSupportedException("Unknown PC worker field: " + type.FullName + "." + field.Name);
+            }
+        }
+
+        private void Collect(PerfectCullingCrossSceneGroup[] groups, ScreenDistanceSwitcher[] switchers, Layout layout)
+        {
+            var work=CollectSteps(groups,switchers,layout);
+            while(work.MoveNext()) { }
+        }
+
+        private IEnumerator CollectSteps(PerfectCullingCrossSceneGroup[] groups, ScreenDistanceSwitcher[] switchers, Layout layout)
+        {
+            Owned.Clear();Proxies.Clear();details.Clear();ShadowGroups.Clear();ShadowLods.Clear();
+            preparedGroups.Clear();preparedLights.Clear();
+            var collected=new HashSet<PerfectCullingBakeGroup>();
+            foreach(var component in groups)
+            {
+                if(!SceneObject(component))continue;
+                foreach(var group in component.bakeGroups??Array.Empty<PerfectCullingBakeGroup>())
+                {
+                    if(group==null||!collected.Add(group))continue;
+                    preparedGroups.Add(group);
+                    if(MapComponent(component))mapGroups.Add(group);
+                    foreach(var light in group.cullingLightObjects??Array.Empty<CullingObject>())
+                    {
+                        if((light is CullingLightObject||light is CullingAdvancedLightObject)&&SceneObject(light))preparedLights.Add(light);
+                        yield return null;
+                    }
+                    var shadowGroup=new ShadowLodGroup();ShadowGroups.Add(shadowGroup);
+                    foreach(var renderer in group.renderers??Array.Empty<Renderer>())
+                    { AddGroupRenderer(renderer,shadowGroup);yield return null; }
+                    foreach(var item in group.RuntimeGroupData??Array.Empty<PerfectCullingBakeGroup.RuntimeGroupContent>())
+                    { AddGroupRenderer(item.Renderer,shadowGroup);yield return null; }
+                    foreach(var renderer in group.runtimeProxies??Array.Empty<Renderer>())
+                    { AddProxy(renderer);yield return null; }
+                    yield return null;
+                }
+            }
+            var children=new HashSet<Renderer>();
+            foreach(var switcher in switchers)
+            {
+                if(!SceneObject(switcher))continue;
+                var group=new ShadowLodGroup{SwitcherChildren=true};ShadowGroups.Add(group);
+                foreach(var renderer in (Renderer[])layout.SwitcherRenderers.GetValue(switcher)??Array.Empty<Renderer>())
+                { AddProxy(renderer);yield return null; }
+                foreach(var renderer in switcher.GetComponentsInChildren<MeshRenderer>(true))
+                {
+                    if(SceneObject(renderer))
+                    {
+                        Owned.Add(renderer);children.Add(renderer);
+                        if(renderer.shadowCastingMode==ShadowCastingMode.ShadowsOnly)group.Shadows.Add(renderer);
+                        else group.Details.Add(renderer);
+                    }
+                    yield return null;
+                }
+            }
+            foreach(var renderer in children)
+            {
+                if(renderer!=null&&!Proxies.Contains(renderer)&&renderer.shadowCastingMode!=ShadowCastingMode.ShadowsOnly)details.Add(renderer);
+                yield return null;
+            }
+            foreach(var group in ShadowGroups)
+            {
+                foreach(var renderer in group.Details.ToArray())
+                { if(Proxies.Contains(renderer))group.Details.Remove(renderer);yield return null; }
+                foreach(var renderer in group.Shadows.ToArray())
+                {
+                    if(Proxies.Contains(renderer))group.Shadows.Remove(renderer);
+                    else ShadowLods.Add(renderer);
+                    yield return null;
+                }
+            }
+            int overlaps=0;
+            foreach(var renderer in details){if(Proxies.Contains(renderer))overlaps++;yield return null;}
+            if(overlaps!=0)throw new InvalidOperationException("Ambiguous PC detail/proxy ownership: "+overlaps);
+        }
+
+        private void AddGroupRenderer(Renderer renderer, ShadowLodGroup group)
+        {
+            if (!SceneObject(renderer)) return;
+            Owned.Add(renderer);
+            if (renderer.shadowCastingMode == ShadowCastingMode.ShadowsOnly) group.Shadows.Add(renderer);
+            else { details.Add(renderer); group.Details.Add(renderer); }
+        }
+
+        private void AddProxy(Renderer renderer)
+        {
+            if (!SceneObject(renderer)) return;
+            Owned.Add(renderer);
+            Proxies.Add(renderer);
+        }
+
+        internal void Discover()
+        {
+            if (IsOff) throw new InvalidOperationException("Restore PC before rediscovering scene ownership.");
+            var work=PrepareTopology();
+            while(work.MoveNext()) { }
+            Status = $"PC on: owned={Owned.Count}, details={details.Count}, proxies={Proxies.Count}";
+        }
+
+        internal IEnumerator PrepareTopology()
+        {
+            // During handoff retain the original snapshot; only membership/writer cursors change.
+            var previousOwned=snapshot!=null?new HashSet<Renderer>(Owned):null;
+            preparedGeneration=-1;
+            int generation=TopologyGeneration;
+            preparedLayout=new Layout();yield return null;
+            _=NativeLightLayout.Worker;yield return null;
+            preparedCameras=Resources.FindObjectsOfTypeAll<PerfectCullingCamera>();yield return null;
+            preparedSamplers=Resources.FindObjectsOfTypeAll<PerfectCullingCrossSceneSampler>();yield return null;
+            preparedComponents=Resources.FindObjectsOfTypeAll<PerfectCullingCrossSceneGroup>();yield return null;
+            preparedSwitchers=Resources.FindObjectsOfTypeAll<ScreenDistanceSwitcher>();yield return null;
+            var work=CollectSteps(preparedComponents,preparedSwitchers,preparedLayout);
+            while(work.MoveNext())yield return null;
+            if(snapshot==null)
+                preparedSnapshot=new Snapshot(preparedCameras.Length+preparedSamplers.Length+preparedComponents.Length+preparedSwitchers.Length,
+                    Owned.Count,preparedGroups.Count,preparedLights.Count);
+            else
+            {
+                foreach(var renderer in previousOwned)
+                {
+                    if(renderer!=null&&!Owned.Contains(renderer)&&snapshot.Renderers.TryGetValue(renderer,out var original))
+                    {
+                        renderer.enabled=original.Enabled;renderer.forceRenderingOff=original.Forced;
+                        if(original.ShadowCaptured)renderer.shadowCastingMode=original.Shadow;
+                        startupHidden.Remove(renderer);
+                    }
+                    yield return null;
+                }
+                foreach(var writer in preparedCameras.Cast<Behaviour>().Concat(preparedSamplers).Concat(preparedComponents).Concat(preparedSwitchers))
+                    if(SceneObject(writer)&&!snapshot.Writers.ContainsKey(writer))snapshot.Writers.Add(writer,writer.enabled);
+                PauseDrain(snapshot,preparedCameras,preparedSamplers,preparedLayout);
+            }
+            yield return null;
+            startupHidden.EnsureCapacity(details.Count);yield return null;
+            preparedGeneration=generation;
+        }
+
+        private static void Complete(object target, FieldInfo field)
+        {
+            // Nullable<JobHandle> boxes as either null or JobHandle.
+            if (field.GetValue(target) is JobHandle handle) handle.Complete();
+        }
+
+        private static void CaptureLightAutocull(Snapshot saved, PerfectCullingCrossSceneGroup[] components)
+        {
+            // Capture the entire handoff before calling the native setter: its component lists can have side effects.
+            foreach (var component in components)
+            {
+                if (!SceneObject(component)) continue;
+                foreach (var group in component.bakeGroups ?? Array.Empty<PerfectCullingBakeGroup>())
+                {
+                    if (group == null || group.cullingLightObjects == null) continue;
+                    foreach (var item in group.cullingLightObjects)
+                        if ((item is CullingLightObject || item is CullingAdvancedLightObject) &&
+                            SceneObject(item) && !saved.LightAutocull.ContainsKey(item))
+                        {
+                            saved.LightAutocull.Add(item,item.IsAutocullVisible);
+                            // Legacy reflection callers transfer rollback responsibility here.
+                            saved.WrittenLights.Add(item);
+                        }
+                }
+            }
+        }
+
+        private static void ReleaseLightAutocull(Snapshot saved)
+        {
+            // PC stops writing this eligibility bit. Native distance/frustum culling and lamp policy keep running.
+            foreach (var pair in saved.LightAutocull)
+                if (pair.Key != null)
+                {
+                    saved.WrittenLights.Add(pair.Key);
+                    SettleLightAutocull(pair.Key, true);
+                }
+        }
+
+        private static void SettleLightAutocull(CullingObject light, bool visible)
+        {
+            var field = NativeLightLayout.Worker;
+            for(int attempt=0;light!=null;attempt++)
+            {
+                if(attempt>=64)throw new NotSupportedException("Native light eligibility replacement did not settle.");
+                try
+                {
+                    // Drain before replacing a worker, then verify after callbacks from
+                    // BOTH drains: a replacement may have changed eligibility again.
+                    DrainNativeLightWorker(light,field);
+                    if(light!=null&&light.IsAutocullVisible!=visible)light.SetAutocullVisibility(visible);
+                }
+                finally
+                {
+                    DrainNativeLightWorker(light,field);
+                }
+                if(light==null||light.IsAutocullVisible==visible)return;
+            }
+        }
+
+        private static void DrainNativeLightWorker(CullingObject light, FieldInfo field)
+        {
+            // Only this native iterator is supported: each yield is a per-frame component-switch budget boundary.
+            // Bound callback-driven replacement/churn; never leave a scheduled writer behind final renderer flags.
+            const int maxWorkers = 64, maxYields = 65536;
+            int yields = 0;
+            for (int replacement = 0; light != null; replacement++)
+            {
+                var worker = (IEnumerator)field.GetValue(light);
+                if (worker == null) return;
+                try
+                {
+                    if (replacement >= maxWorkers)
+                        throw new NotSupportedException("Native light component worker replacement did not settle.");
+                    // Inactive owners never scheduled this worker, or Unity already stopped it on deactivation.
+                    // Advancing an inert worker could activate children that native code deliberately left inactive.
+                    if (!light.gameObject.activeInHierarchy) return;
+                    while (light != null && light.gameObject.activeInHierarchy)
+                    {
+                        if (!worker.MoveNext()) break;
+                        if (worker.Current != null || ++yields > maxYields)
+                            throw new NotSupportedException("Unsupported native light component worker continuation.");
+                    }
+                }
+                finally
+                {
+                    if (light != null)
+                    {
+                        // Drain BEFORE stopping: stopping/disposal first can invalidate the continuation.
+                        if (light.gameObject.activeInHierarchy) light.StopCoroutine(worker);
+                        if (ReferenceEquals(field.GetValue(light), worker)) field.SetValue(light, null);
+                    }
+                }
+                // Native component callbacks can install a replacement. Settle it too, without clearing it as the old worker.
+            }
+        }
+
+        internal void DisableGeometry()
+        {
+            DisableGeometryCore(false);
+        }
+
+        internal void DisableGeometryKeepingVisibility()
+        {
+            DisableGeometryCore(true);
+        }
+
+        internal bool HasStartupHidden(Renderer renderer) => renderer != null && startupHidden.Contains(renderer);
+        internal bool ClaimStartupHidden(Renderer renderer) => renderer != null && startupHidden.Remove(renderer);
+
+        internal void RestoreUnclaimedStartupVisibility()
+        {
+            var work=RestoreUnclaimedSteps();while(work.MoveNext()) { }
+        }
+        internal IEnumerator RestoreUnclaimedSteps()
+        {
+            foreach(var renderer in startupHidden)
+            {
+                if(renderer!=null)
+                {
+                    if(!renderer.enabled)renderer.enabled=true;
+                    if(renderer.forceRenderingOff)renderer.forceRenderingOff=false;
+                }
+                yield return null;
+            }
+            startupHidden.Clear();
+        }
+
+        internal void BeginHandoff()
+        {
+            BeginPauseDrain();
+        }
+
+        private void DisableGeometryCore(bool keepVisibility)
+        {
+            if(IsOff)return;
+            BeginPauseDrain();
+            try { HandoffGeometry(snapshot,preparedComponents,preparedSwitchers,preparedLayout,keepVisibility); }
+            catch { Restore();throw; }
+        }
+
+        private void BeginPauseDrain()
+        {
+            if (IsOff) return;
+            if(!TopologyValid)Discover();
+            // Camera Awake/OnEnable is intentionally not a bake topology mutation.
+            // Capture the live writer set at the actual ownership boundary.
+            preparedCameras=Resources.FindObjectsOfTypeAll<PerfectCullingCamera>();
+            preparedSamplers=Resources.FindObjectsOfTypeAll<PerfectCullingCrossSceneSampler>();
+            var layout=preparedLayout;
+            var cameras=preparedCameras;
+            var samplers=preparedSamplers;
+            var components=preparedComponents;
+            var switchers=preparedSwitchers;
+            var clock=System.Diagnostics.Stopwatch.StartNew();
+            foreach (var sampler in samplers)
+            {
+                if(!SceneObject(sampler))continue;
+                var threads = (Thread[])layout.Threads.GetValue(sampler);
+                if (threads != null && threads.Any(t => t != null && t.IsAlive))
+                    throw new NotSupportedException("Live legacy PC worker threads: reversible runtime gate refused.");
+                var task = (Task)layout.AdaptiveTask.GetValue(sampler);
+                if (task != null && !task.IsCompleted)
+                    throw new InvalidOperationException("PC adaptive grid task is pending; retry after initialization settles.");
+                if (task != null && (task.IsFaulted || task.IsCanceled))
+                    throw new InvalidOperationException("PC adaptive grid initialization failed; geometry gate refused.");
+            }
+            var saved=preparedSnapshot??new Snapshot(cameras.Length+samplers.Length+components.Length+switchers.Length,Owned.Count,preparedGroups.Count,preparedLights.Count);
+            preparedSnapshot=null;
+            saved.WorkerDisabled=PerfectCullingCrossSceneSampler.disableWorkThread;
+            saved.SwitchersAllowed=ScreenDistanceSwitcher.AllowRuntimeUpdate;
+            foreach (var writer in cameras.Cast<Behaviour>().Concat(samplers).Concat(components).Concat(switchers))
+                if (SceneObject(writer)&&!saved.Writers.ContainsKey(writer)) saved.Writers.Add(writer, writer.enabled);
+            snapshot = saved;
+            activeGate=this;
+            try
+            {
+                PauseDrain(saved,cameras,samplers,layout);
+                dynamicGrid.Engage();
+                useDesiredSeed=desiredSeedRequested&&decodeCamera!=null&&
+                    PcDynamicGridPassthrough.DesiredReady(decodeCamera.transform.position,out seedDecodeGeneration,out seedCell,out seedFallback);
+                CaptureDesiredVisibility(components,switchers,layout);
+                Debug.Log($"PC dynamic grid kept live for observed players/bots: samplers={samplers.Count(s => SceneObject(s))}, cameras={cameras.Count(c => SceneObject(c))}, suppressed static writers=[{PcDynamicGridPassthrough.SuppressedWriters}]");
+                PauseDrainMs=clock.Elapsed.TotalMilliseconds;
+                SnapshotMs=LightsMs=ReconcileMs=0d;
+            }
+            catch
+            {
+                Restore();
+                throw;
+            }
+        }
+
+        private static void PauseDrain(Snapshot saved,PerfectCullingCamera[] cameras,PerfectCullingCrossSceneSampler[] samplers,Layout layout)
+        {
+            // Keep camera membership/callbacks, observation points and sampler Update/LateUpdate alive.
+            // Main-thread transitions cannot submit new jobs while these existing jobs are drained.
+            // In particular, never change disableWorkThread: RecomputeVisibilityJob must advance CullingCellId.
+            foreach(var pair in saved.Writers)
+                if(pair.Key!=null&&!(pair.Key is PerfectCullingCamera)&&!(pair.Key is PerfectCullingCrossSceneSampler)&&pair.Key.enabled)
+                    pair.Key.enabled=false;
+            ScreenDistanceSwitcher.AllowRuntimeUpdate=false;
+            foreach(var camera in cameras)if(SceneObject(camera))Complete(camera,layout.CameraJob);
+            foreach(var sampler in samplers)
+            {
+                if(!SceneObject(sampler))continue;
+                Complete(sampler,layout.WorkerJob);Complete(sampler,layout.RecomputeJob);
+            }
+            var content=layout.Content.GetValue(null);
+            if(content!=null){Complete(content,layout.DynamicJob);Complete(content,layout.StaticJob);}
+        }
+
+        private void AddDesiredMembership(Renderer renderer,bool visible)
+        {
+            if(renderer==null||!details.Contains(renderer))return;
+            if(desiredVisibility.TryGetValue(renderer,out bool previous))visible|=previous;
+            desiredVisibility[renderer]=visible;
+        }
+
+        private void AddDesiredGroup(PerfectCullingBakeGroup group,bool visible)
+        {
+            // Toggle consumes the live RuntimeGroupData prefix, not spare array capacity.
+            var content=group.RuntimeGroupData;
+            if(content!=null)
+                for(int i=0;i<group.runtimeGroupDataSize;i++)AddDesiredMembership(content[i].Renderer,visible);
+            else foreach(var renderer in group.renderers??Array.Empty<Renderer>())AddDesiredMembership(renderer,visible);
+        }
+
+        private void CaptureDesiredVisibility(PerfectCullingCrossSceneGroup[] components,ScreenDistanceSwitcher[] switchers,Layout layout)
+        {
+            desiredVisibility.Clear();seedGroupsVisible=seedGroupsTotal=0;
+            foreach(var component in components)
+            {
+                if(!SceneObject(component))continue;
+                lock(layout.VisibilityLock.GetValue(component))
+                {
+                    int counter=(int)layout.GroupCounter.GetValue(component);
+                    if(useDesiredSeed&&component.AllowAdaptiveGridMapping&&!PcDynamicGridPassthrough.GroupDecoded(component,counter))
+                    { useDesiredSeed=false;seedFallback="cross-scene group has no matching completed decode"; }
+                    foreach(var group in component.bakeGroups??Array.Empty<PerfectCullingBakeGroup>())
+                    {
+                        if(group==null)continue;
+                        bool visible=group.updateCounter==counter;
+                        seedGroupsTotal++;if(visible)seedGroupsVisible++;
+                        AddDesiredGroup(group,visible);
+                    }
+                }
+            }
+            foreach(var switcher in switchers)
+            {
+                if(!SceneObject(switcher))continue;
+                if(ScreenDistanceSwitcher.IsRuntimeModeUpdate)
+                {
+                    // Runtime delegates address content groups which can live outside the switcher's
+                    // hierarchy. BakedLodContent overrides this callback with a no-op.
+                    foreach(var item in (IBakedLODDelegate[])layout.SwitcherDelegates.GetValue(switcher)??Array.Empty<IBakedLODDelegate>())
+                        if(item is PerfectCullingCrossSceneContent content&&!(content is BakedLodContent)&&content.RuntimeCullingGroup!=null)
+                            foreach(var group in content._bakeGroups??Array.Empty<PerfectCullingBakeGroup>())
+                                if(group!=null)AddDesiredGroup(group,!switcher.IsAutocullVisible);
+                }
+                else
+                {
+                    // Native Show(proxyVisible) forces detail children OFF when the proxy is visible.
+                    foreach(var renderer in switcher.GetComponentsInChildren<MeshRenderer>(true))
+                        AddDesiredMembership(renderer,!switcher.IsAutocullVisible);
+                }
+            }
+            // Content-switcher static entries carry eligibility independently of the bake-group queues.
+            foreach(var entry in CullingGridContentSwitcher.list_0)
+                if(entry is AutocullLODGroupCell cell)
+                    foreach(var lodGroup in cell._lodGroups)
+                        if(SceneObject(lodGroup))
+                            foreach(var lod in lodGroup.GetLODs())
+                                foreach(var renderer in lod.renderers)AddDesiredMembership(renderer,cell.IsAutocullVisible);
+        }
+
+        internal void RefreshDesiredSeed()
+        {
+            if(!useDesiredSeed)return;
+            if(decodeCamera!=null&&!PcDynamicGridPassthrough.DesiredReady(decodeCamera.transform.position,out seedDecodeGeneration,out seedCell,out seedFallback))
+            { useDesiredSeed=false;return; }
+            CaptureDesiredVisibility(preparedComponents,preparedSwitchers,preparedLayout);
+        }
+
+        private void HandoffGeometry(Snapshot saved, PerfectCullingCrossSceneGroup[] components,
+            ScreenDistanceSwitcher[] switchers, Layout layout, bool keepVisibility)
+        {
+            // Fixture callers may provide their own arrays; runtime reuses prepared topology.
+            if(ReferenceEquals(components,preparedComponents))
+            {
+                if(!TopologyValid)throw new InvalidOperationException("PC topology changed while pausing native writers.");
+            }
+            else Collect(components,switchers,layout);
+            var clock=System.Diagnostics.Stopwatch.StartNew();
+            SnapshotGeometry(saved);
+            SnapshotMs=clock.Elapsed.TotalMilliseconds;clock.Restart();
+            Lights(saved);
+            LightsMs=clock.Elapsed.TotalMilliseconds;clock.Restart();
+            int restoredDetails=ReconcileGeometry(saved,keepVisibility);
+            ReconcileMs=clock.Elapsed.TotalMilliseconds;
+            Status = $"PC geometry off: writers={saved.Writers.Count}, details={details.Count}, proxies={Proxies.Count}, lights={saved.LightAutocull.Count}, restoredSuppressedDetails={restoredDetails}, startupHidden={startupHidden.Count}";
+        }
+
+        internal void CaptureRendererBaseline(Renderer renderer)
+        {
+            CaptureRendererBaseline(snapshot,renderer);
+        }
+        private static void CaptureRendererBaseline(Snapshot saved,Renderer renderer)
+        {
+            if(renderer!=null&&!saved.Renderers.ContainsKey(renderer))
+                saved.Renderers.Add(renderer,new Flags{Enabled=renderer.enabled,Forced=renderer.forceRenderingOff,Shadow=renderer.shadowCastingMode,ShadowCaptured=true});
+        }
+        internal IEnumerator SnapshotSteps()=>SnapshotGeometrySteps(snapshot);
+        private void SnapshotGeometry(Snapshot saved)
+        {
+            var work=SnapshotGeometrySteps(saved);while(work.MoveNext()) { }
+        }
+        private IEnumerator SnapshotGeometrySteps(Snapshot saved)
+        {
+            foreach(var group in preparedGroups)
+            {
+                if(group!=null&&!saved.Groups.ContainsKey(group))saved.Groups.Add(group,group.isGroupEnabled);
+                yield return null;
+            }
+            foreach(var renderer in details)
+            { CaptureRendererBaseline(saved,renderer);yield return null; }
+            foreach(var renderer in Proxies)
+            { CaptureRendererBaseline(saved,renderer);yield return null; }
+            foreach(var renderer in ShadowLods)
+            { CaptureRendererBaseline(saved,renderer);yield return null; }
+            foreach(var light in preparedLights)
+            {
+                if(SceneObject(light)&&!saved.LightAutocull.ContainsKey(light))saved.LightAutocull.Add(light,light.IsAutocullVisible);
+                yield return null;
+                if(SceneObject(light)&&light._componentsToTurnOff!=null)
+                    foreach(var component in light._componentsToTurnOff)
+                    {
+                        if(component is Renderer renderer)CaptureRendererBaseline(saved,renderer);
+                        yield return null;
+                    }
+            }
+        }
+        internal IEnumerator LightSteps()
+        {
+            var saved=snapshot;
+            foreach(var pair in saved.LightAutocull)
+            {
+                var light=pair.Key;
+                if(light==null){yield return null;continue;}
+                saved.WrittenLights.Add(light);
+                // Settle any existing native continuation before a setter can replace it.
+                var work=DrainNativeLightWorkerSteps(light,NativeLightLayout.Worker);
+                try { while(work.MoveNext())yield return null; }
+                finally { (work as IDisposable)?.Dispose(); }
+                for(int attempt=0;light!=null;attempt++)
+                {
+                    if(attempt>=64)throw new NotSupportedException("Native light eligibility replacement did not settle.");
+                    if(!light.IsAutocullVisible)light.SetAutocullVisibility(true);
+                    var scheduled=(IEnumerator)NativeLightLayout.Worker.GetValue(light);
+                    if(scheduled!=null&&light.gameObject.activeInHierarchy)light.StopCoroutine(scheduled);
+                    yield return null;
+                    work=DrainNativeLightWorkerSteps(light,NativeLightLayout.Worker);
+                    try { while(work.MoveNext())yield return null; }
+                    finally { (work as IDisposable)?.Dispose(); }
+                    // A replacement installed during the drain may release a false
+                    // worker. Reassert and settle eligibility before completing this light.
+                    if(light==null||light.IsAutocullVisible)break;
+                }
+            }
+        }
+        private static IEnumerator DrainNativeLightWorkerSteps(CullingObject light,FieldInfo field)
+        {
+            const int maxWorkers=64,maxYields=65536;
+            int yields=0;
+            for(int replacement=0;light!=null;replacement++)
+            {
+                var worker=(IEnumerator)field.GetValue(light);
+                if(worker==null)yield break;
+                if(replacement>=maxWorkers)throw new NotSupportedException("Native light component worker replacement did not settle.");
+                // Take scheduling ownership while retaining the native iterator identity.
+                // Unity must not also advance it between our budgeted continuations.
+                if(light.gameObject.activeInHierarchy)light.StopCoroutine(worker);
+                bool settled=false;
+                try
+                {
+                    // Retain ownership even after the field changes: the displaced
+                    // iterator still contains writes and must finish before its replacement.
+                    while(light!=null&&light.gameObject.activeInHierarchy)
+                    {
+                        if(!worker.MoveNext())break;
+                        if(worker.Current!=null||++yields>maxYields)
+                            throw new NotSupportedException("Unsupported native light component worker continuation.");
+                        var next=(IEnumerator)field.GetValue(light);
+                        if(next!=null&&!ReferenceEquals(next,worker))light.StopCoroutine(next);
+                        yield return null;
+                    }
+                    settled=true;
+                }
+                finally
+                {
+                    if(light!=null)
+                    {
+                        // Disposal is the emergency cancellation path. Exhaust this
+                        // exact iterator BEFORE losing the only reference to it, even
+                        // when native callbacks replaced the worker field mid-slice.
+                        try
+                        {
+                            if(!settled&&light.gameObject.activeInHierarchy)
+                                while(light!=null&&light.gameObject.activeInHierarchy&&worker.MoveNext())
+                                    if(worker.Current!=null||++yields>maxYields)
+                                        throw new NotSupportedException("Unsupported native light component worker continuation.");
+                        }
+                        finally
+                        {
+                            if(light!=null)
+                            {
+                                if(light.gameObject.activeInHierarchy)light.StopCoroutine(worker);
+                                if(ReferenceEquals(field.GetValue(light),worker))field.SetValue(light,null);
+                                var replacementWorker=(IEnumerator)field.GetValue(light);
+                                if(replacementWorker!=null&&!ReferenceEquals(replacementWorker,worker)&&light.gameObject.activeInHierarchy)
+                                    light.StopCoroutine(replacementWorker);
+                            }
+                        }
+                    }
+                }
+                yield return null;
+            }
+        }
+        internal IEnumerator ReconcileSteps(bool keepVisibility)=>ReconcileGeometrySteps(snapshot,keepVisibility);
+        private static void Lights(Snapshot saved) { ReleaseLightAutocull(saved); }
+        private int ReconcileGeometry(Snapshot saved,bool keepVisibility)
+        {
+            var work=ReconcileGeometrySteps(saved,keepVisibility);while(work.MoveNext()) { }
+            return restoredDetails;
+        }
+        int restoredDetails;
+        private IEnumerator ReconcileGeometrySteps(Snapshot saved,bool keepVisibility)
+        {
+            restoredDetails=0;int appliedHidden=0,seedHidden=0;
+            foreach(var renderer in details)
+            {
+                if(renderer!=null)
+                {
+                    var original=saved.Renderers[renderer];
+                    bool applied=!original.Enabled||original.Forced;
+                    if(applied)appliedHidden++;
+                    bool hidden=useDesiredSeed&&desiredVisibility.TryGetValue(renderer,out bool visible)?!visible:applied;
+                    if(keepVisibility&&hidden)
+                    {
+                        // Baseline was captured before any writes. Own newly hidden flags ourselves;
+                        // never wait for PC's throttled renderer queue to catch up.
+                        if(applied)
+                        {
+                            if(renderer.enabled!=original.Enabled)renderer.enabled=original.Enabled;
+                            if(renderer.forceRenderingOff!=original.Forced)renderer.forceRenderingOff=original.Forced;
+                        }
+                        else if(!renderer.forceRenderingOff)renderer.forceRenderingOff=true;
+                        seedHidden++;
+                        startupHidden.Add(renderer);
+                    }
+                    else
+                    {
+                        if(applied)restoredDetails++;
+                        if(!renderer.enabled)renderer.enabled=true;
+                        if(renderer.forceRenderingOff)renderer.forceRenderingOff=false;
+                    }
+                }
+                yield return null;
+            }
+            foreach(var renderer in Proxies)
+            {
+                if(renderer!=null&&renderer.enabled)renderer.enabled=false;
+                yield return null;
+            }
+            Status=$"PC geometry off: writers={saved.Writers.Count}, details={details.Count}, proxies={Proxies.Count}, lights={saved.LightAutocull.Count}, restoredSuppressedDetails={restoredDetails}, startupHidden={startupHidden.Count}";
+            if(keepVisibility)
+                Debug.Log($"Hi-Z seed: source={(useDesiredSeed?"pc-desired":"applied-flags(fallback: "+seedFallback+")")}, groups desired-visible {seedGroupsVisible}/{seedGroupsTotal}, details hidden {seedHidden} (applied-flags would hide {appliedHidden}), decode generation {seedDecodeGeneration} cell {seedCell}, waited {seedWaited:F3} s");
+        }
+
+        internal void Restore()
+        {
+            startupHidden.Clear();
+            var saved = snapshot;
+            if (saved == null) return;
+            int destroyedRenderers = 0, destroyedWriters = 0, destroyedLights = 0, failures = 0, mismatches = 0;
+            bool liveGrid=dynamicGrid.IsInstalled;
+            try
+            {
+                // Unlike the old all-writers freeze, dynamic jobs can have run since engagement.
+                // Keep interception active until they settle and the final native renderer flags are restored.
+                if(liveGrid)
+                {
+                    try { PauseDrain(saved,preparedCameras,preparedSamplers,preparedLayout); }
+                    catch(Exception) { failures++; }
+                }
+                // Restore native eligibility before final renderer flags, and always before PC writers resume.
+                foreach (var pair in saved.LightAutocull)
+                {
+                    if (pair.Key == null) { destroyedLights++; continue; }
+                    if(!saved.WrittenLights.Contains(pair.Key))continue;
+                    try
+                    {
+                        SettleLightAutocull(pair.Key, pair.Value);
+                        if (pair.Key.IsAutocullVisible != pair.Value) mismatches++;
+                    }
+                    catch (Exception) { failures++; }
+                }
+                foreach (var pair in saved.Renderers)
+                {
+                    if (pair.Key == null) { destroyedRenderers++; continue; }
+                    try
+                    {
+                        if (pair.Key.enabled != pair.Value.Enabled) pair.Key.enabled = pair.Value.Enabled;
+                        if (pair.Key.forceRenderingOff != pair.Value.Forced) pair.Key.forceRenderingOff = pair.Value.Forced;
+                        if(pair.Value.ShadowCaptured&&pair.Key.shadowCastingMode!=pair.Value.Shadow)pair.Key.shadowCastingMode=pair.Value.Shadow;
+                        if (pair.Key.enabled != pair.Value.Enabled || pair.Key.forceRenderingOff != pair.Value.Forced) mismatches++;
+                    }
+                    catch (Exception) { failures++; }
+                }
+                foreach (var pair in saved.Groups)
+                {
+                    try
+                    {
+                        if (pair.Key.isGroupEnabled != pair.Value) pair.Key.isGroupEnabled = pair.Value;
+                        if (pair.Key.isGroupEnabled != pair.Value) mismatches++;
+                    }
+                    catch (Exception) { failures++; }
+                }
+            }
+            finally
+            {
+                // Scene unload may destroy snapshot objects. Never retain global freezes because of that loss.
+                if(ReferenceEquals(activeGate,this))activeGate=null;
+                if(liveGrid)
+                {
+                    // Data continued advancing, but PC's applied flags/queues may differ from the exact
+                    // restored baseline. Force a fresh desired-set/queue rebuild at the current observer.
+                    try { PerfectCullingCrossSceneSampler.SetCullingCellLocked(null); }
+                    catch(Exception) { failures++; }
+                }
+                try { dynamicGrid.Release(); }
+                catch(Exception) { failures++; }
+                ScreenDistanceSwitcher.AllowRuntimeUpdate = saved.SwitchersAllowed;
+                PerfectCullingCrossSceneSampler.disableWorkThread = saved.WorkerDisabled;
+                foreach (var pair in saved.Writers.OrderBy(p => p.Key is PerfectCullingCamera ? 1 : 0))
+                {
+                    if (pair.Key == null) { destroyedWriters++; continue; }
+                    try
+                    {
+                        if (pair.Key.enabled != pair.Value) pair.Key.enabled = pair.Value;
+                        // Previously OnEnable did this when cameras resumed; live cameras never left AllCameras.
+                        if(liveGrid&&pair.Value&&pair.Key is PerfectCullingCamera camera)camera.SetDirty();
+                    }
+                    catch (Exception) { failures++; }
+                }
+                snapshot = null;
+                Status = $"PC restored: flags={saved.Renderers.Count}, lights={saved.LightAutocull.Count}, destroyedLights={destroyedLights}, destroyedRenderers={destroyedRenderers}, destroyedWriters={destroyedWriters}, mismatches={mismatches}, failures={failures}; global gates released, cameras restored last";
+            }
+        }
+    }
+}

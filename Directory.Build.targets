@@ -1,0 +1,18 @@
+<Project>
+  <Target Name="RequireSptInstallPath" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(SptInstallPath)' == ''" Text="Set SptInstallPath with -p:SptInstallPath=..., Directory.Build.local.props, or the SPT_INSTALL_PATH environment variable (in that order)." />
+    <Error Condition="'$(SptInstallPath)' != '' and !Exists('$(SptInstallPath)/BepInEx/core/BepInEx.dll')" Text="SptInstallPath '$(SptInstallPath)' does not contain BepInEx/core/BepInEx.dll." />
+  </Target>
+  <Target Name="GeneratePluginInfo" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <_FtcPluginInfoFile>$(IntermediateOutputPath)PluginInfo.g.cs</_FtcPluginInfoFile>
+    </PropertyGroup>
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <WriteLinesToFile File="$(_FtcPluginInfoFile)" Overwrite="true" WriteOnlyWhenDifferent="true" Encoding="UTF-8"
+      Lines="namespace $(RootNamespace)&#xA;{&#xA;    internal static class PluginInfo&#xA;    {&#xA;        public const string Guid = &quot;$(FtcPluginGuid)&quot;%3B&#xA;        public const string Name = &quot;$(FtcPluginName)&quot;%3B&#xA;        public const string Version = &quot;$(Version)&quot;%3B&#xA;        public const string LegacyGuid = &quot;$(FtcLegacyPluginGuid)&quot;%3B&#xA;    }&#xA;}" />
+    <ItemGroup>
+      <Compile Include="$(_FtcPluginInfoFile)" />
+      <FileWrites Include="$(_FtcPluginInfoFile)" />
+    </ItemGroup>
+  </Target>
+</Project>

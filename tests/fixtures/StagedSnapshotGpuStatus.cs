@@ -1,0 +1,1 @@
+UnityEngine.Rendering.AsyncGPUReadback.WaitAllRequests();var state=AppDomain.CurrentDomain.GetData("FuckThisCulling.StagedSnapshotGpuV1") as Dictionary<string,object>;if(state==null)throw new Exception("No staged snapshot GPU fixture state");return string.Join(" ",state.Select(p=>p.Key+"="+p.Value));

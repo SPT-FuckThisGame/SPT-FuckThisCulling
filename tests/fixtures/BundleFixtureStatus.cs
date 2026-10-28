@@ -1,0 +1,1 @@
+UnityEngine.Rendering.AsyncGPUReadback.WaitAllRequests();var s=AppDomain.CurrentDomain.GetData("FuckThisCulling.BundleFixture019") as System.Collections.Generic.Dictionary<string,object>;return s==null?"missing":string.Join(" ",s.Select(p=>p.Key+"="+p.Value));

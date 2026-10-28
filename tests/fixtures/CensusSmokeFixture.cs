@@ -1,0 +1,227 @@
+// Editor bridge method body; common System/Collections/Reflection/Linq/Unity imports.
+// Calls the built exporter with a synthetic retained query; no raid/render/dispatch/step.
+EditorApplication.isPaused=true;
+const string root="@@REPO@@";
+const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");
+Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
+var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
+var hostType=assembly.GetType("FuckThisCulling.Plugin",true);
+var engineType=assembly.GetType("FuckThisCulling.VisibilityEngine",true);
+var gateType=assembly.GetType("FuckThisCulling.PcGeometryGate",true);
+var slotType=engineType.GetNestedType("Slot",BindingFlags.NonPublic);
+var boxType=engineType.GetNestedType("Box",BindingFlags.NonPublic);
+object Empty(Type type)=>System.Runtime.Serialization.FormatterServices.GetUninitializedObject(type);
+void Set(object target,string name,object value)=>target.GetType().GetField(name,flags).SetValue(target,value);
+object Get(object target,string name)=>target.GetType().GetField(name,flags).GetValue(target);
+object Call(object target,string name,params object[] args)=>target.GetType().GetMethod(name,flags).Invoke(target,args);
+var configType=AppDomain.CurrentDomain.GetAssemblies().Select(a=>a.GetType("BepInEx.Configuration.ConfigEntry`1")).First(t=>t!=null);
+object Config<T>(T value){var entry=Empty(configType.MakeGenericType(typeof(T)));Set(entry,"_typedValue",value);return entry;}
+int checks=0;
+void Check(bool okay,string why){checks++;if(!okay)throw new Exception("Census smoke fixture: "+why);}
+List<string[]> Csv(string text)
+{
+    var rows=new List<string[]>();var fields=new List<string>();var field=new System.Text.StringBuilder();bool quoted=false;
+    for(int i=0;i<text.Length;i++)
+    {
+        char c=text[i];
+        if(c=='"')
+        {
+            if(quoted&&i+1<text.Length&&text[i+1]=='"'){field.Append('"');i++;}
+            else quoted=!quoted;
+        }
+        else if(!quoted&&(c==','||c=='\r'||c=='\n'))
+        {
+            fields.Add(field.ToString());field.Length=0;
+            if(c!=',')
+            {
+                rows.Add(fields.ToArray());fields.Clear();
+                if(c=='\r'&&i+1<text.Length&&text[i+1]=='\n')i++;
+            }
+        }
+        else field.Append(c);
+    }
+    Check(!quoted,"CSV quoted records terminate");
+    if(field.Length>0||fields.Count>0){fields.Add(field.ToString());rows.Add(fields.ToArray());}
+    return rows;
+}
+var objects=new List<GameObject>();var renderers=new List<MeshRenderer>();var siblingProxies=new List<MeshRenderer>();
+string captureDirectory=null;bool exportAttempted=false;string exportResult=null;
+string captures=System.IO.Path.GetFullPath(System.IO.Path.Combine("@@OUT@@/census","captures"));
+var priorDirectories=new HashSet<string>(System.IO.Directory.Exists(captures)?System.IO.Directory.GetDirectories(captures,"census-*"):new string[0],StringComparer.OrdinalIgnoreCase);
+try
+{
+    var host=Empty(hostType);var gate=Activator.CreateInstance(gateType,true);var engine=Empty(engineType);
+    Set(host,"<Directory>k__BackingField","@@OUT@@/census");
+    Set(host,"<Mode>k__BackingField",Enum.Parse(assembly.GetType("FuckThisCulling.TestMode",true),"D"));
+    // The census policy builder also reads the native jitter span and RequiredConfirmation.
+    Set(host,"StableQueries",Config(8));Set(host,"CoverJitterCycle",Config(false));
+    foreach(string name in new[]{"IncludePanes","CullLoot","CullMovables","CullWindows","KeepShadows"})Set(host,name,Config(true));
+    Set(host,"PreservedShadowMinDiameter",Config(2f));
+    Set(engine,"host",host);Set(engine,"pc",gate);Set(engine,"mask",-1);
+    Call(engine,"CaptureShadowPolicy");
+    foreach(string name in new[]{"entries","rendererIndex","freeDynamicEntries"})
+    {
+        var field=engineType.GetField(name,flags);field.SetValue(engine,Activator.CreateInstance(field.FieldType));
+    }
+    Set(engine,"boxScale",1.05f);Set(engine,"boxPadding",.75f);Set(engine,"staticBoxPadding",-1f);
+    var cameraObject=new GameObject("HiZ census smoke disabled camera");objects.Add(cameraObject);
+    var camera=cameraObject.AddComponent<Camera>();camera.enabled=false;camera.transform.position=new Vector3(30000,10000,-10);
+    camera.nearClipPlane=.1f;camera.farClipPlane=100;Set(engine,"camera",camera);
+    var entries=(System.Collections.IList)Get(engine,"entries");var index=(System.Collections.IDictionary)Get(engine,"rendererIndex");
+    // Reuse a loaded map scene without saving, loading or modifying scene assets.
+    // A plain Editor scene still exercises real group initialization via reflected membership.
+    var mapScene=default(UnityEngine.SceneManagement.Scene);
+    for(int i=0;i<UnityEngine.SceneManagement.SceneManager.sceneCount;i++)
+    {
+        var scene=UnityEngine.SceneManagement.SceneManager.GetSceneAt(i);
+        if(scene.IsValid()&&scene.isLoaded&&scene.path.Replace('\\','/').IndexOf("/Locations/",StringComparison.OrdinalIgnoreCase)>=0){mapScene=scene;break;}
+    }
+    bool collectedSiblings=mapScene.IsValid();
+    var siblingParents=new GameObject[2];
+    for(int i=0;i<siblingParents.Length;i++)
+    {
+        var parent=new GameObject("HiZ census smoke sibling "+(i==0?"drawn":"suppressed"));objects.Add(parent);siblingParents[i]=parent;
+        if(collectedSiblings)UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(parent,mapScene);
+    }
+    for(int i=0;i<8;i++)
+    {
+        var go=GameObject.CreatePrimitive(PrimitiveType.Cube);objects.Add(go);go.name="HiZ census smoke "+i;go.layer=31;
+        go.transform.position=new Vector3(30000+i*2,10000,0);
+        if(i<2)
+        {
+            UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(go,siblingParents[i].scene);
+            go.transform.SetParent(siblingParents[i].transform,true);
+        }
+        var renderer=go.GetComponent<MeshRenderer>();renderers.Add(renderer);
+        renderer.enabled=(i&1)==0;renderer.forceRenderingOff=(i&2)!=0;
+        renderer.shadowCastingMode=(UnityEngine.Rendering.ShadowCastingMode)(i%4);
+        Check(go.scene.IsValid()&&go.scene.isLoaded,"fixture renderer belongs to a loaded Editor scene");
+        // Seven registered entries plus one genuinely unregistered renderer exercise both export paths.
+        if(i<7)
+        {
+            var entry=Call(engine,"CensusEntry",renderer);Set(entry,"parent",renderer.transform.parent);Set(entry,"rawBounds",renderer.bounds);
+            Set(entry,"owned",i==1);index.Add(renderer,entries.Count);entries.Add(entry);
+        }
+    }
+    for(int i=0;i<siblingParents.Length;i++)
+    {
+        var go=GameObject.CreatePrimitive(PrimitiveType.Cube);objects.Add(go);go.name="HiZ census smoke standalone ShadowsOnly "+i;go.layer=31;
+        UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(go,siblingParents[i].scene);
+        go.transform.SetParent(siblingParents[i].transform,true);go.transform.position=new Vector3(30000+i*2,10002,0);
+        var renderer=go.GetComponent<MeshRenderer>();renderers.Add(renderer);siblingProxies.Add(renderer);
+        renderer.enabled=true;renderer.forceRenderingOff=false;renderer.shadowCastingMode=UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly;
+        Check(!index.Contains(renderer)&&!((System.Collections.IEnumerable)Get(gate,"Owned")).Cast<Renderer>().Contains(renderer)
+            &&!((System.Collections.IEnumerable)Get(gate,"Proxies")).Cast<Renderer>().Contains(renderer)
+            &&!((System.Collections.IEnumerable)Get(gate,"ShadowLods")).Cast<Renderer>().Contains(renderer),"standalone sibling proxy has no registered entry or PC ownership");
+        if(collectedSiblings)Call(engine,"CollectSiblingShadowProxy",renderer);
+    }
+    if(!collectedSiblings)
+    {
+        // No loaded /Locations/ scene: seed exactly the production collector's state shape.
+        // This fallback does not claim to cover the collector's scene eligibility predicate.
+        var field=engineType.GetField("siblingShadowProxies",flags);
+        var membership=(System.Collections.IDictionary)Activator.CreateInstance(field.FieldType);
+        var stateType=engineType.GetNestedType("ShadowLodState",BindingFlags.NonPublic);
+        foreach(var renderer in siblingProxies)
+        {
+            var state=Activator.CreateInstance(stateType,true);Set(state,"renderer",renderer);Set(state,"sibling",true);
+            membership.Add(renderer,state);
+        }
+        field.SetValue(engine,membership);
+    }
+    var siblingMembership=(System.Collections.IDictionary)Get(engine,"siblingShadowProxies");
+    Check(siblingMembership!=null&&siblingMembership.Count==2,"exactly two sibling proxies recognized by "+(collectedSiblings?"runtime collector":"reflected membership fallback"));
+    Call(engine,"InitializeShadowLods");
+    Check((int)Get(engine,"SiblingShadowGroups")==2&&(int)Get(engine,"SiblingShadowProxies")==2&&(int)Get(engine,"SiblingShadowSuppressed")==1,"runtime initialization reports two sibling groups/proxies and one suppressed");
+    for(int i=0;i<siblingProxies.Count;i++)
+    {
+        var renderer=siblingProxies[i];var state=siblingMembership[renderer];
+        Check(renderer.enabled&&renderer.forceRenderingOff==(i==1)&&renderer.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly,"runtime sibling initialization produces actual drawn/suppressed ShadowsOnly flags");
+        Check((bool)Get(state,"sibling")&&(bool)Get(state,"suppressed")==(i==1)&&(int)Get(state,"drawGroups")==(i==0?1:0),"production sibling state agrees with actual renderer flags");
+    }
+    Set(engine,"boxes",Array.CreateInstance(boxType,entries.Count+1));
+    var query=Activator.CreateInstance(slotType,true);const int token=73;
+    Set(query,"token",token);Set(query,"frame",Time.frameCount);Set(query,"position",camera.transform.position);Set(query,"rotation",camera.transform.rotation);
+    Set(query,"queryProjection",camera.projectionMatrix);Set(query,"entryVersions",Enumerable.Repeat(1,entries.Count).ToArray());
+    Set(query,"coverageRecorded",true);
+    // Synthetic packed lanes, not GPU evidence. The actual matrix helper captures the real camera projection.
+    var packet=new uint[4+(entries.Count+3)/4];packet[4]=0x03020100u;packet[5]=0x00030201u;Set(query,"data",packet);
+    Call(engine,"CensusQueryMatrix",query,camera.worldToCameraMatrix);
+    var slots=Array.CreateInstance(slotType,3);slots.SetValue(query,0);Set(engine,"slots",slots);Set(engine,"retained",query);
+    Set(engine,"admissionToken",token);Set(engine,"<Frozen>k__BackingField",true);Set(engine,"<FrozenToken>k__BackingField",token);Set(engine,"<FrozenFrame>k__BackingField",Time.frameCount);
+    // Snapshot every existing scene renderer as well as all ten fixture renderers.
+    var before=Resources.FindObjectsOfTypeAll<Renderer>().Where(r=>r!=null&&r.gameObject.scene.IsValid()&&r.gameObject.scene.isLoaded)
+        .Select(r=>new{Renderer=r,Enabled=r.enabled,Forced=r.forceRenderingOff,Shadow=r.shadowCastingMode}).ToArray();
+    exportAttempted=true;exportResult=(string)Call(engine,"ExportCullingCensus");
+    foreach(var state in before)
+    {
+        Check(state.Renderer!=null,"export does not destroy renderers");
+        Check(state.Renderer.enabled==state.Enabled&&state.Renderer.forceRenderingOff==state.Forced&&state.Renderer.shadowCastingMode==state.Shadow,"export preserves enabled/forceRenderingOff/shadowCastingMode for renderer "+state.Renderer.GetInstanceID());
+    }
+    Check(exportResult!=null&&exportResult.StartsWith("Saved culling census (",StringComparison.Ordinal),"actual export succeeded: "+exportResult);
+    int separator=exportResult.IndexOf("): ",StringComparison.Ordinal);Check(separator>=0,"export reports its output directory");
+    captureDirectory=System.IO.Path.GetFullPath(exportResult.Substring(separator+3));
+    Check(string.Equals(System.IO.Path.GetDirectoryName(captureDirectory),captures,StringComparison.OrdinalIgnoreCase)&&!priorDirectories.Contains(captureDirectory),"output is a newly produced census capture only");
+    Check(System.IO.Directory.Exists(captureDirectory),"capture directory exists");
+    string csvPath=System.IO.Path.Combine(captureDirectory,"renderers.csv"),summaryPath=System.IO.Path.Combine(captureDirectory,"summary.txt");
+    Check(System.IO.File.Exists(csvPath),"renderers.csv exists");Check(System.IO.File.Exists(summaryPath),"summary.txt exists");
+    var rows=Csv(System.IO.File.ReadAllText(csvPath));
+    const string header="renderer_id,scene,path,type,layer,layer_name,active_self,active_in_hierarchy,enabled,force_rendering_off,shadow_casting_mode,is_visible,center_x,center_y,center_z,extent_x,extent_y,extent_z,unpadded_diameter_m,distance_to_query_camera_m,in_query_frustum,pc_role,entry_index,kind,dynamic,unregistered_or_ineligible_reason,raw,state,reason,desired,waiting,admitted,pending,owned,applied_shadow,tiny_hole_held,drawn_colour_state,casts_shadow_state,category";
+    Check(rows.Count>0&&string.Join(",",rows[0])==header,"complete CSV header present");
+    Check(rows.Count-1>=renderers.Count,"data row count covers fixture renderer count");
+    Check(rows.Skip(1).All(row=>row.Length==rows[0].Length),"all CSV data records match header width");
+    foreach(var renderer in renderers)
+    {
+        string id=renderer.GetInstanceID().ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var matches=rows.Skip(1).Where(row=>row[0]==id).ToArray();Check(matches.Length==1,"fixture renderer ID present exactly once: "+id);
+        var row=matches[0];
+        Check(row[8]==(renderer.enabled?"1":"0")&&row[9]==(renderer.forceRenderingOff?"1":"0")&&row[10]==renderer.shadowCastingMode.ToString(),"CSV records actual fixture renderer flags: "+id);
+        int sibling=siblingProxies.IndexOf(renderer);
+        if(sibling>=0)
+        {
+            Check(row[21]=="sibling shadow proxy","exact sibling CSV role: "+id);
+            Check(row[38]=="sibling shadow proxy "+(sibling==0?"drawn":"suppressed"),"exact drawn/suppressed sibling CSV category: "+id);
+            Check(row[8]=="1"&&row[9]==(sibling==0?"0":"1")&&row[10]=="ShadowsOnly"&&row[36]=="0"&&row[37]==(sibling==0?"1":"0"),"sibling CSV preserves real flags and colour/shadow evidence: "+id);
+            Check(row[22]=="-1"&&row[26]=="-1"&&row[27]=="-1"&&row[28]=="-1"&&row[33]=="-1","standalone sibling CSV has no registered entry, query lane or owned flag: "+id);
+        }
+    }
+    string summary=System.IO.File.ReadAllText(summaryPath);
+    Check(summary.Contains("CULLING CENSUS:")&&summary.Contains("frozen=True queryToken="+token),"summary identifies retained frozen query");
+    Check(summary.Contains("NOT GPU draw counts"),"summary retains renderer-state evidence limitation");
+    var summaryLines=summary.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries);
+    Check(summaryLines.Count(line=>line=="SiblingShadowGroups=2 SiblingShadowProxies=2 SiblingShadowSuppressed=1")==1,"summary reports exact initialized sibling counters");
+    Check(summary.Contains("sibling shadow proxy drawn/suppressed"),"summary documents sibling categories");
+    int categoryHeader=Array.IndexOf(summaryLines,"in_query_frustum,category,drawn_colour_state,casts_shadow_state,count");
+    Check(categoryHeader>=0,"summary includes category count table");
+    var categoryRows=Csv(string.Join("\n",summaryLines.Skip(categoryHeader+1)));
+    var siblingCounts=categoryRows.Where(row=>row.Length==5&&row[1].StartsWith("sibling shadow proxy ",StringComparison.Ordinal)).ToArray();
+    Check(siblingCounts.Length==2,"summary has exactly the two exclusive sibling category buckets");
+    for(int i=0;i<siblingProxies.Count;i++)
+    {
+        string id=siblingProxies[i].GetInstanceID().ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var row=rows.Skip(1).Single(record=>record[0]==id);
+        string category="sibling shadow proxy "+(i==0?"drawn":"suppressed");
+        Check(siblingCounts.Count(bucket=>bucket[0]==row[20]&&bucket[1]==category&&bucket[2]=="0"&&bucket[3]==(i==0?"1":"0")&&bucket[4]=="1")==1,"summary counts exact sibling category/frustum/colour/shadow bucket: "+id);
+    }
+    return "CENSUS_SMOKE_PASS checks="+checks+" fixtureRenderers="+renderers.Count+" dataRows="+(rows.Count-1)+" unchangedSceneRenderers="+before.Length+"; actual ExportCullingCensus, CSV/header/IDs/flags, standalone sibling drawn/suppressed roles/categories and exact summary counters/buckets verified; sibling setup="+(collectedSiblings?"runtime CollectSiblingShadowProxy in loaded /Locations/ scene + InitializeShadowLods":"reflected production-shaped ShadowLodState map + InitializeShadowLods (no loaded /Locations/ scene; collector eligibility NOT exercised)")+"; synthetic retained-query/packed lanes, no loaded raid required, no GPU/raid correctness or performance claim; produced capture removed and fixture objects destroyed in finally; Editor remains paused.";
+}
+finally
+{
+    try
+    {
+        // An exporter failure can return only an error string after creating its directory.
+        // This synchronous paused call is the only producer; never delete a preexisting capture.
+        if(captureDirectory==null&&exportAttempted&&System.IO.Directory.Exists(captures))
+        {
+            var produced=System.IO.Directory.GetDirectories(captures,"census-*").Where(path=>!priorDirectories.Contains(path)).ToArray();
+            if(produced.Length==1)captureDirectory=produced[0];
+        }
+        if(captureDirectory!=null&&!priorDirectories.Contains(captureDirectory)&&string.Equals(System.IO.Path.GetDirectoryName(captureDirectory),captures,StringComparison.OrdinalIgnoreCase)&&System.IO.Directory.Exists(captureDirectory))System.IO.Directory.Delete(captureDirectory,true);
+    }
+    finally
+    {
+        try{foreach(var obj in objects)if(obj!=null)Object.DestroyImmediate(obj);}
+        finally{EditorApplication.isPaused=true;}
+    }
+}

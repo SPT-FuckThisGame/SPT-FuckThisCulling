@@ -1,0 +1,1 @@
+UnityEngine.Rendering.AsyncGPUReadback.WaitAllRequests(); return AppDomain.CurrentDomain.GetData("FuckThisCulling.SmallObjectGpu019")??"missing";

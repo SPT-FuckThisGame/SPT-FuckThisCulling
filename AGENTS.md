@@ -1,0 +1,123 @@
+# Coding-agent guide
+
+## Purpose and supported environment
+
+- FuckThisCulling is an experimental, fan-made SPT mod, not an official product.
+- It replaces Perfect Culling map-geometry visibility with runtime GPU Hi-Z tests.
+- It does not replace player/bot culling, light policy, Unity LODs or gameplay physics.
+- Target: Windows x64, SPT 4.1, EFT Unity 2022.3.43f1, BepInEx 5, D3D11.
+- Compute shaders, async GPU readback and a perspective deferred FPS camera are required.
+- Read `docs/architecture.md` before runtime edits and `docs/known-issues.md` before diagnosing old reports.
+- `src/` is current behavior authority; `docs/history.md` is explicitly historical.
+- Favor small measured changes and perceptual stability over theoretical perfection.
+- Do not add CPU mesh extraction, BVHs/octrees, baking or new rendering ownership without evidence and justification.
+
+## Where things live
+
+- `src/FuckThisCulling/Plugin.cs`: raid startup, activation, A/D ownership and teardown.
+- `StartupPreparation.cs`, `StartupVisibility.cs`: discovery, handoff journals and seed ownership.
+- `PcGeometryGate.cs`, `PcDynamicGridPassthrough.cs`: PC snapshots, static writer suppression and dynamic-grid preservation.
+- `VisibilityEngine.cs`, `StagedQueries.cs`, `QueryExperiments.cs`: camera/GPU producer and async consumer.
+- `VisibilityDeltaCache.cs`, `GpuChangeScan.cs`, `RangedChangeScan.cs`: compact changes, masks and repairs.
+- `ConfirmationQueue.cs`, `JitterConfirmation.cs`, stability partials: proof scheduling and temporal policy.
+- `CoverageRegistry.cs`, `CoverageLifecycle.cs`, `ColdRecovery.cs`: membership, mutation and bounded recovery.
+- `ShadowLods.cs`: linked PC/sibling shadow state; `ShadowExperiment.cs`: manual A-only probe.
+- `RuntimeMetrics.cs`, `Benchmark.cs`, overlay/census/trace partials: diagnostics and provenance.
+- `assets/Visibility.compute`: authoritative HLSL; `assets/fuckthisculling`: packaged compute bundle.
+- `native/GpuTiming.cpp`: x64 D3D11 timing; `unity/Editor/BuildAssets.cs`: asset builder only.
+- `scripts/`: portable build/package/bridge/fixture commands.
+- `tests/fixtures/`: regressions; `tests/perf/`: synthetic component probes.
+- `tests/measurement/`: explicit owned Editor measurement lifecycle, not automatic deployment.
+- `tests/analysis/`, `tests/tools/`: capture analysis and synthetic overlay preview.
+- `artifacts/` is gitignored output, not a source dependency or public evidence promise.
+
+## Identity, configuration and builds
+
+- Root `Directory.Build.props` is the single canonical identity/version source.
+- `Directory.Build.targets` generates intermediate `PluginInfo.g.cs`; never edit/hardcode its values elsewhere.
+- Harmony owners derive from `PluginInfo.Guid`; never unpatch another mod's owner.
+- Keep assembly/native import/bundle asset identities and fixture reflection strings synchronized.
+- Persisted configuration section/key names remain stable, including `KeepAllResearchGeometryVisible`.
+- Display-category renaming is not permission to rename persisted keys.
+- Mark settings captured at start versus live, and update descriptions/tests/docs when semantics change.
+- Imported legacy settings override fresh tuned defaults; do not silently discard user's values.
+- A=0 and D=3 are persisted metric values; never renumber them or reintroduce obsolete B/C shims.
+- Configure references via explicit `SptInstallPath`, gitignored local props, then `SPT_INSTALL_PATH`.
+- Managed build: `dotnet build FuckThisCulling.slnx -c Release`.
+- Package/native build: `./scripts/Build.ps1`; `-BuildOnly` skips packaging/install.
+- `-ReuseNative` and `-UseExistingBuild` require matching receipts; never bypass integrity checks.
+- Native builds need installed MSVC x64 tools discovered through `vswhere`.
+- Asset build: `./scripts/Build-Assets.ps1 -UnityProject <Unity-project>`.
+- Unity project resolves from parameter or `FTC_UNITY_PROJECT`; use Unity 2022.3.43f1 and the TarkovRebuild bridge.
+- No runtime UnityEditor reference; no game assemblies/assets shipped in the package.
+
+## Ownership and restoration invariants
+
+- Preserve easy A/D switching and exact native restoration on every exit/failure/cancellation path.
+- Only write flags the plugin owns; respect externally disabled/force-off/inactive renderers.
+- Normal hiding uses `ShadowsOnly` or `forceRenderingOff`, not mass `enabled`/GameObject toggles.
+- Gate handoff is a separate captured ownership boundary; do not confuse it with ordinary hide rules.
+- Capture original state before setter callbacks can mutate lists or native continuations.
+- Relinquish a property another owner changed instead of overwriting it during restore.
+- Keep new hides budgeted and generation/version/geometry validated immediately before application.
+- Visible/uncertain/lifecycle safety reveals are immediate; do not defer them for a nicer p99.
+- Keep age expiry; old/moving samples may reveal but cannot create new hides or advance new proof.
+- Keep pending-hide cancellation, incarnation reuse protection and sparse busy/ready/retained invalidations.
+- Preserve native TAA/DLSS/FSR jitter-cycle coverage and complete-snapshot confirmation.
+- PreserveShadows and the unpadded small-caster threshold are explicit visual policies, not free optimizations.
+- Shadow proxies inherit conservatively from all linked details; shared/visible/unlinked owners keep them drawn.
+- Reparent/retire/refresh shadow dependencies and restore original proxy force state.
+- Native light handoff releases only PC-baked eligibility, retaining native distance/frustum/fade/switch policy.
+- Drain displaced light workers before losing references; restore flags before PC writers resume.
+- Secondary cameras must not consume FPS-camera proof as their own; preserve conditional restore behavior.
+- Unsupported backends/layouts, invalid readback and partial ownership failures must fail open.
+- Dispose callbacks/buffers/readbacks/native timing without late writes across ownership generations.
+
+## Perfect Culling and EFT integration changes
+
+- Verify actual installed `Assembly-CSharp.dll` types, signatures, fields, source/IL and callers with decompiler tools.
+- Do not guess obfuscated members or assume historical documentation matches installed EFT/PC.
+- Resolve every target before engagement; unsupported layouts must refuse ownership cleanly.
+- Preserve `Priority.First` static-writer prefixes and caller interception for inlined leaf writers.
+- Keep PC cameras/samplers, observation points, adaptive decode and dynamic jobs alive for bots/players.
+- Never freeze the dynamic grid with a global worker-disable shortcut.
+- Decode observers are data-only; failures must not skip/throw into native decode workers.
+- Desired startup visibility needs completed matching decode, shared-OR membership and logged safe fallback.
+- Do not start everything hidden: depth needs currently rendered occluders.
+- Restore jobs/groups/renderers/globals/lights on A, scene/world end, disable/destroy and failed handoff.
+- Never broaden PC suppression to dynamic bot/light paths to remove an inconvenient cost.
+
+## Lifecycle and main-thread performance
+
+- Players/bots and held/worn gear never enter Hi-Z coverage; prune entire player subtrees early.
+- Restore before physics, pickup/pool return, window damage, door mutation or destruction/reparenting.
+- Hook known loot/interactive/window families; preserve pre-mutation and post-mutation ordering.
+- Changed metadata invalidates proof and packet membership; rediscovery must honor fixed capacity.
+- Unsupported drivers and overflow objects stay visible; cold recovery delays eligibility, not safety.
+- Preserve nominal paced sweep/pause, shared budgets, fairness and no catch-up bursts after hitches.
+- Keep main-thread overhead low: prefer sparse invalidations and affected-owner refreshes.
+- Avoid repeated full-registry scans, per-query hierarchy/bounds refreshes and avoidable allocation/copying.
+- Never call Unity native APIs from worker threads as a shortcut.
+- No ordinary-query depth/image/TSV readback or steady-state synchronous GPU wait.
+- Keep original source age/pose on later staged cohorts; never relabel it with submission time.
+
+## Tests, measurement and deployment
+
+- Maintain focused ownership, lifecycle, CPU-mask, shader and restoration regressions with changes.
+- Default suite: `./scripts/Run-Fixtures.ps1 -UnityProject <Unity-project>` in already-paused Edit mode.
+- Select exact names with `-Filter`; opt into asset fixtures only with permission to mutate isolated Editor assets.
+- Run Play fixtures separately with `-Include playmode -IncludePlayModeFixtures` in already-paused Play.
+- Full state/group/marker inventory is in `docs/development.md`; snippets are bridge method bodies, not dotnet tests.
+- **GPU tests must be strictly serialized**, including status/fence/cleanup before the next GPU submission.
+- Submitted/pending is not PASS; a baseline=current comparison is not independent equivalence evidence.
+- Use `Invoke-Bridge.ps1 -Snippet <file>` placeholders; never restore machine-specific default paths.
+- Editor fixtures are not in-game visual, bot, shadow, optic, countdown or performance acceptance.
+- Measure version/hash/config/workload/AA/camera/warmup/diagnostic state and retain provenance.
+- No performance claims without measurements; only matched A/D whole-frame/presentation evidence establishes a replacement win.
+- `isVisible` censuses are renderer-state comparisons, not saved draws or FPS; GPU timestamps are plugin ranges.
+- Do not sum overlapping CPU/GPU timings or subtract observer overhead as an exact counterfactual.
+- Missing measurements are unavailable, not zero; keep historical figures version/workload-qualified.
+- Never install over the live game or start/stop a user's raid without explicit authorization.
+- Authorized `Build.ps1 -Install` requires EFT closed and the legacy plugin folder removed first.
+- Keep source/history read-only where requested; never rewrite old evidence to match a new hypothesis.
+- Update relevant docs with permanent changes, remove temporary scaffolding and report only exercised checks.

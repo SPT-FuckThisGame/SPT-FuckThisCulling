@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>FuckThisCulling</AssemblyName>
+    <RootNamespace>FuckThisCulling</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+  <ItemDefinitionGroup><Reference><Private>false</Private></Reference></ItemDefinitionGroup>
+  <ItemGroup>
+    <Compile Include="*.cs" />
+    <Reference Include="BepInEx"><HintPath>$(SptInstallPath)/BepInEx/core/BepInEx.dll</HintPath></Reference>
+    <Reference Include="0Harmony"><HintPath>$(SptInstallPath)/BepInEx/core/0Harmony.dll</HintPath></Reference>
+    <Reference Include="Assembly-CSharp"><HintPath>$(SptInstallPath)/EscapeFromTarkov_Data/Managed/Assembly-CSharp.dll</HintPath></Reference>
+    <Reference Include="Assembly-CSharp-firstpass"><HintPath>$(SptInstallPath)/EscapeFromTarkov_Data/Managed/Assembly-CSharp-firstpass.dll</HintPath></Reference>
+    <Reference Include="Comfort"><HintPath>$(SptInstallPath)/EscapeFromTarkov_Data/Managed/Comfort.dll</HintPath></Reference>
+    <Reference Include="Unity.Postprocessing.Runtime"><HintPath>$(SptInstallPath)/EscapeFromTarkov_Data/Managed/Unity.Postprocessing.Runtime.dll</HintPath></Reference>
+    <Reference Include="UnityEngine"><HintPath>$(SptInstallPath)/EscapeFromTarkov_Data/Managed/UnityEngine.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(SptInstallPath)/EscapeFromTarkov_Data/Managed/UnityEngine.CoreModule.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.AssetBundleModule"><HintPath>$(SptInstallPath)/EscapeFromTarkov_Data/Managed/UnityEngine.AssetBundleModule.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.AnimationModule"><HintPath>$(SptInstallPath)/EscapeFromTarkov_Data/Managed/UnityEngine.AnimationModule.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.PhysicsModule"><HintPath>$(SptInstallPath)/EscapeFromTarkov_Data/Managed/UnityEngine.PhysicsModule.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.TerrainModule"><HintPath>$(SptInstallPath)/EscapeFromTarkov_Data/Managed/UnityEngine.TerrainModule.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.TerrainPhysicsModule"><HintPath>$(SptInstallPath)/EscapeFromTarkov_Data/Managed/UnityEngine.TerrainPhysicsModule.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.IMGUIModule"><HintPath>$(SptInstallPath)/EscapeFromTarkov_Data/Managed/UnityEngine.IMGUIModule.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.TextRenderingModule"><HintPath>$(SptInstallPath)/EscapeFromTarkov_Data/Managed/UnityEngine.TextRenderingModule.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.InputLegacyModule"><HintPath>$(SptInstallPath)/EscapeFromTarkov_Data/Managed/UnityEngine.InputLegacyModule.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.SceneManagementModule" Condition="Exists('$(SptInstallPath)/EscapeFromTarkov_Data/Managed/UnityEngine.SceneManagementModule.dll')"><HintPath>$(SptInstallPath)/EscapeFromTarkov_Data/Managed/UnityEngine.SceneManagementModule.dll</HintPath></Reference>
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Plugin.Directory loads the compute bundle beside the assembly; fixtures load @@BIN@@. -->
+    <None Include="../../assets/fuckthisculling" Link="fuckthisculling" CopyToOutputDirectory="PreserveNewest" Condition="Exists('../../assets/fuckthisculling')" />
+  </ItemGroup>
+</Project>

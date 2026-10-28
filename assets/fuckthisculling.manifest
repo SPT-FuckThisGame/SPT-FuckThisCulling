@@ -1,0 +1,20 @@
+ManifestFileVersion: 0
+CRC: 447252767
+Hashes:
+  AssetFileHash:
+    serializedVersion: 2
+    Hash: 645044ef31b3c7d7e4c502f462e5c80c
+  TypeTreeHash:
+    serializedVersion: 2
+    Hash: 17a3557cae3d0f9916dbe762213cf068
+  IncrementalBuildHash:
+    serializedVersion: 2
+    Hash: 645044ef31b3c7d7e4c502f462e5c80c
+HashAppended: 0
+ClassTypes:
+- Class: 72
+  Script: {instanceID: 0}
+SerializeReferenceClassIdentifiers: []
+Assets:
+- Assets/Editor/FuckThisCullingBuild/Visibility.compute
+Dependencies: []
