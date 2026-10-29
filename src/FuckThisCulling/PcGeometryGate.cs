@@ -35,6 +35,7 @@ namespace FuckThisCulling
         private readonly HashSet<Renderer> details = new HashSet<Renderer>();
         private readonly HashSet<Renderer> startupHidden = new HashSet<Renderer>();
         private readonly Dictionary<Renderer,bool> desiredVisibility = new Dictionary<Renderer,bool>();
+        private readonly HashSet<Renderer> seedSharedMixed = new HashSet<Renderer>();
         private Camera decodeCamera;
         private double seedWaitStart=double.NaN,seedWaited;
         private bool desiredSeedRequested,useDesiredSeed;
@@ -142,7 +143,7 @@ namespace FuckThisCulling
             preparedLayout=null;preparedCameras=null;preparedSamplers=null;preparedComponents=null;preparedSwitchers=null;
             preparedGeneration=-1;Owned.Clear();Proxies.Clear();details.Clear();ShadowGroups.Clear();ShadowLods.Clear();
             preparedGroups.Clear();preparedLights.Clear();
-            desiredVisibility.Clear();decodeCamera=null;seedWaitStart=double.NaN;desiredSeedRequested=useDesiredSeed=false;
+            desiredVisibility.Clear();seedSharedMixed.Clear();decodeCamera=null;seedWaitStart=double.NaN;desiredSeedRequested=useDesiredSeed=false;
             dynamicGrid.StopObserving();
             mapGroups.Clear();
             preparedSnapshot=null;startupHidden.Clear();
@@ -574,25 +575,34 @@ namespace FuckThisCulling
             if(content!=null){Complete(content,layout.DynamicJob);Complete(content,layout.StaticJob);}
         }
 
-        private void AddDesiredMembership(Renderer renderer,bool visible)
+        // Native writers compose: bake-group occlusion writes renderer.enabled, switcher content writes
+        // forceRenderingOff and static cells write LODGroup.enabled. Shared bake groups are last-writer-wins
+        // (UpdateSwitchQueues deactivates before activating, and a group that stays visible never rewrites),
+        // so from a converged state any non-visible group hides a shared renderer. Every source therefore
+        // combines with AND; over-hides are corrected by Hi-Z's immediate visible/uncertain reveal.
+        private void AddDesiredMembership(Renderer renderer,bool visible,bool bakeGroup=false)
         {
             if(renderer==null||!details.Contains(renderer))return;
-            if(desiredVisibility.TryGetValue(renderer,out bool previous))visible|=previous;
+            if(desiredVisibility.TryGetValue(renderer,out bool previous))
+            {
+                if(bakeGroup&&previous!=visible)seedSharedMixed.Add(renderer);
+                visible&=previous;
+            }
             desiredVisibility[renderer]=visible;
         }
 
-        private void AddDesiredGroup(PerfectCullingBakeGroup group,bool visible)
+        private void AddDesiredGroup(PerfectCullingBakeGroup group,bool visible,bool bakeGroup=false)
         {
             // Toggle consumes the live RuntimeGroupData prefix, not spare array capacity.
             var content=group.RuntimeGroupData;
             if(content!=null)
-                for(int i=0;i<group.runtimeGroupDataSize;i++)AddDesiredMembership(content[i].Renderer,visible);
-            else foreach(var renderer in group.renderers??Array.Empty<Renderer>())AddDesiredMembership(renderer,visible);
+                for(int i=0;i<group.runtimeGroupDataSize;i++)AddDesiredMembership(content[i].Renderer,visible,bakeGroup);
+            else foreach(var renderer in group.renderers??Array.Empty<Renderer>())AddDesiredMembership(renderer,visible,bakeGroup);
         }
 
         private void CaptureDesiredVisibility(PerfectCullingCrossSceneGroup[] components,ScreenDistanceSwitcher[] switchers,Layout layout)
         {
-            desiredVisibility.Clear();seedGroupsVisible=seedGroupsTotal=0;
+            desiredVisibility.Clear();seedSharedMixed.Clear();seedGroupsVisible=seedGroupsTotal=0;
             foreach(var component in components)
             {
                 if(!SceneObject(component))continue;
@@ -606,10 +616,11 @@ namespace FuckThisCulling
                         if(group==null)continue;
                         bool visible=group.updateCounter==counter;
                         seedGroupsTotal++;if(visible)seedGroupsVisible++;
-                        AddDesiredGroup(group,visible);
+                        AddDesiredGroup(group,visible,true);
                     }
                 }
             }
+            // Switcher and static-cell sources can hide but never reveal what bake groups hide.
             foreach(var switcher in switchers)
             {
                 if(!SceneObject(switcher))continue;
@@ -630,7 +641,10 @@ namespace FuckThisCulling
                 }
             }
             // Content-switcher static entries carry eligibility independently of the bake-group queues.
-            foreach(var entry in CullingGridContentSwitcher.list_0)
+            // Native list_0 is null before PrepareStaticContent and after Dispose; UpdateStaticObjects skips it too.
+            var staticContent=CullingGridContentSwitcher.list_0;
+            if(staticContent!=null)
+            foreach(var entry in staticContent)
                 if(entry is AutocullLODGroupCell cell)
                     foreach(var lodGroup in cell._lodGroups)
                         if(SceneObject(lodGroup))
@@ -660,9 +674,8 @@ namespace FuckThisCulling
             SnapshotMs=clock.Elapsed.TotalMilliseconds;clock.Restart();
             Lights(saved);
             LightsMs=clock.Elapsed.TotalMilliseconds;clock.Restart();
-            int restoredDetails=ReconcileGeometry(saved,keepVisibility);
+            ReconcileGeometry(saved,keepVisibility);
             ReconcileMs=clock.Elapsed.TotalMilliseconds;
-            Status = $"PC geometry off: writers={saved.Writers.Count}, details={details.Count}, proxies={Proxies.Count}, lights={saved.LightAutocull.Count}, restoredSuppressedDetails={restoredDetails}, startupHidden={startupHidden.Count}";
         }
 
         internal void CaptureRendererBaseline(Renderer renderer)
@@ -800,7 +813,7 @@ namespace FuckThisCulling
         int restoredDetails;
         private IEnumerator ReconcileGeometrySteps(Snapshot saved,bool keepVisibility)
         {
-            restoredDetails=0;int appliedHidden=0,seedHidden=0;
+            restoredDetails=0;int appliedHidden=0,seedHidden=0,desiredHidden=0,desiredOnlyHidden=0;
             foreach(var renderer in details)
             {
                 if(renderer!=null)
@@ -808,7 +821,13 @@ namespace FuckThisCulling
                     var original=saved.Renderers[renderer];
                     bool applied=!original.Enabled||original.Forced;
                     if(applied)appliedHidden++;
-                    bool hidden=useDesiredSeed&&desiredVisibility.TryGetValue(renderer,out bool visible)?!visible:applied;
+                    bool desired=useDesiredSeed&&desiredVisibility.TryGetValue(renderer,out bool visible)&&!visible;
+                    if(desired) { desiredHidden++;if(!applied)desiredOnlyHidden++; }
+                    // Desired visibility can over-report: native group toggles are last-writer-wins.
+                    // Never reveal PC hides at handoff; the first complete Hi-Z snapshot reveals
+                    // visible/uncertain details immediately without a cap (brief pop-in accepted).
+                    // Hidden occluders only remove depth, so retaining stale hides is conservative.
+                    bool hidden=applied||desired;
                     if(keepVisibility&&hidden)
                     {
                         // Baseline was captured before any writes. Own newly hidden flags ourselves;
@@ -838,7 +857,8 @@ namespace FuckThisCulling
             }
             Status=$"PC geometry off: writers={saved.Writers.Count}, details={details.Count}, proxies={Proxies.Count}, lights={saved.LightAutocull.Count}, restoredSuppressedDetails={restoredDetails}, startupHidden={startupHidden.Count}";
             if(keepVisibility)
-                Debug.Log($"Hi-Z seed: source={(useDesiredSeed?"pc-desired":"applied-flags(fallback: "+seedFallback+")")}, groups desired-visible {seedGroupsVisible}/{seedGroupsTotal}, details hidden {seedHidden} (applied-flags would hide {appliedHidden}), decode generation {seedDecodeGeneration} cell {seedCell}, waited {seedWaited:F3} s");
+                Status+=$"; seed source={(useDesiredSeed?"pc-desired":"applied-flags(fallback: "+seedFallback+")")}, groups desired-visible {seedGroupsVisible}/{seedGroupsTotal}, details hidden {seedHidden}, applied-hidden {appliedHidden}, desired-hidden {desiredHidden}, desired-only-hidden {desiredOnlyHidden}, shared-group-mixed {seedSharedMixed.Count}, decode generation {seedDecodeGeneration} cell {seedCell}, waited {seedWaited:F3} s";
+            seedSharedMixed.Clear();seedSharedMixed.TrimExcess();
         }
 
         internal void Restore()

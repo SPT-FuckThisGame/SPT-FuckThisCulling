@@ -46,8 +46,21 @@ try
         void Consume(object slot){Set(engine,"retained",slot);Set(engine,"budgetFrame",-1);Call(engine,"ConsumeRetained","");}
         void Step(byte raw,Vector3 position=default(Vector3)){Consume(Packet(raw,position));}
         int Held()=>(int)et.GetProperty("TinyHoleHeldVisible",flags).GetValue(engine);
+        int State()=>(byte)Call(cache,"GetRawState",0);
         try
         {
+            Step((byte)(1|(33<<2)));Step((byte)(1|(36<<2)));Step(0);Step((byte)(1|(33<<2)));
+            int state=State(),held=Held();
+            Check(state==1&&held==0,"33/state1 -> 36/state1 -> 0/reason0 -> 33/state1 clears claim history; state="+state+" held="+held+" gpu="+gpu);
+            Step((byte)(1|(33<<2)));Step(0);state=State();held=Held();
+            Check(state==0&&held==1,"33/state1 -> 0/reason0 establishes held-visible precondition; state="+state+" held="+held+" gpu="+gpu);
+            Step((byte)(1|(36<<2)));state=State();held=Held();
+            Check(state==1&&held==0,"held-visible -> 36/state1 clears hold; state="+state+" held="+held+" gpu="+gpu);
+            foreach(byte raw in new byte[]{(byte)(3|(34<<2)),(byte)(0|(34<<2)),(byte)(2|(35<<2))})
+            {
+                Step(raw);Step(0);Step((byte)(1|(33<<2)));state=State();held=Held();
+                Check(state==1&&held==0,"reason"+(raw>>2)+"/state"+(raw&3)+" -> 0/reason0 -> 33/state1 never creates tiny history; state="+state+" held="+held+" gpu="+gpu);
+            }
             Step(133);Step(0);Check(Held()==1&&!renderer.forceRenderingOff,"first contradicted approximate hole stays visible "+gpu);
             long writes=(long)Get(engine,"StateWrites"),resets=(long)Get(engine,"ClassificationResets");
             for(int n=0;n<64;n++){Step((byte)((n&1)==0?133:0));Check((int)Get(engine,"ActionableRenderers")==0,"alternating hole no longer requeues proof "+gpu+" "+n);}
@@ -90,7 +103,7 @@ try
     Call(sparse,"Invalidate",259);Call(sparse,"UpdateGpuMask",data,70,4);Check((int)ct.GetProperty("ScannedWords",flags).GetValue(sparse)==1,"last packed lane force remains sparse");
     Call(sparse,"Invalidate",0);Call(sparse,"MarkGpuRepair",4);Call(sparse,"Reset");Call(sparse,"PrimeOutside");
     for(int i=4;i<69;i++)data[i]=0x03030303u;Call(sparse,"UpdateGpuMask",data,70,4);Check((int)ct.GetProperty("ScannedWords",flags).GetValue(sparse)==0,"reset clears every sparse metadata source");
-    string result="TINY_HOLE_SPARSE_CPU_PASS checks="+checks+"; "+string.Join(", ",outcomes)+"; alternating approximate proof, reason-only depth recovery, motion/geometry/opt-out, immutable sparse word union, carry/tail/reset. Native flags tested; no client acceptance claim.";
+    string result="TINY_HOLE_SPARSE_CPU_PASS checks="+checks+"; "+string.Join(", ",outcomes)+"; reason36 same-state claim-history reset and held-visible recovery, reason34/state3+state0 and reason35/state2 non-claim isolation, alternating approximate proof, reason-only depth recovery, motion/geometry/opt-out, immutable sparse word union, carry/tail/reset. Native flags tested; no client acceptance claim.";
     System.IO.File.WriteAllText("@@OUT@@/tiny-hole-sparse-cpu.txt",result);return result;
 }
 finally{foreach(var obj in objects)if(obj!=null)Object.DestroyImmediate(obj);}

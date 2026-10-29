@@ -13,7 +13,7 @@ namespace FuckThisCulling
             internal int groupStride=1;
             internal Matrix4x4 sourceView,sourceQueryVP,sourceRasterVP;
             internal float sourceNear,sourceBias;
-            internal bool ranged;
+            internal bool ranged,opticMerged;
         }
         static readonly int snapshotDepthId=Shader.PropertyToID("SnapshotDepth"),rangeFirstId=Shader.PropertyToID("RangeFirstWord"),rangeCountId=Shader.PropertyToID("RangeWordCount"),resultTokenId=Shader.PropertyToID("ResultToken");
         static readonly int rangeStrideId=Shader.PropertyToID("RangeGroupStride");
@@ -37,6 +37,7 @@ namespace FuckThisCulling
             get
             {
                 int budget=host.HideBudget?.Value??256;
+                if(HideWarmupActive)budget=Math.Max(budget,host.StartupMaxNewHidesPerFrame?.Value??2048);
                 if(!stagedPath)return budget;
                 int slices=retained!=null&&retained.ranged?Math.Max(1,retained.sliceCount):Math.Min(queryInterval,Math.Max(1,(compactWords-4+31)/32));
                 return budget/slices+(budget%slices==0?0:1);

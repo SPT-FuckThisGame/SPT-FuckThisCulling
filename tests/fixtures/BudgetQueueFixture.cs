@@ -17,10 +17,12 @@ var genericEntry=AppDomain.CurrentDomain.GetAssemblies().Select(a=>a.GetType("Be
 var host=Empty(pluginType);var engine=Empty(engineType);
 object Config<T>(string name,T value){var config=Empty(genericEntry.MakeGenericType(typeof(T)));Set(config,"_typedValue",value);Set(host,name,config);return config;}
 Config("KeepShadows",true);Config("StableQueries",1);Config("CoverJitterCycle",false);
-var hideBudget=Config("HideBudget",1);Config("DisabledCheckBudget",2);
+var hideBudget=Config("HideBudget",1);Config("DisabledCheckBudget",2);Config("MaxAge",6);
+var startupWarmupSeconds=Config("StartupHideWarmupSeconds",0f);var startupHideBudget=Config("StartupMaxNewHidesPerFrame",3);
+Set(engine,"hideWarmupStartedAt",double.NaN);
 Set(engine,"host",host);Set(engine,"pendingHead",-1);Set(engine,"pendingTail",-1);Set(engine,"budgetFrame",-1);
 Set(engine,"generation",1);Set(engine,"admissionToken",-1);
-foreach(string name in new[]{"owned","desired","retry","waiting","dynamicEntries"})Set(engine,name,new List<int>());
+foreach(string name in new[]{"owned","desired","retry","waiting","dynamicEntries","expiredRequeue"})Set(engine,name,new List<int>());
 foreach(string name in new[]{"Suppressed","InFrustum","AlreadyDisabled"})Set(engine,name,new int[3]);
 Set(engine,"applyQueue",new int[4]);Set(engine,"slots",Array.CreateInstance(slotType,0));
 var cache=Activator.CreateInstance(assembly.GetType("FuckThisCulling.VisibilityDeltaCache"),flags,null,new object[]{4},null);Set(engine,"deltaCache",cache);
@@ -30,11 +32,30 @@ var objects=new List<GameObject>();var renderers=new List<MeshRenderer>();var da
 int Pending()=>(int)Get(engine,"pendingCount");
 bool Owned(int index)=>(bool)Get(entries[index],"owned");
 void NewFrame()=>Set(engine,"budgetFrame",-1);
+int StagedBudget()=>(int)engineType.GetProperty("StagedHideBudget",flags).GetValue(engine);
+bool WarmupActive()=>(bool)engineType.GetProperty("HideWarmupActive",flags).GetValue(engine);
 void Consume(uint packed,bool debug=false){data[4]=packed;Call(engine,"ConsumeData",data,debug);}
 void Reset(){Call(engine,"RestoreAll");Call(engine,"ResetClassification");Set(engine,"retained",null);NewFrame();foreach(var renderer in renderers)renderer.enabled=true;}
 void Queue(int index){Call(engine,"AddDesired",index);Set(entries[index],"admitted",true);Call(engine,"QueueHide",index);Set(engine,"reapplyDesired",false);}
 try
 {
+    Check(!WarmupActive()&&StagedBudget()==1,"disabled startup warm-up preserves the base hide budget");
+    Set(engine,"hideWarmupStartedAt",Time.realtimeSinceStartupAsDouble-1d);Set(startupWarmupSeconds,"_typedValue",5f);
+    Check(WarmupActive()&&StagedBudget()==3,"active startup warm-up raises base budget one to startup budget three");
+    Set(hideBudget,"_typedValue",5);
+    Check(WarmupActive()&&StagedBudget()==5,"startup warm-up never lowers a base budget above the startup budget");
+    Set(hideBudget,"_typedValue",1);Set(startupHideBudget,"_typedValue",4);
+    var warmupSlot=Activator.CreateInstance(slotType,true);Set(warmupSlot,"ranged",true);Set(warmupSlot,"sliceCount",3);Set(engine,"retained",warmupSlot);Set(engine,"stagedPath",true);
+    Check(WarmupActive()&&StagedBudget()==2,"staged startup warm-up uses ceiling division of the raised budget across three slices");
+    Set(engine,"stagedPath",false);Set(engine,"retained",null);Set(startupHideBudget,"_typedValue",3);
+    Set(engine,"hideWarmupStartedAt",Time.realtimeSinceStartupAsDouble-31d);
+    Check(!WarmupActive()&&StagedBudget()==1,"expired startup warm-up returns to the base hide budget");
+    Set(engine,"hideWarmupStartedAt",Time.realtimeSinceStartupAsDouble-1d);Set(startupWarmupSeconds,"_typedValue",0f);
+    Check(!WarmupActive()&&StagedBudget()==1,"live zero duration disables warm-up despite a recent commit timestamp");
+    Set(startupWarmupSeconds,"_typedValue",5f);
+    Check(WarmupActive()&&StagedBudget()==3,"live duration changes re-enable warm-up within the commit window");
+    Set(startupWarmupSeconds,"_typedValue",0f);Set(engine,"hideWarmupStartedAt",double.NaN);
+
     for(int i=0;i<4;i++)
     {
         var go=new GameObject("FuckThisCulling budget CPU renderer "+i);objects.Add(go);var renderer=go.AddComponent<MeshRenderer>();renderers.Add(renderer);
@@ -81,6 +102,33 @@ try
     Set(hideBudget,"_typedValue",1);renderers[0].enabled=true;Set(entries[0],"nextStatusCheck",-1f);Set(engine,"retryCursor",((List<int>)Get(engine,"retry")).IndexOf(0));NewFrame();Call(engine,"PumpSuppression",false);
     Check(Owned(0)&&!((bool)Get(entries[0],"retry")),"native re-enable returns through suppression queue and acquires ownership");
 
+    Reset();Set(hideBudget,"_typedValue",2);Queue(0);Queue(1);Call(engine,"PumpSuppression",false);
+    Check(Owned(0)&&Owned(1),"targeted expiry setup owns two desired admitted entries");
+    foreach(int index in new[]{2,3}){Call(engine,"AddDesired",index);Set(entries[index],"admitted",true);}
+    Set(hideBudget,"_typedValue",1);Set(engine,"reapplyDesired",false);Set(engine,"expiryFrame",-1);NewFrame();
+    var beforeExpiry=((List<int>)Get(engine,"owned")).ToArray();var expired=(List<int>)Get(engine,"expiredRequeue");
+    var expectedExpired=beforeExpiry.Reverse().Take(Math.Min(beforeExpiry.Length,1)).ToArray();
+    Call(engine,"ExpireHeldVisibility");
+    Check(!(bool)Get(engine,"reapplyDesired"),"targeted expiry does not request a full desired requeue");
+    Check(expired.SequenceEqual(expectedExpired),"targeted expiry records exactly the owned indices restored within HideBudget");
+    Check(expectedExpired.All(index=>!Owned(index))&&beforeExpiry.Except(expectedExpired).All(Owned),"targeted expiry restores only its bounded owned subset");
+    Set(engine,"holdNewOcclusion",false);Call(engine,"PumpSuppressionOnly",false);
+    Check(expectedExpired.All(index=>(bool)Get(entries[index],"pending")||Owned(index)),"targeted expiry pump requeues or reapplies every restored index");
+    Check(new[]{2,3}.All(index=>!(bool)Get(entries[index],"pending")&&!Owned(index)),"targeted expiry pump leaves unrelated desired admitted unowned entries unqueued");
+    Check(expired.Count==0,"targeted expiry pump drains expiredRequeue");
+
+    Set(engine,"expiryFrame",-1);NewFrame();Call(engine,"ExpireHeldVisibility");
+    Check(expired.Count==1,"full requeue setup retains an expired index");
+    Set(engine,"reapplyDesired",true);Call(engine,"PumpSuppressionOnly",false);
+    Check(((List<int>)Get(engine,"desired")).All(index=>(bool)Get(entries[index],"pending")||Owned(index)),"explicit full requeue still queues every eligible desired entry");
+    Check(new[]{2,3}.All(index=>(bool)Get(entries[index],"pending")||Owned(index)),"explicit full requeue includes unrelated desired admitted unowned entries");
+    Check(!(bool)Get(engine,"reapplyDesired")&&expired.Count==0,"explicit full requeue clears its flag and expiredRequeue");
+
+    Set(engine,"queryInterval",1);
+    Check((int)engineType.GetProperty("EffectiveMaxAge",flags).GetValue(engine)==6,"effective age stays six frames for EveryFrame cadence with MaxAge six");
+    Set(engine,"queryInterval",3);
+    Check((int)engineType.GetProperty("EffectiveMaxAge",flags).GetValue(engine)==8,"effective age includes two cadence frames for queryInterval three with MaxAge six");
+
     Reset();Consume(0);Call(cache,"Invalidate",2);Consume(0);
     Check((int)cache.GetType().GetProperty("ChangedCount",flags).GetValue(cache)==1,"invalidating unchanged raw state re-emits one lane");
     Check(((int[])Get(cache,"ChangedIndices"))[0]==2&&((byte[])Get(cache,"CurrentStates"))[0]==0&&((byte[])Get(cache,"PreviousStates"))[0]==255,"invalidated lane carries correct index and fresh previous-state sentinel");
@@ -90,7 +138,7 @@ try
     Call(engine,"ValidateCoverageResult",slot);uint masked=((uint[])Get(slot,"data"))[4];
     Check((masked&3)==1&&((masked>>8)&3)==2,"matching incarnation retained and mismatched dynamic incarnation becomes uncertain");
     Check(((masked>>16)&0xffff)==0x0101,"version masking preserves unrelated lanes");
-    var result="BUDGET_QUEUE_FIXTURE_PASS checks="+checks+"; hide budgets, FIFO cancellation, stale versions/generations, debug/freeze/reset, bounded native-disabled checks, re-enable, forced deltas and dynamic result masking. CPU-only; no rendering or performance claim.";
+    var result="BUDGET_QUEUE_FIXTURE_PASS checks="+checks+"; active/expired/disabled startup warm-up, live warm-up duration and ceiling-divided staged hide budgets, FIFO cancellation, stale versions/generations, debug/freeze/reset, bounded native-disabled checks, re-enable, targeted expiry and full desired requeue, cadence-adjusted effective age, forced deltas and dynamic result masking. CPU-only; no rendering or performance claim.";
     System.IO.File.WriteAllText("@@OUT@@/budget-queue-fixture-"+assembly.GetName().Version.ToString(3)+".txt",result);return result;
 }
 finally{Call(engine,"RestoreAll");foreach(var go in objects)Object.DestroyImmediate(go);}

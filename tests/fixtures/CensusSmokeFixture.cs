@@ -140,6 +140,19 @@ try
         Check(renderer.enabled&&renderer.forceRenderingOff==(i==1)&&renderer.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly,"runtime sibling initialization produces actual drawn/suppressed ShadowsOnly flags");
         Check((bool)Get(state,"sibling")&&(bool)Get(state,"suppressed")==(i==1)&&(int)Get(state,"drawGroups")==(i==0?1:0),"production sibling state agrees with actual renderer flags");
     }
+    // Unregistered two-level LODGroup ~10 m in front of the query: the near level (two material
+    // slots, transition 0.9) cannot be selected at that distance, the far level (0.0001) must be.
+    var lodRoot=new GameObject("HiZ census smoke LOD group");objects.Add(lodRoot);lodRoot.transform.position=new Vector3(30000,10000,0);
+    var lodRenderers=new MeshRenderer[2];
+    for(int i=0;i<2;i++)
+    {
+        var go=GameObject.CreatePrimitive(PrimitiveType.Cube);objects.Add(go);go.name="HiZ census smoke LOD"+i;go.layer=31;
+        go.transform.SetParent(lodRoot.transform,false);lodRenderers[i]=go.GetComponent<MeshRenderer>();
+    }
+    lodRenderers[0].sharedMaterials=new[]{lodRenderers[0].sharedMaterial,lodRenderers[0].sharedMaterial};
+    var lodGroup=lodRoot.AddComponent<LODGroup>();
+    lodGroup.SetLODs(new[]{new LOD(.9f,new Renderer[]{lodRenderers[0]}),new LOD(.0001f,new Renderer[]{lodRenderers[1]})});lodGroup.size=1;
+    Check(QualitySettings.lodBias>0&&QualitySettings.lodBias<5&&QualitySettings.maximumLODLevel<=1,"Editor LOD quality settings keep the fixture's expected selection");
     Set(engine,"boxes",Array.CreateInstance(boxType,entries.Count+1));
     var query=Activator.CreateInstance(slotType,true);const int token=73;
     Set(query,"token",token);Set(query,"frame",Time.frameCount);Set(query,"position",camera.transform.position);Set(query,"rotation",camera.transform.rotation);
@@ -167,7 +180,7 @@ try
     string csvPath=System.IO.Path.Combine(captureDirectory,"renderers.csv"),summaryPath=System.IO.Path.Combine(captureDirectory,"summary.txt");
     Check(System.IO.File.Exists(csvPath),"renderers.csv exists");Check(System.IO.File.Exists(summaryPath),"summary.txt exists");
     var rows=Csv(System.IO.File.ReadAllText(csvPath));
-    const string header="renderer_id,scene,path,type,layer,layer_name,active_self,active_in_hierarchy,enabled,force_rendering_off,shadow_casting_mode,is_visible,center_x,center_y,center_z,extent_x,extent_y,extent_z,unpadded_diameter_m,distance_to_query_camera_m,in_query_frustum,pc_role,entry_index,kind,dynamic,unregistered_or_ineligible_reason,raw,state,reason,desired,waiting,admitted,pending,owned,applied_shadow,tiny_hole_held,drawn_colour_state,casts_shadow_state,category";
+    const string header="renderer_id,scene,path,type,layer,layer_name,active_self,active_in_hierarchy,enabled,force_rendering_off,shadow_casting_mode,is_visible,center_x,center_y,center_z,extent_x,extent_y,extent_z,unpadded_diameter_m,distance_to_query_camera_m,in_query_frustum,pc_role,entry_index,kind,dynamic,unregistered_or_ineligible_reason,raw,state,reason,desired,waiting,admitted,pending,owned,applied_shadow,tiny_hole_held,drawn_colour_state,casts_shadow_state,category,material_slots,static_batched,lod_state,live_particles,estimated_query_colour_draws";
     Check(rows.Count>0&&string.Join(",",rows[0])==header,"complete CSV header present");
     Check(rows.Count-1>=renderers.Count,"data row count covers fixture renderer count");
     Check(rows.Skip(1).All(row=>row.Length==rows[0].Length),"all CSV data records match header width");
@@ -186,6 +199,12 @@ try
             Check(row[22]=="-1"&&row[26]=="-1"&&row[27]=="-1"&&row[28]=="-1"&&row[33]=="-1","standalone sibling CSV has no registered entry, query lane or owned flag: "+id);
         }
     }
+    {
+        var near=rows.Skip(1).Single(row=>row[0]==lodRenderers[0].GetInstanceID().ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var far=rows.Skip(1).Single(row=>row[0]==lodRenderers[1].GetInstanceID().ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Check(near[20]!="outside"&&near[36]=="1"&&near[39]=="2"&&near[41]=="lod-inactive"&&near[42]=="-1"&&near[43]=="0","deselected LOD level contributes no estimated draws despite colour state: "+string.Join(",",near.Skip(39)));
+        Check(far[20]!="outside"&&far[36]=="1"&&far[39]=="1"&&far[41]=="lod-active"&&far[42]=="-1"&&far[43]=="1","selected LOD level contributes its material slots: "+string.Join(",",far.Skip(39)));
+    }
     string summary=System.IO.File.ReadAllText(summaryPath);
     Check(summary.Contains("CULLING CENSUS:")&&summary.Contains("frozen=True queryToken="+token),"summary identifies retained frozen query");
     Check(summary.Contains("NOT GPU draw counts"),"summary retains renderer-state evidence limitation");
@@ -194,6 +213,7 @@ try
     Check(summary.Contains("sibling shadow proxy drawn/suppressed"),"summary documents sibling categories");
     int categoryHeader=Array.IndexOf(summaryLines,"in_query_frustum,category,drawn_colour_state,casts_shadow_state,count");
     Check(categoryHeader>=0,"summary includes category count table");
+    Check(summaryLines.Contains("category,renderer_type,lod_state,static_batched,renderers,estimated_query_colour_draws"),"summary includes draw-estimate table");
     var categoryRows=Csv(string.Join("\n",summaryLines.Skip(categoryHeader+1)));
     var siblingCounts=categoryRows.Where(row=>row.Length==5&&row[1].StartsWith("sibling shadow proxy ",StringComparison.Ordinal)).ToArray();
     Check(siblingCounts.Length==2,"summary has exactly the two exclusive sibling category buckets");

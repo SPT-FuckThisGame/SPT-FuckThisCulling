@@ -110,7 +110,7 @@ These are bridge snippets, not `dotnet test` projects. Most construct isolated p
 
 | Group | Count | State/prerequisites |
 | --- | ---: | --- |
-| `safe` | 34 | Already-paused Edit mode, current Release DLL, exclusive Editor/GPU lane, D3D11 compute/readback, no competing loaded bundle/capture. Includes GPU/native tests; “safe” does not mean CPU-only. |
+| `safe` | 36 | Already-paused Edit mode, current Release DLL, exclusive Editor/GPU lane, D3D11 compute/readback, no competing loaded bundle/capture. Includes GPU/native tests; “safe” does not mean CPU-only. |
 | `asset` | 5 | Already-paused Edit mode **and authorization to import/save/delete isolated Unity Assets folders/scenes**. Includes real `/Locations/` collector and source-compute tests. |
 | `playmode` | 4 | **Already-paused Play mode**; never entered by the runner. PC light tests additionally need native `CullingManager` and no active optic override. No timed capture or competing plugin may own the state. |
 
@@ -118,7 +118,7 @@ The runner submits strictly serially. For an asynchronous GPU submission its sta
 
 ### Complete static fixture inventory
 
-Names are `.cs` files in `tests/fixtures/`. This table describes the migrated runner contract, **not executed PASS results**. Paired status readers are part of their parent fixture, not five additional independent regressions.
+Names are `.cs` files in `tests/fixtures/`. This table describes the migrated runner contract, **not executed PASS results**. Paired status readers are part of their parent fixture, not six additional independent regressions.
 
 | Fixture | Group | Required success marker / companion |
 | --- | --- | --- |
@@ -137,12 +137,14 @@ Names are `.cs` files in `tests/fixtures/`. This table describes the migrated ru
 | DetailPolicyCpuFixture | safe | `DETAIL_POLICY_CPU_PASS` |
 | DisplayPixelSpaceCpuFixture | safe | `DISPLAY_PIXEL_SPACE_CPU_PASS` |
 | DistantDetailGpuFixture | safe | `status=PASS` via `DistantDetailGpuStatus` |
+| ExactRefinementGpuFixture | safe | `status=PASS` via `ExactRefinementGpuStatus` |
 | FreezeFixture | safe | `FREEZE_FIXTURE_PASS` |
 | GpuChangeChainCpuFixture | safe | `GPU_CHANGE_CHAIN_CPU_PASS` |
 | GpuWordChangesFixture | asset | `status=PASS` via `GpuWordChangesStatus` |
 | IncrementalMotionCpuFixture | safe | `INCREMENTAL_MOTION_CPU_PASS` |
 | MotionPacketCpuFixture | safe | `MOTION_PACKET_CPU_PASS` |
 | NativeTimingFixture | safe | `NATIVE_TIMING_FIXTURE_PASS` |
+| OpticCameraCpuFixture | safe | `OPTIC_CAMERA_CPU_PASS` |
 | OverlayHistoryFixture | safe | `OVERLAY_HISTORY_PASS` |
 | OwnershipFixture | safe | `OWNERSHIP_FIXTURE_PASS` |
 | PcDesiredSeedFixture | playmode | `PC_DESIRED_SEED_PASS` |
@@ -168,6 +170,8 @@ Names are `.cs` files in `tests/fixtures/`. This table describes the migrated ru
 
 Port-specific changes beyond identities/paths retain behavior assertions: census output now lives under `@@OUT@@/census`; Harmony guards derive generated identity; recorder source inventories exclude bin/obj; runtime metrics equivalence uses optional independent baseline; `StagedRuntimeGpuFixture` checks declared plugin version against assembly version instead of requiring obsolete 0.1.22; `StagedSnapshotGpuStatus` adds an explicit completion/fence reader.
 
+`ExactRefinementGpuFixture` exercises the packaged `TestCompact`/`TestBounds` kernels for exact fine-level occlusion reason 36, held-glimpse reason 37 with budget/held-mask/policy/distance gates, expanded detail-hole refinement reason 33, held tiny-detail hysteresis reason 37 with a visible guard ring, held-bit/non-larger-budget rejection and base-budget reason 33 preservation, and `MergeOptic` margin-ring hold/reveal under both Z conventions; `ExactRefinementGpuStatus` fences asynchronous completion and requires `status=PASS` with 200 checks and 46 callbacks. `ClassificationActionsCpuFixture` checks held-mask bits through desired proof, owned suppression and visible restoration, including dirty-word bounds; its CPU-only engine does not exercise GPU upload or dirty-range reset after upload.
+
 The historical 0.1.36 pre-migration baseline ran 33 retained fixtures successfully, had one stale identity assertion failure (`StagedRuntimeGpuFixture`), and could not run nine retained fixtures under its no-Play/no-asset-mutation policy. The old CSV-column fixture, old fixed-bounds audit fixture and installed-0.1.20 comparison are not active regressions. Do not alter current runtime behavior to satisfy those stale contracts; see [known issues](known-issues.md).
 
 Migration verification of 0.2.0 (Editor fixtures, paused Edit mode, 2026-10-28): all 34 `safe` fixtures PASS (including `StagedRuntimeGpuFixture`, which now reaches its GPU checks) and all 5 `asset` fixtures PASS. `RuntimeMetricsEngineFixture -Baseline <0.1.36 TarkovHiZCulling.dll>` PASS, i.e. identical culling outcome traces between the research 0.1.36 image and 0.2.0. The 4 `playmode` fixtures were not run (they need an Editor-hosted raid with a native `CullingManager`). None of this is live in-game validation.
@@ -192,7 +196,7 @@ A snippet is a complete **method body**, not a class/using declaration. Byte-loa
 
 ## Debugging, profiling, and measurement
 
-1. Start with status/logs: startup phase timings/restarts, `Hi-Z seed: source=pc-desired` vs fallback, camera layout, result age, busy drops, active/cold audit populations and transition counts. Enable the read-only overlay only for diagnosis; its core timing excludes UI.
+1. Start with status/logs: startup phase timings/restarts, the `Hi-Z culling on` status's `seed source=pc-desired` vs fallback and `details hidden` count, camera layout, result age, busy drops, active/cold audit populations and transition counts. Enable the read-only overlay only for diagnosis; its core timing excludes UI.
 2. Use ConfigurationManager **Actions** to freeze/resume visibility, start/stop frame CSV, capture 128 queries of renderer churn, or export a census. Outputs are under plugin-relative `captures/`. Freeze is diagnostic and deliberately suppresses ordinary temporal/camera reevaluation.
 3. Enable `GpuTimestamps` **before starting Hi-Z** for native D3D11 Hi-Z/query ranges. Missing data is unavailable, not zero. These ranges are overhead measurements, not net GPU-frame savings.
 4. `tests/perf/` contains current-build CPU/staged decode and distant-detail GPU envelope probes. They are synthetic component costs, not frame-time acceptance. Never run a competing GPU probe alongside fixtures or captures.

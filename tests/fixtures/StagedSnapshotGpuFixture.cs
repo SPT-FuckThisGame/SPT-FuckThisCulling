@@ -29,6 +29,7 @@ void Cleanup()
 void Finish(){state["callbacks"]=(int)state["callbacks"]+1;if(--remaining==0&&submitted)Cleanup();}
 var cb=new UnityEngine.Rendering.CommandBuffer{name="HiZ staged snapshot source fixture"};
 ComputeBuffer Buffer(int count,int stride){var b=new ComputeBuffer(count,stride);buffers.Add(b);return b;}
+var heldMask=Buffer(1,4);heldMask.SetData(new uint[1]);
 RenderTexture Target(int w,int h){var t=new RenderTexture(w,h,0,RenderTextureFormat.RFloat,RenderTextureReadWrite.Linear){enableRandomWrite=true};t.Create();targets.Add(t);return t;}
 void Read(ComputeBuffer b,Action<uint[]> receive,string label)
 {
@@ -75,6 +76,7 @@ for(int reverse=0;reverse<2;reverse++)foreach(int special in new[]{0,1,2})foreac
     cb.SetComputeIntParams(shader,"FullSize",expectedW,expectedH);cb.SetComputeIntParam(shader,"BoxCount",boxCount);cb.SetComputeIntParam(shader,"LevelCount",pyramid.Count);cb.SetComputeIntParam(shader,"TopOrigin",0);
     void Query(int kernel,ComputeBuffer compact,Texture full,bool original=false)
     {
+        cb.SetComputeBufferParam(shader,kernel,"HeldMask",heldMask);cb.SetComputeIntParam(shader,"HeldMaskValid",0);cb.SetComputeFloatParam(shader,"HeldGlimpseMaxArea",0f);
         cb.SetComputeBufferParam(shader,kernel,"Boxes",input);cb.SetComputeBufferParam(shader,kernel,"DepthInfo",info);cb.SetComputeBufferParam(shader,kernel,"Compact",compact);cb.SetComputeTextureParam(shader,kernel,"FullDepth",full);
         var levels=original?oldPyramid:pyramid;for(int level=0;level<13;level++)cb.SetComputeTextureParam(shader,kernel,"H"+level,levels[Math.Min(level,levels.Count-1)]);
     }

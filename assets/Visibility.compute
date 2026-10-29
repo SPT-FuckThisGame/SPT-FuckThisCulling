@@ -9,6 +9,8 @@
 #pragma kernel CopyDepthSnapshot
 #pragma kernel TestCompactRange
 #pragma kernel MarkChangedWordsRange
+#pragma kernel MergeOptic
+#pragma kernel MergeOpticRange
 
 Texture2D<float> Source;
 RWTexture2D<float> Destination;
@@ -106,6 +108,8 @@ StructuredBuffer<Box> Boxes;
 RWStructuredBuffer<Result> Results;
 Texture2D<float> H0,H1,H2,H3,H4,H5,H6,H7,H8,H9,H10,H11,H12;
 float4x4 VP;
+float4x4 OpticMarginVP;
+int OpticRingHold;
 float3 CameraPosition;
 float NearPlane;
 int2 FullSize;
@@ -118,6 +122,9 @@ int DetailMode;
 float2 DetailOutputSize;
 float DetailMinDistance,DetailMaxDiameter,DetailMaxVisibleArea;
 float DetailBoundsScale,DetailBoundsPadding,DetailStaticBoundsPadding;
+StructuredBuffer<uint> HeldMask;
+int HeldMaskValid;
+float HeldGlimpseMaxArea;
 float4x4 RasterVP;
 Texture2D<float> FullDepth;
 
@@ -152,7 +159,7 @@ bool WholeTinyDetail(Box box)
     if(!all(isfinite(radius)))return false;
     return all(radius*DetailOutputSize<=DetailMaxDiameter);
 }
-Result RefineDetailHoles(Box box,Result r)
+Result RefineDetailHoles(uint i,Box box,Result r)
 {
     if(DetailMode<2||(box.tag&3u)!=0||!isfinite(DetailMaxVisibleArea)||DetailMaxVisibleArea<0)return r;
     if(!all(isfinite(RasterVP[0]))||!all(isfinite(RasterVP[1]))||!all(isfinite(RasterVP[2]))||!all(isfinite(RasterVP[3])))
@@ -178,15 +185,21 @@ Result RefineDetailHoles(Box box,Result r)
     int2 p0=(int2)floor(a*FullSize),p1=(int2)ceil(b*FullSize)-1;
     if(any(p0<0)||any(p1>=FullSize)||any(p1<p0))return r;
     int2 c0=p0>>1,c1=p1>>1,span=c1-c0+1;
-    if(span.x>64||span.y>64||span.x*span.y>64)return r;
+    if(span.x>32||span.y>32||span.x*span.y>256)return r;
     r.rect=float4(p0,p1);r.nearest=nearest;
     float sourceArea=(float)FullSize.x*(float)FullSize.y;
     float scaledArea=DetailMaxVisibleArea*sourceArea/(DetailOutputSize.x*DetailOutputSize.y);
     if(!isfinite(scaledArea))return r;
     uint budget=(uint)min(sourceArea,floor(scaledArea)),possible=0,cells=0;
+    // A held box (hidden or last classified occluded) measures the SAME unpadded
+    // pixels against the wider held-glimpse budget: hiding needs <= budget, staying
+    // held tolerates <= heldBudget, giving tiny details a real hysteresis band.
+    uint heldBudget=budget;
+    if(HeldMaskValid!=0&&isfinite(HeldGlimpseMaxArea)&&HeldGlimpseMaxArea>DetailMaxVisibleArea&&((HeldMask[i>>5]>>(i&31))&1u)!=0)
+    {float heldArea=HeldGlimpseMaxArea*sourceArea/(DetailOutputSize.x*DetailOutputSize.y);if(isfinite(heldArea))heldBudget=max(budget,(uint)min(sourceArea,floor(heldArea)));}
     bool invalidDepth=false;
-    [loop]for(int y=c0.y;y<=c1.y&&possible<=budget&&!invalidDepth;y++)
-    [loop]for(int x=c0.x;x<=c1.x&&possible<=budget&&!invalidDepth;x++)
+    [loop]for(int y=c0.y;y<=c1.y&&possible<=heldBudget&&!invalidDepth;y++)
+    [loop]for(int x=c0.x;x<=c1.x&&possible<=heldBudget&&!invalidDepth;x++)
     {
         float z=H0.Load(int3(x,y,0));cells++;r.cells++;
         invalidDepth=!isfinite(z)||z<0||z>1;
@@ -194,7 +207,7 @@ Result RefineDetailHoles(Box box,Result r)
         [unroll]for(int q=0;q<4;q++)
         {
             int2 pixel=int2(x,y)*2+int2(q&1,q>>1);
-            if(!occludes&&!invalidDepth&&possible<=budget&&all(pixel>=p0)&&all(pixel<=p1))
+            if(!occludes&&!invalidDepth&&possible<=heldBudget&&all(pixel>=p0)&&all(pixel<=p1))
             {
                 z=FullDepth.Load(int3(pixel,0));
                 invalidDepth=!isfinite(z)||z<0||z>1;
@@ -207,7 +220,8 @@ Result RefineDetailHoles(Box box,Result r)
     // partially modified Result from inside nested/unrolled pixel iterations.
     r.pad=float2(possible,cells);
     if(invalidDepth){r.state=2;r.reason=6;return r;}
-    if(possible>budget){r.state=0;r.reason=0;return r;}
+    if(possible>heldBudget){r.state=0;r.reason=0;return r;}
+    if(possible>budget){r.state=1;r.reason=37;return r;}
     r.state=1;r.reason=33;return r;
 }
 
@@ -224,27 +238,135 @@ float ReadLevel(int level,int2 p)
     }
 }
 
+#define EXACT_REFINE_SPAN 16
+Result RefineExactOcclusion(int2 p0,int2 p1,float nearest,int coarseLevel,Result r)
+{
+    int level=0;
+    [loop]while(level<coarseLevel&&any((p1>>(level+1))-(p0>>(level+1))+1>EXACT_REFINE_SPAN))level++;
+    if(level>=coarseLevel)return r;
+    int2 q0=p0>>(level+1),q1=p1>>(level+1);
+    bool occludes=true,invalidDepth=false;
+    [loop]for(int y=q0.y;y<=q1.y&&occludes&&!invalidDepth;y++)
+    [loop]for(int x=q0.x;x<=q1.x&&occludes&&!invalidDepth;x++)
+    {
+        float z=ReadLevel(level,int2(x,y));r.cells++;
+        invalidDepth=!isfinite(z)||z<0||z>1;
+        occludes=!invalidDepth&&(Reversed!=0?nearest+DepthBias<z:nearest-DepthBias>z);
+    }
+    if(invalidDepth){r.state=2;r.reason=6;return r;}
+    if(occludes){r.state=1;r.reason=36;r.mip=level;}
+    return r;
+}
+
+Result RefineHeldGlimpse(uint i,Box box,int2 p0,int2 p1,float nearest,Result r)
+{
+    if(DetailMode<2||HeldMaskValid==0||!isfinite(HeldGlimpseMaxArea)||HeldGlimpseMaxArea<=0)return r;
+    if(((HeldMask[i>>5]>>(i&31))&1u)==0)return r;
+    if(!all(isfinite(DetailOutputSize))||any(DetailOutputSize<=0)||any(FullSize<=0)
+        ||!isfinite(DetailMinDistance)||DetailMinDistance<0
+        ||!(length(CameraPosition-box.center)-length(box.extent)>=DetailMinDistance))return r;
+    float sourceArea=(float)FullSize.x*(float)FullSize.y;
+    float scaledArea=HeldGlimpseMaxArea*sourceArea/(DetailOutputSize.x*DetailOutputSize.y);
+    if(!isfinite(scaledArea))return r;
+    uint budget=(uint)min(sourceArea,floor(scaledArea)),visible=0,cells=0;
+    uint sw,sh,hw,hh;FullDepth.GetDimensions(sw,sh);H0.GetDimensions(hw,hh);
+    bool fullDepth=all(uint2(sw,sh)==(uint2)FullSize)&&all(uint2(hw,hh)==(uint2)((FullSize+1)/2));
+    int level=0;
+    [loop]while(level<(int)r.mip&&any((p1>>(level+1))-(p0>>(level+1))+1>EXACT_REFINE_SPAN))level++;
+    int2 q0=p0>>(level+1),q1=p1>>(level+1);
+    bool invalidDepth=false,limited=false;
+    [loop]for(int y=q0.y;y<=q1.y&&visible<=budget&&!invalidDepth&&!limited;y++)
+    [loop]for(int x=q0.x;x<=q1.x&&visible<=budget&&!invalidDepth&&!limited;x++)
+    {
+        // Stackless depth-first walk: only descend into cells that failed to
+        // occlude. The low coordinate bits retain the next sibling on ascent.
+        int walkLevel=level;int2 cell=int2(x,y);bool done=false;
+        [loop]while(!done&&visible<=budget&&!invalidDepth&&!limited)
+        {
+            bool descend=false;
+            if(all(cell>=(p0>>(walkLevel+1)))&&all(cell<=(p1>>(walkLevel+1))))
+            {
+                if(cells>=1024)limited=true;
+                else
+                {
+                    float z=ReadLevel(walkLevel,cell);cells++;
+                    invalidDepth=!isfinite(z)||z<0||z>1;
+                    bool occludes=!invalidDepth&&(Reversed!=0?nearest+DepthBias<z:nearest-DepthBias>z);
+                    if(!invalidDepth&&!occludes)
+                    {
+                        if(walkLevel>0)descend=true;
+                        else if(!fullDepth)visible+=4;
+                        else
+                        {
+                            [loop]for(int q=0;q<4&&visible<=budget&&!invalidDepth&&!limited;q++)
+                            {
+                                int2 pixel=cell*2+int2(q&1,q>>1);
+                                if(all(pixel>=p0)&&all(pixel<=p1))
+                                {
+                                    if(cells>=1024)limited=true;
+                                    else
+                                    {
+                                        z=FullDepth.Load(int3(pixel,0));cells++;
+                                        invalidDepth=!isfinite(z)||z<0||z>1;
+                                        bool pixelOccludes=Reversed!=0?nearest+DepthBias<z:nearest-DepthBias>z;
+                                        if(!invalidDepth&&!pixelOccludes)visible++;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if(descend){cell*=2;walkLevel--;}
+            else
+            {
+                bool advance=true;
+                [loop]while(advance)
+                {
+                    if(walkLevel==level){done=true;advance=false;}
+                    else
+                    {
+                        int quadrant=(cell.x&1)+((cell.y&1)<<1);
+                        cell>>=1;
+                        if(quadrant<3){int next=quadrant+1;cell=cell*2+int2(next&1,next>>1);advance=false;}
+                        else walkLevel++;
+                    }
+                }
+            }
+        }
+    }
+    // Decide only after traversal; a budget/read-cap failure leaves the
+    // original visible result available to the existing detail-hole policy.
+    if(invalidDepth){r.state=2;r.reason=6;r.cells+=cells;return r;}
+    if(limited||visible>budget)return r;
+    r.state=1;r.reason=37;r.mip=level;r.cells+=cells;r.pad=float2(visible,cells);return r;
+}
+
 // state: 0 not proven occluded, 1 occluded, 2 uncertain, 3 outside.
 // reason: 1 inactive,2 camera inside,3 near crossing,4 invalid projection,
 // 5 depth-range crossing,6 invalid depth,10 behind camera,11..16 clip planes,
-// 20 destroyed,21 layer excluded,22 moved static bounds,30 source metadata.
+// 20 destroyed,21 layer excluded,22 moved static bounds,30 source metadata,
+// 34 optic margin ring (state 3 hold / state 0 reveal),35 invalid optic source,
+// 36 exact fine-level occlusion,
+// 37 held glimpse (held box, visible area within HeldGlimpseMaxArea).
 int OutsidePlane(float4 p, Box box)
 {
     float value=dot(p.xyz,box.center)+p.w;
     float radius=dot(abs(p.xyz),box.extent);
     return value+radius < -0.0001*max(length(p.xyz),0.00001);
 }
-uint Outside(Box box)
+uint OutsideOf(float4x4 m, Box box)
 {
-    if(OutsidePlane(VP[3],box))return 10;
-    if(OutsidePlane(VP[3]+VP[0],box))return 11;
-    if(OutsidePlane(VP[3]-VP[0],box))return 12;
-    if(OutsidePlane(VP[3]+VP[1],box))return 13;
-    if(OutsidePlane(VP[3]-VP[1],box))return 14;
-    if(OutsidePlane(Reversed!=0?VP[3]-VP[2]:VP[2],box))return 15;
-    if(OutsidePlane(Reversed!=0?VP[2]:VP[3]-VP[2],box))return 16;
+    if(OutsidePlane(m[3],box))return 10;
+    if(OutsidePlane(m[3]+m[0],box))return 11;
+    if(OutsidePlane(m[3]-m[0],box))return 12;
+    if(OutsidePlane(m[3]+m[1],box))return 13;
+    if(OutsidePlane(m[3]-m[1],box))return 14;
+    if(OutsidePlane(Reversed!=0?m[3]-m[2]:m[2],box))return 15;
+    if(OutsidePlane(Reversed!=0?m[2]:m[3]-m[2],box))return 16;
     return 0;
 }
+uint Outside(Box box){return OutsideOf(VP,box);}
 Result Evaluate(uint i)
 {
     Box box=Boxes[i];Result r=(Result)0;r.state=2;
@@ -300,7 +422,17 @@ Result Evaluate(uint i)
     r.farthest=farthest;
     bool hidden=Reversed!=0 ? nearest+DepthBias < farthest : nearest-DepthBias > farthest;
     r.state=hidden?1:0;
-    [branch]if(!hidden&&distantDetail&&DetailMode>=2)return RefineDetailHoles(box,r);
+    [branch]if(!hidden&&level>0)
+    {
+        r=RefineExactOcclusion(p0,p1,nearest,level,r);
+        if(r.state==1||r.state==2)return r;
+    }
+    [branch]if(!hidden)
+    {
+        r=RefineHeldGlimpse(i,box,p0,p1,nearest,r);
+        if(r.state==1||r.state==2)return r;
+    }
+    [branch]if(!hidden&&distantDetail&&DetailMode>=2)return RefineDetailHoles(i,box,r);
     return r;
 }
 [numthreads(64,1,1)]
@@ -340,6 +472,57 @@ void TestCompactRange(uint3 t:SV_DispatchThreadID)
         packed|=((r.state&3)|((r.reason&63)<<2))<<(lane*8);
     }
     Compact[4+t.x]=packed;
+}
+
+// The engine rebinds Evaluate globals to the optic view for these merge passes.
+// Boxes outside the widened optic frustum keep the FPS byte. In its margin ring,
+// FPS-outside boxes also keep their byte; FPS-occluded boxes hold while the eye
+// stays near the scope-in position, otherwise they fail open to visible.
+// An invalid optic source reveals only boxes inside the widened optic frustum.
+bool InsideOpticMargin(Box box)
+{
+    return !OutsidePlane(OpticMarginVP[3],box)&&!OutsidePlane(OpticMarginVP[3]+OpticMarginVP[0],box)&&!OutsidePlane(OpticMarginVP[3]-OpticMarginVP[0],box)
+        &&!OutsidePlane(OpticMarginVP[3]+OpticMarginVP[1],box)&&!OutsidePlane(OpticMarginVP[3]-OpticMarginVP[1],box);
+}
+uint MergeOpticWord(uint packed,uint start,bool sourceValid)
+{
+    [unroll]for(uint lane=0;lane<4;lane++)if(start+lane<(uint)BoxCount)
+    {
+        uint shift=lane*8,f=(packed>>shift)&255u,fs=f&3u;
+        [branch]if((fs==1u||fs==3u)&&Boxes[start+lane].valid==1&&InsideOpticMargin(Boxes[start+lane]))
+        {
+            uint o=2u|(35u<<2);
+            [branch]if(sourceValid)
+            {
+                Result r=Evaluate(start+lane);
+                if(r.state==3&&fs==3u)continue;
+                if(r.state==3&&fs==1u){r.state=OpticRingHold!=0?3u:0u;r.reason=34;}
+                o=(r.state&3u)|((r.reason&63u)<<2);
+            }
+            uint os=o&3u;
+            if(os!=1u||fs==3u)packed=(packed&~(255u<<shift))|(o<<shift);
+        }
+    }
+    return packed;
+}
+[numthreads(64,1,1)]
+void MergeOptic(uint3 t:SV_DispatchThreadID)
+{
+    uint capacity,stride;Compact.GetDimensions(capacity,stride);
+    if(capacity<4)return;
+    uint start=t.x*4;if(start>=(uint)BoxCount||t.x+4>=capacity)return;
+    bool sourceValid=DepthInfo[0]==(uint)FullSize.x&&DepthInfo[1]==(uint)FullSize.y&&DepthInfo[2]==0;
+    Compact[t.x+4]=MergeOpticWord(Compact[t.x+4],start,sourceValid);
+}
+[numthreads(64,1,1)]
+void MergeOpticRange(uint3 t:SV_DispatchThreadID)
+{
+    uint capacity,stride;Compact.GetDimensions(capacity,stride);
+    if(capacity<4)return;
+    if(t.x>=(uint)RangeWordCount||t.x+4>=capacity)return;
+    uint word=(uint)RangeFirstWord+(t.x/32)*32*(uint)RangeGroupStride+(t.x&31);
+    bool sourceValid=DepthInfo[0]==(uint)FullSize.x&&DepthInfo[1]==(uint)FullSize.y&&DepthInfo[2]==0;
+    Compact[4+t.x]=MergeOpticWord(Compact[4+t.x],word*4,sourceValid);
 }
 // state: 0 visible/not proven occluded, 1 fully occluded, 2 uncertain, 3 outside.
 Result EvaluateLegacy(uint i)

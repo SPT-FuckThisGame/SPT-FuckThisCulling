@@ -73,6 +73,7 @@ namespace FuckThisCulling
                 if(entries.Count>=boxes.Length){scanSeen.Remove(renderer);DynamicCapacityDrops++;return;}
                 index=entries.Count;entries.Add(e);
             }
+            SyncHeldBit(index);
             e.rawBounds=renderer.bounds;rendererIndex.Add(renderer,index);BindOwners(index);
             if(preparing)
             {
@@ -97,6 +98,7 @@ namespace FuckThisCulling
             boxScale=host.BoundsScale.Value;boxPadding=host.BoundsPadding.Value;staticBoxPadding=host.StaticBoundsPadding?.Value??-1;boxSettingsCaptured=true;
             detailMode=(preparing||host.Mode==TestMode.D)?Math.Min(2,Math.Max(0,(int)(host.DetailPolicy?.Value??DistantDetailPolicy.Conservative))):0;
             detailDistance=host.DetailDistance?.Value??100f;detailDiameter=host.DetailDiameter?.Value??2f;detailVisibleArea=host.DetailVisibleArea?.Value??4f;
+            heldGlimpseArea=host.HeldGlimpseArea?.Value??8f;
             detailOutputSize=DetailDisplaySize();
             if(detailOutputSize.x<=0||detailOutputSize.y<=0)detailMode=0;
             smallDistanceEnabled=host.SmallObjectDistanceCull.Value;smallDiameter=host.SmallObjectDiameter.Value;smallDistance=host.SmallObjectDistance.Value;

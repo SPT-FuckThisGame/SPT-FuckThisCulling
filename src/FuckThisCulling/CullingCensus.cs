@@ -127,6 +127,42 @@ namespace FuckThisCulling
             if(renderer is MeshRenderer mesh&&siblingShadowProxies!=null&&siblingShadowProxies.ContainsKey(mesh))return "sibling shadow proxy";
             return "none";
         }
+        // Diagnostic estimate of Unity's LODGroup selection for the retained query pose, using the
+        // LODGroupGUI relative-height formula with global lodBias/maximumLODLevel. Cross-fade overlap,
+        // per-frame bias changes by other code and LODGroups disabled by native owners are not modelled.
+        Dictionary<Renderer,string> CensusLodStates(Slot query)
+        {
+            var states=new Dictionary<Renderer,string>();
+            float m11=query.queryProjection.m11,tanHalf=m11>0?1f/m11:float.NaN,bias=QualitySettings.lodBias;
+            int minimum=Math.Max(0,QualitySettings.maximumLODLevel);
+            foreach(var group in Resources.FindObjectsOfTypeAll<LODGroup>())
+            {
+                if(!PcGeometryGate.SceneObject(group))continue;
+                var lods=group.GetLODs();int active=-1;string fixedState=null;
+                if(!group.enabled||!group.gameObject.activeInHierarchy)fixedState="lodgroup-disabled";
+                else if(!Finite(tanHalf)||!(bias>0))fixedState="lod-unavailable";
+                else
+                {
+                    var scale=group.transform.lossyScale;
+                    float size=group.size*Mathf.Max(Mathf.Abs(scale.x),Mathf.Max(Mathf.Abs(scale.y),Mathf.Abs(scale.z)));
+                    float distance=Vector3.Distance(query.position,group.transform.TransformPoint(group.localReferencePoint))/bias;
+                    float height=distance>0?size*.5f/(distance*tanHalf):float.PositiveInfinity;
+                    for(int i=0;i<lods.Length;i++)if(height>=lods[i].screenRelativeTransitionHeight){active=Math.Min(Math.Max(i,minimum),lods.Length-1);break;}
+                }
+                for(int i=0;i<lods.Length;i++)
+                {
+                    if(lods[i].renderers==null)continue;
+                    foreach(var renderer in lods[i].renderers)
+                    {
+                        if(renderer==null)continue;
+                        string state=fixedState??(i==active?"lod-active":active<0?"lod-culled":"lod-inactive");
+                        // A renderer shared by several levels/groups draws if any membership selects it.
+                        if(!states.TryGetValue(renderer,out string prior)||state=="lod-active"||state=="lodgroup-disabled"&&prior!="lod-active")states[renderer]=state;
+                    }
+                }
+            }
+            return states;
+        }
         internal string ExportCullingCensus()
         {
             if(disposed||invalid)return "Culling census needs an active Hi-Z engine";
@@ -142,11 +178,13 @@ namespace FuckThisCulling
                 var switcherChildren=new HashSet<Renderer>();
                 foreach(var group in pc.ShadowGroups)if(group.SwitcherChildren){switcherChildren.UnionWith(group.Details);switcherChildren.UnionWith(group.Shadows);}
                 var counts=new SortedDictionary<string,int>(StringComparer.Ordinal);
+                var drawCounts=new SortedDictionary<string,long[]>(StringComparer.Ordinal);
                 var planes=CensusPlanes(query.censusQueryVP);
-                int total=0,rawAvailable=0;
+                var lodStates=CensusLodStates(query);
+                int total=0,rawAvailable=0;long estimatedDraws=0;
                 using(var writer=new StreamWriter(Path.Combine(directory,"renderers.csv"),false,Encoding.UTF8))
                 {
-                    writer.WriteLine("renderer_id,scene,path,type,layer,layer_name,active_self,active_in_hierarchy,enabled,force_rendering_off,shadow_casting_mode,is_visible,center_x,center_y,center_z,extent_x,extent_y,extent_z,unpadded_diameter_m,distance_to_query_camera_m,in_query_frustum,pc_role,entry_index,kind,dynamic,unregistered_or_ineligible_reason,raw,state,reason,desired,waiting,admitted,pending,owned,applied_shadow,tiny_hole_held,drawn_colour_state,casts_shadow_state,category");
+                    writer.WriteLine("renderer_id,scene,path,type,layer,layer_name,active_self,active_in_hierarchy,enabled,force_rendering_off,shadow_casting_mode,is_visible,center_x,center_y,center_z,extent_x,extent_y,extent_z,unpadded_diameter_m,distance_to_query_camera_m,in_query_frustum,pc_role,entry_index,kind,dynamic,unregistered_or_ineligible_reason,raw,state,reason,desired,waiting,admitted,pending,owned,applied_shadow,tiny_hole_held,drawn_colour_state,casts_shadow_state,category,material_slots,static_batched,lod_state,live_particles,estimated_query_colour_draws");
                     foreach(var renderer in Resources.FindObjectsOfTypeAll<Renderer>())
                     {
                         if(!PcGeometryGate.SceneObject(renderer))continue;
@@ -172,7 +210,20 @@ namespace FuckThisCulling
                         string category=role=="sibling shadow proxy"?"sibling shadow proxy "+(renderer.forceRenderingOff?"suppressed":"drawn"):role=="proxy"?"PC proxy":role=="shadow LOD"&&shadow?"PC shadow LOD drawn":!registered?"unregistered-by-reason("+eligibility+")":e.owned&&renderer.shadowCastingMode==ShadowCastingMode.ShadowsOnly?"registered-shadows-only":!colour?"registered-suppressed-colour-off":e.waiting||e.pending?"waiting/pending":"registered-visible-by-reason("+state+","+reason+")";
                         string key=string.Join(",",Csv(frustum),Csv(category),colour?1:0,shadow?1:0);
                         counts.TryGetValue(key,out int count);counts[key]=count+1;total++;
-                        writer.WriteLine(string.Join(",",renderer.GetInstanceID(),Csv(renderer.gameObject.scene.path.Length>0?renderer.gameObject.scene.path:renderer.gameObject.scene.name),Csv(CensusHierarchyPath(renderer.transform)),Csv(renderer.GetType().FullName),renderer.gameObject.layer,Csv(LayerMask.LayerToName(renderer.gameObject.layer)),renderer.gameObject.activeSelf?1:0,renderer.gameObject.activeInHierarchy?1:0,renderer.enabled?1:0,renderer.forceRenderingOff?1:0,Csv(renderer.shadowCastingMode.ToString()),renderer.isVisible?1:0,F(b.center.x),F(b.center.y),F(b.center.z),F(b.extents.x),F(b.extents.y),F(b.extents.z),F(b.extents.magnitude*2),F(Vector3.Distance(query.position,b.center)),Csv(frustum),Csv(role),index,e==null?-1:e.kind,e==null?-1:e.dynamic?1:0,Csv(eligibility),raw,state,reason,registered?(e.desired?1:0):-1,registered?(e.waiting?1:0):-1,registered?(e.admitted?1:0):-1,registered?(e.pending?1:0):-1,registered?(e.owned?1:0):-1,Csv(registered?e.appliedShadow.ToString():"unavailable"),registered&&deltaCache!=null?(deltaCache.CensusTinyHoleHeld(index)?1:0):-1,colour?1:0,shadow?1:0,Csv(category)));
+                        int materialSlots=renderer.sharedMaterials.Length;
+                        if(!lodStates.TryGetValue(renderer,out string lod))lod="no-lodgroup";
+                        // Particle renderers submit nothing without live particles; -1 = not a particle renderer.
+                        var particles=renderer is ParticleSystemRenderer?renderer.GetComponent<ParticleSystem>():null;
+                        int liveParticles=particles!=null?particles.particleCount:-1;
+                        int draws=colour&&frustum!="outside"&&lod!="lod-inactive"&&lod!="lod-culled"&&liveParticles!=0?materialSlots:0;
+                        if(draws>0)
+                        {
+                            estimatedDraws+=draws;
+                            string drawKey=string.Join(",",Csv(category),Csv(renderer.GetType().Name),Csv(lod),renderer.isPartOfStaticBatch?1:0);
+                            if(!drawCounts.TryGetValue(drawKey,out var sums))drawCounts[drawKey]=sums=new long[2];
+                            sums[0]++;sums[1]+=draws;
+                        }
+                        writer.WriteLine(string.Join(",",renderer.GetInstanceID(),Csv(renderer.gameObject.scene.path.Length>0?renderer.gameObject.scene.path:renderer.gameObject.scene.name),Csv(CensusHierarchyPath(renderer.transform)),Csv(renderer.GetType().FullName),renderer.gameObject.layer,Csv(LayerMask.LayerToName(renderer.gameObject.layer)),renderer.gameObject.activeSelf?1:0,renderer.gameObject.activeInHierarchy?1:0,renderer.enabled?1:0,renderer.forceRenderingOff?1:0,Csv(renderer.shadowCastingMode.ToString()),renderer.isVisible?1:0,F(b.center.x),F(b.center.y),F(b.center.z),F(b.extents.x),F(b.extents.y),F(b.extents.z),F(b.extents.magnitude*2),F(Vector3.Distance(query.position,b.center)),Csv(frustum),Csv(role),index,e==null?-1:e.kind,e==null?-1:e.dynamic?1:0,Csv(eligibility),raw,state,reason,registered?(e.desired?1:0):-1,registered?(e.waiting?1:0):-1,registered?(e.admitted?1:0):-1,registered?(e.pending?1:0):-1,registered?(e.owned?1:0):-1,Csv(registered?e.appliedShadow.ToString():"unavailable"),registered&&deltaCache!=null?(deltaCache.CensusTinyHoleHeld(index)?1:0):-1,colour?1:0,shadow?1:0,Csv(category),materialSlots,renderer.isPartOfStaticBatch?1:0,Csv(lod),liveParticles,draws));
                     }
                 }
                 var summary=new StringBuilder("CULLING CENSUS: renderer-state evidence, NOT GPU draw counts. No renderer state is modified.\n");
@@ -189,6 +240,9 @@ namespace FuckThisCulling
                 summary.AppendLine("Categories are exclusive: PC proxy; drawn PC shadow LOD; sibling shadow proxy drawn/suppressed; unregistered by eligibility; registered owned ShadowsOnly; registered colour off; waiting/pending; registered visible by raw state/reason. All per-entry flags remain available in CSV. Unregistered capacity denotes observed capacity, not proof that discovery attempted this renderer.");
                 summary.AppendLine("in_query_frustum,category,drawn_colour_state,casts_shadow_state,count");
                 foreach(var count in counts)summary.AppendLine(count.Key+","+count.Value);
+                summary.AppendLine("EstimatedQueryColourDraws="+estimatedDraws+": material slots of colour-drawn renderers not outside the query frustum and not deselected by the estimated LOD level. An upper-bound renderer-side ESTIMATE for comparison with captured G-buffer draw counts, not a draw count: static batching merges, multi-pass/forward materials, cross-fade, per-camera layer culling and non-Renderer draws (GPU instancing, command buffers, decals, terrain) are not modelled.");
+                summary.AppendLine("category,renderer_type,lod_state,static_batched,renderers,estimated_query_colour_draws");
+                foreach(var sums in drawCounts)summary.AppendLine(sums.Key+","+sums.Value[0]+","+sums.Value[1]);
                 File.WriteAllText(Path.Combine(directory,"summary.txt"),summary.ToString());
                 return "Saved culling census ("+total+" renderers; state evidence, not GPU draw counts): "+directory;
             }

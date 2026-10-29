@@ -18,6 +18,7 @@
 - `StartupPreparation.cs`, `StartupVisibility.cs`: discovery, handoff journals and seed ownership.
 - `PcGeometryGate.cs`, `PcDynamicGridPassthrough.cs`: PC snapshots, static writer suppression and dynamic-grid preservation.
 - `VisibilityEngine.cs`, `StagedQueries.cs`, `QueryExperiments.cs`: camera/GPU producer and async consumer.
+- `OpticCamera.cs`: EFT optic recognition, separate depth pyramid and combined FPS/optic query ownership.
 - `VisibilityDeltaCache.cs`, `GpuChangeScan.cs`, `RangedChangeScan.cs`: compact changes, masks and repairs.
 - `ConfirmationQueue.cs`, `JitterConfirmation.cs`, stability partials: proof scheduling and temporal policy.
 - `CoverageRegistry.cs`, `CoverageLifecycle.cs`, `ColdRecovery.cs`: membership, mutation and bounded recovery.
@@ -60,7 +61,7 @@
 - Capture original state before setter callbacks can mutate lists or native continuations.
 - Relinquish a property another owner changed instead of overwriting it during restore.
 - Keep new hides budgeted and generation/version/geometry validated immediately before application.
-- Visible/uncertain/lifecycle safety reveals are immediate; do not defer them for a nicer p99.
+- Visible/uncertain/lifecycle safety reveals are immediate; do not defer them for a nicer p99. A held renderer whose visible area stays within the configured held-glimpse tolerance is classified occluded (reason 37), not a deferred reveal; anything beyond the tolerance still reveals immediately.
 - Keep age expiry; old/moving samples may reveal but cannot create new hides or advance new proof.
 - Keep pending-hide cancellation, incarnation reuse protection and sparse busy/ready/retained invalidations.
 - Preserve native TAA/DLSS/FSR jitter-cycle coverage and complete-snapshot confirmation.
@@ -69,7 +70,8 @@
 - Reparent/retire/refresh shadow dependencies and restore original proxy force state.
 - Native light handoff releases only PC-baked eligibility, retaining native distance/frustum/fade/switch policy.
 - Drain displaced light workers before losing references; restore flags before PC writers resume.
-- Secondary cameras must not consume FPS-camera proof as their own; preserve conditional restore behavior.
+- EFT's recognized optic camera shares one combined FPS+optic Hi-Z packet: hide only if neither view reports visible/uncertain and at least one reports occluded; optic margin-ring boxes hold their existing state near the scope-in position and fall back to reveal after moving beyond MotionDistance; ring results never reveal boxes outside the FPS frustum.
+- On optic activation hold existing hidden state and allow only optic-merged packets to create new hides; never restore on optic transitions. Other overlapping Game cameras retain conditional full restore.
 - Unsupported backends/layouts, invalid readback and partial ownership failures must fail open.
 - Dispose callbacks/buffers/readbacks/native timing without late writes across ownership generations.
 
@@ -82,7 +84,7 @@
 - Keep PC cameras/samplers, observation points, adaptive decode and dynamic jobs alive for bots/players.
 - Never freeze the dynamic grid with a global worker-disable shortcut.
 - Decode observers are data-only; failures must not skip/throw into native decode workers.
-- Desired startup visibility needs completed matching decode, shared-OR membership and logged safe fallback.
+- Desired startup visibility needs completed matching decode and logged safe fallback; seed hidden = applied-hidden OR desired-hidden (all desired sources combine with AND: any occluded bake group, switcher or cell hides), never revealing at handoff what PC currently hides.
 - Do not start everything hidden: depth needs currently rendered occluders.
 - Restore jobs/groups/renderers/globals/lights on A, scene/world end, disable/destroy and failed handoff.
 - Never broaden PC suppression to dynamic bot/light paths to remove an inconvenient cost.

@@ -26,7 +26,7 @@ namespace FuckThisCulling
             e.oldForce = false;
             e.oldShadow = r.shadowCastingMode;
             e.appliedShadow = e.oldShadow;
-            e.owned = true; e.ownedIndex = owned.Count; owned.Add(index);
+            e.owned = true; SyncHeldBit(index); e.ownedIndex = owned.Count; owned.Add(index);
             deltaCache?.SetOwned(index,true);
             ShadowOwnershipChanged(e, true);
             AddDesired(index);e.admitted=true;

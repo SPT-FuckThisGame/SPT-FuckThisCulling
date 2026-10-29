@@ -79,8 +79,10 @@ try
             Consume(1);Check((bool)Get(entries[0],"owned"),"native TAA/DLSS/FSR cycle admitted "+phases);Consume(0);Check(!(bool)Get(entries[0],"owned"),"native cycle still restores immediately");
         }
         phaseField.SetValue(null,18);Call(engine,"ResetClassification");for(int i=0;i<18;i++)Consume(1);
-        Check((bool)Call(engine,"RefreshConfirmationPolicy",18,18),"first observed native policy initializes");
-        Check(!(bool)Call(engine,"RefreshConfirmationPolicy",8,8)&&!(bool)Get(entries[0],"owned")&&(bool)Get(engine,"classificationInvalid"),"cycle change restores and invalidates old proof");
+        Check((bool)Call(engine,"RefreshConfirmationPolicy",18,18,18),"first observed native policy initializes");
+        Check((bool)Call(engine,"RefreshConfirmationPolicy",18,36,36)&&(bool)Get(entries[0],"owned")&&(int)Get(engine,"EffectiveConfirmationQueries")==36,"repeat-only cycle change keeps ownership and raises the requirement");
+        Check((bool)Call(engine,"RefreshConfirmationPolicy",18,18,18)&&(bool)Get(entries[0],"owned"),"repeat-only cycle revert keeps ownership");
+        Check(!(bool)Call(engine,"RefreshConfirmationPolicy",8,8,8)&&!(bool)Get(entries[0],"owned")&&(bool)Get(engine,"classificationInvalid"),"jitter position change restores and invalidates old proof");
         phaseField.SetValue(null,8);Consume(1);Check(!(bool)Get(entries[0],"owned")&&(int)Get(entries[0],"occludedSamples")==1,"new cycle begins fresh proof");
         var policy=assembly.GetType("FuckThisCulling.JitterConfirmation");var required=policy.GetMethod("Required",BindingFlags.Static|BindingFlags.NonPublic);
         int Required(int minimum,bool automatic,int phases,int repeats)=>(int)required.Invoke(null,new object[]{minimum,automatic,phases,repeats});

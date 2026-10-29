@@ -20,7 +20,8 @@ namespace FuckThisCulling
         internal ConfigEntry<bool> IncludePanes,KeepShadows,GpuTimers,CoverJitterCycle,FlipDepthY;
         internal ConfigEntry<float> BoundsScale,BoundsPadding,StaticBoundsPadding,PreservedShadowMinDiameter,MotionDistance,MotionAngle,DepthBias;
         internal ConfigEntry<int> MaxAge,StableQueries;
-        internal ConfigEntry<int> HideBudget,DisabledCheckBudget;
+        internal ConfigEntry<int> HideBudget,StartupMaxNewHidesPerFrame,DisabledCheckBudget;
+        internal ConfigEntry<float> StartupHideWarmupSeconds;
         internal ConfigEntry<bool> CullLoot,CullMovables,CullWindows,SmallObjectDistanceCull;
         internal ConfigEntry<int> DynamicReserve,DynamicRefreshBudget;
         internal ConfigEntry<float> DynamicAuditMs;
@@ -28,7 +29,7 @@ namespace FuckThisCulling
         internal ConfigEntry<float> ColdRecoverySweepSeconds,ColdRecoveryPauseSeconds;
         internal ConfigEntry<float> SmallObjectDiameter,SmallObjectDistance;
         internal ConfigEntry<DistantDetailPolicy> DetailPolicy;
-        internal ConfigEntry<float> DetailDistance,DetailDiameter,DetailVisibleArea;
+        internal ConfigEntry<float> DetailDistance,DetailDiameter,DetailVisibleArea,HeldGlimpseArea;
         internal ConfigEntry<bool> StabilizeVisibility;
         internal ConfigEntry<bool> StabilizeTinyHoles;
         internal ConfigEntry<bool> SeedStartup;
@@ -38,6 +39,7 @@ namespace FuckThisCulling
         internal TestMode Mode { get; private set; }
         internal bool DebugVisible=>debugSetting.Value;
         internal bool SuppressionMode=>Mode==TestMode.D;
+        internal int NativeJitterPhases=>UnityEngine.Rendering.PostProcessing.TemporalAntialiasing.k_SampleCount;
         internal int NativeJitterCycleFrames=>JitterConfirmation.NativeSpan(UnityEngine.Rendering.PostProcessing.TemporalAntialiasing.k_SampleCount,UnityEngine.Rendering.PostProcessing.TemporalAntialiasing.JitterSamplesGeneratorRepeatCount);
         internal int RequiredConfirmation=>JitterConfirmation.Required(StableQueries.Value,CoverJitterCycle.Value,UnityEngine.Rendering.PostProcessing.TemporalAntialiasing.k_SampleCount,UnityEngine.Rendering.PostProcessing.TemporalAntialiasing.JitterSamplesGeneratorRepeatCount);
         internal bool RaidReady=>TryLiveRaid(out _,out var status)&&status==GameStatus.Started;
@@ -329,12 +331,13 @@ namespace FuckThisCulling
             foreach(var setting in new[]{CullLoot,CullMovables,CullWindows,IncludePanes})
                 setting.SettingChanged+=(_,__)=>coveragePolicyChanged=true;
             DetailPolicy.SettingChanged+=(_,__)=>coveragePolicyChanged=true;
-            foreach(var setting in new[]{DetailDistance,DetailDiameter,DetailVisibleArea})
+            foreach(var setting in new[]{DetailDistance,DetailDiameter,DetailVisibleArea,HeldGlimpseArea})
                 setting.SettingChanged+=(_,__)=>coveragePolicyChanged=true;
             SceneManager.sceneUnloaded+=SceneUnloaded;SceneManager.sceneLoaded+=SceneLoaded;
             Report(PluginInfo.Name+" "+PluginInfo.Version+" loaded; Hi-Z culling "+(hiZSetting.Value?"enabled: registers the map while the raid loads, adds loot when it is spawned, switches on at the deployment countdown from Perfect Culling's computed visibility":"off")+". Toggle in BepInEx ConfigurationManager → "+PluginInfo.Name+" → 1. Hi-Z culling → Enable HiZ culling.");
         }
         internal void Report(string value){notice=value;Logger.LogInfo(value);nextOverlay=0;}
+        internal void Diagnostic(string value)=>Logger.LogInfo(value);
         void Update()
         {
             try

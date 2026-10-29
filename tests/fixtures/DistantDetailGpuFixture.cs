@@ -27,7 +27,8 @@ Add("fourVisiblePixels",far,medium,holes:4,sky:false);
 Add("fiveVisiblePixels",far,medium,holes:5,sky:false);
 Add("treeHoleExcluded",far,medium,holes:1,sky:false,tag:1);
 Add("paneHoleExcluded",far,medium,holes:1,sky:false,tag:2);
-Add("workCap",new Vector3(0,0,-300),new Vector3(75,75,.1f),holes:1,sky:false);
+Add("workCap",new Vector3(0,0,-300),new Vector3(90,90,.1f),holes:1,sky:false); // 18x18 H0 cells exceeds the 256-cell cap.
+Add("workCapWithin",new Vector3(0,0,-300),new Vector3(75,75,.1f),holes:1,sky:false); // Previous workCap geometry: 14x14 H0 cells now fits.
 Add("nanDepth",far,medium,holes:0,sky:false,special:1);
 Add("fullDepthWrongDimensions",far,medium,holes:1,sky:false,special:2);
 Add("invalidRasterProjection",far,medium,holes:1,sky:false,special:3);
@@ -38,6 +39,7 @@ Add("unjitteredRawRectangle",far,medium,holes:1,sky:false,special:6);
 Add("depthBiasPreserved",far,medium,holes:0,sky:false,special:7);
 var boxType=assembly.GetType("FuckThisCulling.VisibilityEngine").GetNestedType("Box",BindingFlags.NonPublic);
 var resources=new List<ComputeBuffer>();var textures=new List<Texture>();var targets=new List<RenderTexture>();
+var heldMask=new ComputeBuffer(1,4);heldMask.SetData(new uint[1]);resources.Add(heldMask);
 var failures=new List<string>();int remaining=cases.Count*2*4*4; // Every batch full, plus compact for mode2.
 var state=new Dictionary<string,object>{{"status","pending"},{"checks",0},{"errors",0},{"callbacks",0},{"expectedCallbacks",remaining}};
 AppDomain.CurrentDomain.SetData(key,state);
@@ -50,6 +52,7 @@ void Finish()
     System.IO.File.WriteAllText("@@OUT@@/distant-detail-gpu-fixture.txt","DISTANT_DETAIL_GPU_FIXTURE_"+state["status"]+" checks="+state["checks"]+" errors="+state["errors"]+" callbacks="+state["callbacks"]+"; "+cases.Count+" cases, both Z conventions, modes0/1/2, 1x/1.5x/2x/3x display scaling; full/compact results; resources retired. Synthetic fixture only, no client/performance acceptance.\n"+string.Join("\n",failures));
 }
 var cb=new UnityEngine.Rendering.CommandBuffer{name="HiZ distant-detail fixture"};int token=18000;
+cb.SetComputeIntParam(shader,"HeldMaskValid",0);cb.SetComputeFloatParam(shader,"HeldGlimpseMaxArea",0f);
 var projection=GL.GetGPUProjectionMatrix(Matrix4x4.Perspective(60,1,.1f,500),false);
 for(int reverse=0;reverse<2;reverse++)foreach(var item in cases)
 {
@@ -115,6 +118,7 @@ for(int reverse=0;reverse<2;reverse++)foreach(var item in cases)
         foreach(string kernel in detail==2?new[]{"TestBounds","TestCompact"}:new[]{"TestBounds"})
         {
             int k=shader.FindKernel(kernel);cb.SetComputeBufferParam(shader,k,"Boxes",input);cb.SetComputeTextureParam(shader,k,"FullDepth",fullDepth);
+            cb.SetComputeBufferParam(shader,k,"HeldMask",heldMask);
             for(int i=0;i<13;i++)cb.SetComputeTextureParam(shader,k,"H"+i,pyramid[Math.Min(i,pyramid.Count-1)]);
             if(kernel=="TestBounds")cb.SetComputeBufferParam(shader,k,"Results",full);
             else{cb.SetComputeBufferParam(shader,k,"DepthInfo",info);cb.SetComputeBufferParam(shader,k,"Compact",compact);}
@@ -130,7 +134,10 @@ for(int reverse=0;reverse<2;reverse++)foreach(var item in cases)
                 if(why==33)
                 {
                     float possible=BitConverter.Int32BitsToSingle((int)data[10]),cells=BitConverter.Int32BitsToSingle((int)data[11]);
-                    Check(cells>0&&cells<=64,label+" bounded refinement cells");
+                    Check(cells>0&&cells<=256,label+" bounded refinement cells");
+                    float width=(float)Math.Floor(BitConverter.Int32BitsToSingle((int)data[6])/2)-(float)Math.Floor(BitConverter.Int32BitsToSingle((int)data[4])/2)+1;
+                    float height=(float)Math.Floor(BitConverter.Int32BitsToSingle((int)data[7])/2)-(float)Math.Floor(BitConverter.Int32BitsToSingle((int)data[5])/2)+1;
+                    Check(width<=32&&height<=32&&width*height<=256,label+" bounded refinement span");
                     Check(possible<=Math.Floor((test.special==5?0:4.0)/(outputScale*outputScale)),label+" display-area budget");
                 }
             }

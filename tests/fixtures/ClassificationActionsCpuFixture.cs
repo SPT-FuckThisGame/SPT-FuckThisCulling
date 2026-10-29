@@ -24,7 +24,14 @@ object Engine(int capacity)
     var engine=Empty(et);Set(engine,"host",h);Set(engine,"pc",Activator.CreateInstance(a.GetType("FuckThisCulling.PcGeometryGate"),true));Set(engine,"mask",-1);Set(engine,"registryReady",true);Set(engine,"generation",1);Set(engine,"pendingHead",-1);Set(engine,"pendingTail",-1);Set(engine,"budgetFrame",-1);Set(engine,"coverageFrame",-1);
     foreach(string n in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline"}){var f=et.GetField(n,flags);f.SetValue(engine,Activator.CreateInstance(f.FieldType));}
     foreach(string n in new[]{"Eligible","InFrustum","Suppressed","AlreadyDisabled"})Set(engine,n,new int[3]);
+    Set(engine,"heldBits",new uint[(capacity+31)/32]);Set(engine,"heldDirtyMin",int.MaxValue);Set(engine,"heldDirtyMax",-1);
     Set(engine,"boxes",Array.CreateInstance(boxType,capacity));Set(engine,"applyQueue",new int[capacity]);Set(engine,"slots",Array.CreateInstance(slotType,3));Set(engine,"deltaCache",Activator.CreateInstance(a.GetType("FuckThisCulling.VisibilityDeltaCache"),flags,null,new object[]{capacity},null));return engine;
+}
+void Held(object target,int index,bool expected,string label,bool dirty=false)
+{
+    uint word=((uint[])Get(target,"heldBits"))[index>>5];bool observed=(word&(1u<<(index&31)))!=0;
+    Check(observed==expected,label+" held bit expected "+expected+" observed "+observed+" word="+word);
+    if(dirty)Check((int)Get(target,"heldDirtyMin")<=index/32&&(int)Get(target,"heldDirtyMax")>=index/32,label+" dirty word "+(index/32)+" observed "+Get(target,"heldDirtyMin")+".."+Get(target,"heldDirtyMax"));
 }
 var engine=Engine(8);var host=Get(engine,"host");Set(host,"StableQueries",Config(3));
 var go=Cube("HiZ startup action reapplication");var r=go.GetComponent<MeshRenderer>();Call(engine,"AddCandidate",r,go.GetComponent<MeshFilter>(),r.sharedMaterials);
@@ -74,6 +81,7 @@ try
             bool Hidden(MeshRenderer renderer)=>!renderer.enabled||renderer.forceRenderingOff||renderer.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly;
             bool Drawn(MeshRenderer renderer)=>renderer.enabled&&!renderer.forceRenderingOff&&renderer.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.On;
             Check(seededEntries.All(entry=>(bool)Get(entry,"owned"))&&seededRenderers.All(Hidden),"production startup seeding owns actual hidden flags, shadows="+keepShadows);
+            for(int index=0;index<seededCount;index++)Held(resetEngine,index,true,"startup seeded lane "+index+" shadows="+keepShadows);
             var cadenceType=a.GetType("FuckThisCulling.QueryCadence");var cadence=Empty(generic.MakeGenericType(cadenceType));Set(cadence,"_typedValue",Enum.ToObject(cadenceType,3));Set(resetHost,"Cadence",cadence);
             Set(resetEngine,"queryInterval",1);Set(resetEngine,"compactWords",6);long cutoverWrites=(long)Get(resetEngine,"StateWrites");
             Call(resetEngine,"SyncQueryCadence");
@@ -87,11 +95,15 @@ try
             Check((long)Get(resetEngine,"ClassificationResets")==1&&!(bool)Get(resetEngine,"classificationInvalid")&&(int)resetCache.GetType().GetProperty("LastForcedWords",flags).GetValue(resetCache,null)==0,"first packet uses production ConsumeData classification reset, not forced lane repair");
             Check((int)Get(resetEngine,"ActionableRenderers")==seededCount,"every eligible lane receives its first complete classification after reset");
             if(firstState==0||firstState==2)
+            {
                 Check(seededRenderers.All(Drawn)&&seededEntries.All(entry=>!(bool)Get(entry,"owned"))&&(int)Get(resetEngine,"LastNewRestores")==seededCount,"first visible/uncertain packet restores native flags and shadow mode without an occluded packet");
+                for(int index=0;index<seededCount;index++)Held(resetEngine,index,false,"first visible/uncertain lane "+index+" state="+firstState);
+            }
             else
             {
                 Check(seededRenderers.All(Hidden)&&seededEntries.All(entry=>(bool)Get(entry,"owned")&&(bool)Get(entry,"desired")&&(bool)Get(entry,"admitted"))&&(long)Get(resetEngine,"StateWrites")==cutoverWrites,"first outside/occluded packet preserves held startup ownership and reapplication metadata");
                 ResetPacket(0);Check(seededRenderers.All(Drawn)&&seededEntries.All(entry=>!(bool)Get(entry,"owned")),"visible packet following first outside/occluded packet releases startup ownership");
+                for(int index=0;index<seededCount;index++)Held(resetEngine,index,false,"visible after held startup lane "+index+" state="+firstState);
             }
             long stableWrites=(long)Get(resetEngine,"StateWrites");ResetPacket(0);ResetPacket(0);
             Check(seededRenderers.All(Drawn)&&seededEntries.All(entry=>!(bool)Get(entry,"owned"))&&(long)Get(resetEngine,"StateWrites")==stableWrites&&(int)Get(resetEngine,"ActionableRenderers")==0,"repeated visible packets require no additional native writes");
@@ -103,10 +115,16 @@ try
     Call(engine,"OtherCamera",other);Check(!(bool)Get(e,"owned")&&r.enabled&&!r.forceRenderingOff,"other camera receives restored startup geometry");
     Packet(1);Check((bool)Get(e,"owned")&&r.forceRenderingOff,"unchanged raw occlusion reapplies startup ownership after other-camera restoration");Phases();
     long writes=(long)Get(engine,"StateWrites");Packet(3);Check((bool)Get(e,"owned")&&(bool)Get(e,"desired")&&(int)Get(engine,"ActionableRenderers")==0&&(long)Get(engine,"StateWrites")==writes,"owned outside changes retain native state and metadata without entry work");
+    Held(engine,0,true,"owned outside preserves held bit");
     Call(cache,"Invalidate",0);Packet(3);Check((bool)Get(e,"owned")&&(bool)Get(e,"desired")&&(bool)Get(e,"admitted"),"forced outside revisit preserves held reapplication metadata");
     Call(engine,"OtherCamera",other);Packet(3);Check(!(bool)Get(e,"owned")&&!r.forceRenderingOff&&!(bool)Get(e,"desired"),"outside raw state cannot cause a new hide after restore");
-    Packet(1);Packet(1);Check(!r.forceRenderingOff,"reentering unowned candidate still needs fresh confirmation");Packet(1);Check(r.forceRenderingOff,"confirmed reentry hides normally");
-    Packet(0);Check(!r.forceRenderingOff&&(int)Get(engine,"ActionableRenderers")==1,"visible result immediately releases owned suppression");
+    Held(engine,0,false,"outside after restore clears held bit");
+    Set(engine,"heldDirtyMin",int.MaxValue);Set(engine,"heldDirtyMax",-1);
+    Packet(1);Check(!(bool)Get(e,"owned")&&(bool)Get(e,"desired"),"first occluded classification starts desired proof without ownership");Held(engine,0,true,"occluded proof sets held bit",true);
+    Packet(1);Check(!r.forceRenderingOff,"reentering unowned candidate still needs fresh confirmation");Held(engine,0,true,"occluded proof keeps held bit");
+    Packet(1);Check(r.forceRenderingOff,"confirmed reentry hides normally");Held(engine,0,true,"owned hide keeps held bit");
+    Set(engine,"heldDirtyMin",int.MaxValue);Set(engine,"heldDirtyMax",-1);
+    Packet(0);Check(!r.forceRenderingOff&&(int)Get(engine,"ActionableRenderers")==1,"visible result immediately releases owned suppression");Held(engine,0,false,"visible restore clears held bit",true);
     Packet(2);Check((byte)Call(cache,"GetRawState",0)==2&&(int)Get(engine,"ChangedRenderers")==1&&(int)Get(engine,"ActionableRenderers")==0&&!r.forceRenderingOff,"visible-to-uncertain raw update requires no renderer action");
     Packet(1);Packet(1);Packet(1);Set(Get(host,"debugSetting"),"_typedValue",true);Packet(1);
     Check(!r.forceRenderingOff&&(double)Get(engine,"RestoreMs")>0,"debug restoration is recorded as restore time");Phases();Set(Get(host,"debugSetting"),"_typedValue",false);
@@ -115,7 +133,7 @@ try
     var slot=Get(engine,"retained");Set(slot,"token",++token);Call(engine,"SnapshotCoverage",slot);Set(engine,"expiryFrame",-1);Call(engine,"ConsumeRetained","age");
     Check((double)Get(engine,"RestoreMs")>0&&!(bool)Get(e,"owned"),"expiry restoration survives phase reset and is attributed to restore");Phases();
     Packet(1);Call(engine,"ConsumeRetained","generation");Check((double)Get(engine,"RestoreMs")>0,"structural fault restoration is timed");Phases();
-    string result="CLASSIFICATION_ACTIONS_CPU_PASS checks="+checks+"; startup N1-to-N3 classification reset: first visible/uncertain reveal, first outside/occluded ownership, following visible reveal, repeated-visible no writes, full word/partial tail and native flag/shadow restoration; startup reapply, owned frustum-only changes, forced outside metadata, outside new-hide refusal, fresh proof, visible/uncertain actions and phase attribution including debug/expiry/fault/cached token. Native renderer flags tested; CPU full-scan only, no frame/GPU claim.";
+    string result="CLASSIFICATION_ACTIONS_CPU_PASS checks="+checks+"; startup N1-to-N3 classification reset: first visible/uncertain reveal, first outside/occluded ownership, following visible reveal, repeated-visible no writes, full word/partial tail and native flag/shadow restoration; held-mask desired proof/owned hold/visible clear and dirty-word bounds (GPU upload/reset not exercised); startup reapply, owned frustum-only changes, forced outside metadata, outside new-hide refusal, fresh proof, visible/uncertain actions and phase attribution including debug/expiry/fault/cached token. Native renderer flags tested; CPU full-scan only, no frame/GPU claim.";
     System.IO.File.WriteAllText("@@OUT@@/classification-actions-cpu.txt",result);return result;
 }
 finally{Call(engine,"RestoreAll");Call(engine,"ResetVisibilityStability");foreach(var obj in objects)if(obj!=null)Object.DestroyImmediate(obj);Object.DestroyImmediate(otherObject);}

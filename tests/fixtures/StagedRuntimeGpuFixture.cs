@@ -56,6 +56,7 @@ try
     bundle=AssetBundle.LoadFromMemory(bundleBytes);Check(bundle!=null,"built Assets/fuckthisculling bundle load");
     var shader=bundle.LoadAsset<ComputeShader>("Assets/Editor/FuckThisCullingBuild/Visibility.compute");
     foreach(string kernel in new[]{"FixtureDepth","CopyDepth","CopyDepthSnapshot","ReduceDepth","TestCompact","TestCompactRange","MarkChangedWords","MarkChangedWordsRange"})Check(shader!=null&&shader.HasKernel(kernel),"BUILT bundle HasKernel "+kernel);
+    var heldMask=Buffer(1,4);heldMask.SetData(new uint[1]);
     state["dllSha256"]=Hash(dllBytes);state["bundleSha256"]=Hash(bundleBytes);state["assemblyMvid"]=assembly.ManifestModule.ModuleVersionId.ToString();
     System.IO.File.WriteAllText(evidence+"/identity.txt","assembly="+assembly.FullName+"\nmvid="+state["assemblyMvid"]+"\ndllSha256="+state["dllSha256"]+"\nbundleSha256="+state["bundleSha256"]+"\nbundle="+bundle.name+"\ncompute="+shader.name+"\ndevice="+SystemInfo.graphicsDeviceName+"\napi="+SystemInfo.graphicsDeviceType+"\nreversedZ="+SystemInfo.usesReversedZBuffer+"\nexclusiveDeviceLaneRequired=true\n");
     var cfg=AppDomain.CurrentDomain.GetAssemblies().Select(a=>a.GetType("BepInEx.Configuration.ConfigEntry`1")).First(t=>t!=null);
@@ -98,6 +99,9 @@ try
         Set(e,"detailMode",2);Set(e,"detailOutputSize",new Vector2(width,height));Set(e,"detailDistance",0f);Set(e,"detailDiameter",0f);Set(e,"detailVisibleArea",1f);Set(e,"boxScale",1f);Set(e,"boxPadding",0f);Set(e,"staticBoxPadding",0f);Set(e,"depthMapping",false);
         var entries=(System.Collections.IList)Get(e,"entries");for(int i=0;i<count;i++){var entry=Activator.CreateInstance(entryType,true);Set(entry,"renderer",renderers[i]);entries.Add(entry);}
         var input=Buffer(count,32);input.SetData(boxes);Set(e,"bounds",input);var info=Buffer(4,4);info.SetData(new uint[4]);Set(e,"info",info);
+        // Keep held storage absent: the real dispatch path must lazily create it,
+        // even though this constructor-free seam bypasses GPU initialization.
+        Check(Get(e,"heldMask")==null&&Get(e,"heldBits")==null,"held mask starts absent at reflection storage seam");
         if(changes){var previous=Buffer(packedWords+1,4);previous.SetData(new uint[packedWords+1]);Set(e,"previousVisibility",previous);Set(e,"changeKernel",shader.FindKernel("MarkChangedWords"));}
         var levels=(System.Collections.IList)Get(e,"levels");int w=width,h=height;do{w=(w+1)/2;h=(h+1)/2;levels.Add(Target(w,h,"Owned runtime cached mip"));}while(w>1||h>1);
         Set(e,"copyKernel",shader.FindKernel("CopyDepth"));Set(e,"reduceKernel",shader.FindKernel("ReduceDepth"));Set(e,"queryKernel",shader.FindKernel("TestCompact"));Set(e,"renderCommands",Commands("ACTUAL runtime RecordQueryCommands"));
@@ -111,6 +115,7 @@ try
         c.SetComputeIntParam(shader,"Reversed",reversed?1:0);c.SetComputeIntParam(shader,"SourceToken",(int)Get(snapshot,"sourceCycleToken"));c.SetComputeIntParams(shader,"FullSize",width,height);c.SetComputeIntParam(shader,"BoxCount",count);c.SetComputeIntParam(shader,"LevelCount",levels.Count);c.SetComputeIntParam(shader,"TopOrigin",(bool)Get(snapshot,"flipY")?1:0);
         c.SetComputeMatrixParam(shader,"VP",query);c.SetComputeMatrixParam(shader,"RasterVP",raster);c.SetComputeVectorParam(shader,"CameraPosition",position);c.SetComputeFloatParam(shader,"NearPlane",near);c.SetComputeFloatParam(shader,"DepthBias",(float)Get(snapshot,"sourceBias"));c.SetComputeFloatParam(shader,"SmallCullDistance",0);
         c.SetComputeIntParam(shader,"DetailMode",2);c.SetComputeVectorParam(shader,"DetailOutputSize",new Vector4(width,height,0,0));c.SetComputeFloatParam(shader,"DetailMinDistance",0);c.SetComputeFloatParam(shader,"DetailMaxDiameter",0);c.SetComputeFloatParam(shader,"DetailMaxVisibleArea",1);c.SetComputeFloatParam(shader,"DetailBoundsScale",1);c.SetComputeFloatParam(shader,"DetailBoundsPadding",0);c.SetComputeFloatParam(shader,"DetailStaticBoundsPadding",0);
+        c.SetComputeBufferParam(shader,k,"HeldMask",heldMask);c.SetComputeIntParam(shader,"HeldMaskValid",0);c.SetComputeFloatParam(shader,"HeldGlimpseMaxArea",0f);
         c.SetComputeBufferParam(shader,k,"Boxes",(ComputeBuffer)Get(e,"bounds"));c.SetComputeBufferParam(shader,k,"DepthInfo",(ComputeBuffer)Get(e,"info"));c.SetComputeBufferParam(shader,k,"Compact",output);c.SetComputeTextureParam(shader,k,"FullDepth",full);
         for(int i=0;i<13;i++)c.SetComputeTextureParam(shader,k,"H"+i,(RenderTexture)levels[Math.Min(i,levels.Count-1)]);
         c.DispatchCompute(shader,k,(packedWords+63)/64,1,1);var data=Capture(c,output,label);SaveWords(label,data);return data;
@@ -145,7 +150,12 @@ try
                     catch(Exception ex){callbackError=ex;}
                     finally{callbackCount++;state["runtimeCallbacks"]=(int)state["runtimeCallbacks"]+1;}
                 };
-                Set(slot,"callback",callback);Call(e,"RecordQueryCommands",slot,new UnityEngine.Rendering.RenderTargetIdentifier(source));Set(slot,"busy",true);Set(e,"Submitted",(long)Get(e,"Submitted")+1);Call(e,"SubmittedSnapshot",slot);
+                var priorHeldMask=Get(e,"heldMask");var priorHeldBits=Get(e,"heldBits");
+                Set(slot,"callback",callback);Call(e,"RecordQueryCommands",slot,new UnityEngine.Rendering.RenderTargetIdentifier(source));
+                var runtimeHeldMask=Get(e,"heldMask") as ComputeBuffer;var runtimeHeldBits=Get(e,"heldBits") as uint[];
+                Check(runtimeHeldMask!=null&&runtimeHeldMask.count>=(count+31)/32&&runtimeHeldBits!=null&&runtimeHeldBits.Length>=(count+31)/32,"REAL Record ensures capacity-sized held storage before Evaluate dispatch");
+                Check(priorHeldMask==null||(ReferenceEquals(priorHeldMask,runtimeHeldMask)&&ReferenceEquals(priorHeldBits,runtimeHeldBits)),"fixed-capacity Record reuses held GPU/CPU storage without per-frame allocation");
+                Set(slot,"busy",true);Set(e,"Submitted",(long)Get(e,"Submitted")+1);Call(e,"SubmittedSnapshot",slot);
                 Check((bool)Get(e,"snapshotActive")== (interval>1&&slice<slices-1),"SubmittedSnapshot advances and closes actual plan");
                 int dispatchFrame=Time.frameCount;Execute((UnityEngine.Rendering.CommandBuffer)Get(e,"renderCommands"));
                 Check(callbackCount==1&&callbackError==null,"owned runtime callback completes exactly once "+callbackError);
@@ -204,7 +214,9 @@ finally
     catch(Exception ex){failure=ex;result="STAGED_RUNTIME_GPU_FAIL cleanup fence evidence="+evidence+"\n"+ex;}
     try
     {
-        foreach(var c in commands)c.Release();foreach(var b in buffers)b.Release();foreach(var t in targets)if(t!=null){t.Release();Object.DestroyImmediate(t);}foreach(var go in objects)if(go!=null)Object.DestroyImmediate(go);if(bundle!=null)bundle.Unload(true);
+        foreach(var c in commands)c.Release();
+        foreach(var e in engines)(Get(e,"heldMask") as ComputeBuffer)?.Release();
+        foreach(var b in buffers)b.Release();foreach(var t in targets)if(t!=null){t.Release();Object.DestroyImmediate(t);}foreach(var go in objects)if(go!=null)Object.DestroyImmediate(go);if(bundle!=null)bundle.Unload(true);
     }
     catch(Exception ex){failure=ex;result="STAGED_RUNTIME_GPU_FAIL cleanup evidence="+evidence+"\n"+ex;}
     finally

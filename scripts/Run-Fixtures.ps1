@@ -2,8 +2,8 @@
 .SYNOPSIS
 Runs the portable regression snippets strictly serially through an existing Editor bridge.
 .DESCRIPTION
-Default: all 34 safe fixtures in paused Edit mode (the original 33 PASS fixtures plus
-StagedRuntimeGpu's repaired identity guard). Use an exclusive Editor/GPU lane with
+Default: all 36 safe fixtures in paused Edit mode (including the repaired
+StagedRuntimeGpu identity guard and CPU-only optic camera regression). Use an exclusive Editor/GPU lane with
 D3D11, compute/async-readback support, no competing bundle/capture, and a current Release DLL.
 -Include safe,asset,playmode selects groups; the two Include*Fixtures switches add groups.
 Asset fixtures require paused Edit mode and permission to save/import/delete their isolated
@@ -47,12 +47,14 @@ CoverageHookFixture|safe|COVERAGE_HOOK_FIXTURE_PASS|
 DetailPolicyCpuFixture|safe|DETAIL_POLICY_CPU_PASS|
 DisplayPixelSpaceCpuFixture|safe|DISPLAY_PIXEL_SPACE_CPU_PASS|
 DistantDetailGpuFixture|safe|status=PASS|DistantDetailGpuStatus
+ExactRefinementGpuFixture|safe|status=PASS|ExactRefinementGpuStatus
 FreezeFixture|safe|FREEZE_FIXTURE_PASS|
 GpuChangeChainCpuFixture|safe|GPU_CHANGE_CHAIN_CPU_PASS|
 GpuWordChangesFixture|asset|status=PASS|GpuWordChangesStatus
 IncrementalMotionCpuFixture|safe|INCREMENTAL_MOTION_CPU_PASS|
 MotionPacketCpuFixture|safe|MOTION_PACKET_CPU_PASS|
 NativeTimingFixture|safe|NATIVE_TIMING_FIXTURE_PASS|
+OpticCameraCpuFixture|safe|OPTIC_CAMERA_CPU_PASS|
 OverlayHistoryFixture|safe|OVERLAY_HISTORY_PASS|
 OwnershipFixture|safe|OWNERSHIP_FIXTURE_PASS|
 PcDesiredSeedFixture|playmode|PC_DESIRED_SEED_PASS|

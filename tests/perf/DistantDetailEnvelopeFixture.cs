@@ -30,6 +30,7 @@ try
     }
     var input=new ComputeBuffer(count,32);buffers.Add(input);input.SetData(boxes);
     int words=4+(count+3)/4;var compact=new ComputeBuffer(words,4);buffers.Add(compact);var info=new ComputeBuffer(4,4);buffers.Add(info);
+    var heldMask=new ComputeBuffer(1,4);buffers.Add(heldMask);heldMask.SetData(new uint[1]);
     source=new Texture2D(size,size,TextureFormat.RFloat,false,true){name="HiZ detail envelope source",filterMode=FilterMode.Point,wrapMode=TextureWrapMode.Clamp};
     var depth=Enumerable.Repeat(.8f,size*size).ToArray();depth[32+32*size]=0;depth[48+48*size]=0;source.SetPixelData(depth,0);source.Apply(false,true);
     int w=size,h=size;do{w=(w+1)/2;h=(h+1)/2;var level=new RenderTexture(w,h,0,RenderTextureFormat.RFloat,RenderTextureReadWrite.Linear){enableRandomWrite=true,filterMode=FilterMode.Point};levels.Add(level);Check(level.Create(),"pyramid allocation");}while(w>1||h>1);
@@ -62,6 +63,7 @@ try
         cb.SetComputeIntParam(shader,"DetailMode",mode);cb.SetComputeVectorParam(shader,"DetailOutputSize",new Vector4(96,96,0,0));cb.SetComputeFloatParam(shader,"DetailMinDistance",100);cb.SetComputeFloatParam(shader,"DetailMaxDiameter",2);cb.SetComputeFloatParam(shader,"DetailMaxVisibleArea",4);cb.SetComputeFloatParam(shader,"DetailBoundsScale",1);cb.SetComputeFloatParam(shader,"DetailBoundsPadding",0);
         cb.SetComputeMatrixParam(shader,"VP",Matrix4x4.identity);cb.SetComputeMatrixParam(shader,"RasterVP",Matrix4x4.identity);cb.SetComputeVectorParam(shader,"CameraPosition",new Vector4(0,0,-200,0));cb.SetComputeFloatParam(shader,"NearPlane",.1f);cb.SetComputeFloatParam(shader,"DepthBias",.00001f);cb.SetComputeFloatParam(shader,"SmallCullDistance",0);
         cb.SetComputeIntParam(shader,"Reversed",1);cb.SetComputeIntParam(shader,"SourceToken",token);cb.SetComputeIntParam(shader,"TopOrigin",0);cb.SetComputeIntParams(shader,"FullSize",size,size);cb.SetComputeIntParam(shader,"BoxCount",count);cb.SetComputeIntParam(shader,"LevelCount",levels.Count);
+        cb.SetComputeBufferParam(shader,query,"HeldMask",heldMask);cb.SetComputeIntParam(shader,"HeldMaskValid",0);cb.SetComputeFloatParam(shader,"HeldGlimpseMaxArea",0f);
         cb.SetComputeBufferParam(shader,query,"Boxes",input);cb.SetComputeBufferParam(shader,query,"Compact",compact);cb.SetComputeBufferParam(shader,query,"DepthInfo",info);cb.SetComputeTextureParam(shader,query,"FullDepth",source);for(int i=0;i<13;i++)cb.SetComputeTextureParam(shader,query,"H"+i,levels[Math.Min(i,levels.Count-1)]);
         for(int i=0;i<dispatches;i++)cb.DispatchCompute(shader,query,((count+3)/4+63)/64,1,1);cb.RequestAsyncReadback(compact,callbacks[mode]);return cb;
     }

@@ -90,9 +90,10 @@ try
             before=(long)Get(engine,"confirmationClock");
             for(int slice=1;slice<Slices(interval);slice++)Consume(engine,Packet(engine,interval,300,slice),slice==1?"rotation/cut":"");
             Check((long)Get(engine,"confirmationClock")==before,"one invalid slice poisons the logical source");
-            // A source-age7 observation fails the real Stale age gate and cannot advance proof.
-            before=(long)Get(engine,"confirmationClock");for(int slice=0;slice<Slices(interval);slice++)Consume(engine,Packet(engine,interval,400,slice,1,-1,7));
-            Check((long)Get(engine,"confirmationClock")==before&&!(bool)Get(engine,"validConfirmationSample"),"source frame, not dispatch frame, enforces MaxAge6");
+            // Real Stale age gate: staged cadence allows MaxAge+interval-1 (8 at interval 3); one frame past it must reject.
+            int ageLimit=(int)engine.GetType().GetProperty("EffectiveMaxAge",flags).GetValue(engine);Check(ageLimit==6+interval-1,"effective age limit scales with interval "+interval+": "+ageLimit);
+            before=(long)Get(engine,"confirmationClock");for(int slice=0;slice<Slices(interval);slice++)Consume(engine,Packet(engine,interval,400,slice,1,-1,ageLimit+1));
+            Check((long)Get(engine,"confirmationClock")==before&&!(bool)Get(engine,"validConfirmationSample"),"source frame, not dispatch frame, enforces the effective age limit "+ageLimit);
             var snapshot=Get(engine,"snapshot");Call(engine,"CaptureSource",snapshot);Set(snapshot,"sourceCycleToken",500);Set(engine,"snapshotActive",true);Set(engine,"snapshotSlices",Slices(interval));Set(engine,"nextSlice",Slices(interval)-1);
             int moved=indices[Slices(interval)-1];Call(engine,"InvalidateEntry",moved);Check(((HashSet<int>)Get(snapshot,"invalidatedEntries")).Contains(moved),"future unsent slice receives geometry revocation");
             var members=(System.Collections.IList)Get(engine,"entries");while(members.Count<512){var padding=Activator.CreateInstance(entryType,true);Set(padding,"retired",true);members.Add(padding);}

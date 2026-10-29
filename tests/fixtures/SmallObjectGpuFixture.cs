@@ -21,6 +21,7 @@ for(int i=0;i<names.Length;i++){
     boxes.SetValue(box,i);
 }
 var buffers=new List<ComputeBuffer>();var ib=new ComputeBuffer(names.Length,32);ib.SetData(boxes);buffers.Add(ib);
+var heldMask=new ComputeBuffer(1,4);heldMask.SetData(new uint[1]);buffers.Add(heldMask);
 var background=new RenderTexture(65,37,0,RenderTextureFormat.RFloat){enableRandomWrite=true};background.Create();
 var projection=GL.GetGPUProjectionMatrix(Matrix4x4.Perspective(60,65f/37,.1f,200),false);
 var state=new Dictionary<string,object>{{"status","pending"},{"checks",0},{"errors",0},{"callbacks",0},{"version",assembly.GetName().Version.ToString()}};
@@ -34,6 +35,7 @@ Action finish=()=>{
     System.IO.File.WriteAllText("@@OUT@@/small-object-gpu-fixture.txt","SMALL_OBJECT_GPU_FIXTURE_"+state["status"]+" version="+state["version"]+" checks="+state["checks"]+" errors="+state["errors"]+" callbacks="+state["callbacks"]+"; packaged compute, eight cases, both Z conventions, distance 100/0, full state/reason and compact header/lanes; all-background 65x37 H0..H12, LevelCount=1; buffers retired. Synthetic fixture only, no live visual or performance acceptance.\n"+string.Join("\n",failures));
 };
 var cb=new UnityEngine.Rendering.CommandBuffer{name="HiZ small-object 0.1.6 fixture"};
+cb.SetComputeIntParam(shader,"HeldMaskValid",0);cb.SetComputeFloatParam(shader,"HeldGlimpseMaxArea",0f);
 for(int reverse=0;reverse<2;reverse++)for(int enabled=0;enabled<2;enabled++){
     int rev=reverse,on=enabled,token=1600+reverse*2+enabled;
     string label="z="+rev+" distance="+(on==1?100:0);
@@ -48,6 +50,7 @@ for(int reverse=0;reverse<2;reverse++)for(int enabled=0;enabled<2;enabled++){
     cb.SetComputeIntParams(shader,"FullSize",65,37);cb.SetComputeIntParam(shader,"BoxCount",names.Length);cb.SetComputeIntParam(shader,"LevelCount",1);
     foreach(string kernel in new[]{"TestBounds","TestCompact"}){
         int k=shader.FindKernel(kernel);cb.SetComputeTextureParam(shader,k,"FullDepth",background);cb.SetComputeBufferParam(shader,k,"Boxes",ib);
+        cb.SetComputeBufferParam(shader,k,"HeldMask",heldMask);
         for(int i=0;i<13;i++)cb.SetComputeTextureParam(shader,k,"H"+i,background);
         if(kernel=="TestBounds")cb.SetComputeBufferParam(shader,k,"Results",full);
         else{cb.SetComputeBufferParam(shader,k,"DepthInfo",info);cb.SetComputeBufferParam(shader,k,"Compact",compact);}

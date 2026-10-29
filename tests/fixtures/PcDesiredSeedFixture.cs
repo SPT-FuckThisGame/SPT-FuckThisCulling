@@ -86,15 +86,15 @@ try
     Field(gridType,"list_0",statics).SetValue(null,Activator.CreateInstance(Field(gridType,"list_0",statics).FieldType));
     samplerSingleton.SetValue(null,null,null); // Select the native non-runtime switcher path without running a sampler.
     var owner=(Behaviour)Node("cross scene owner").AddComponent(ownerType);owner.enabled=false;
-    var hidden=Detail("desired hidden but applied visible",owner.transform);var revealed=Detail("desired visible but applied hidden",owner.transform);var shared=Detail("shared OR",owner.transform);
-    var staticDetail=Detail("static content desired visible",owner.transform);
-    var a=Bake(hidden,shared,staticDetail);var b=Bake(revealed,shared);
+    var hidden=Detail("desired hidden but applied visible",owner.transform);var revealed=Detail("desired visible but applied hidden",owner.transform);var shared=Detail("shared AND",owner.transform);
+    var staticDetail=Detail("static content in occluded bake group",owner.transform);var occludedSwitch=Detail("occluded bake detail under proxy-hidden switcher",owner.transform);
+    var a=Bake(hidden,shared,staticDetail,occludedSwitch);var b=Bake(revealed,shared);
     var lodGroup=Node("static content LOD").AddComponent<LODGroup>();staticDetail.transform.SetParent(lodGroup.transform,false);lodGroup.SetLODs(new[]{new LOD(0.01f,new[]{staticDetail})});
     var cellType=native.GetType("Koenigz.PerfectCulling.EFT.AutocullLODGroupCell",true);
     var cell=Activator.CreateInstance(cellType,new object[]{new List<LODGroup>{lodGroup}});Set(cell,"_isAutocullVisible",true);
     ((System.Collections.IList)Field(gridType,"list_0",statics).GetValue(null)).Add(cell);
     var switcher=(Behaviour)Node("desired switcher").AddComponent(switcherType);switcher.enabled=false;
-    var switchDetail=Detail("switcher desired detail visible",switcher.transform);
+    var switchDetail=Detail("switcher desired detail visible",switcher.transform);occludedSwitch.transform.SetParent(switcher.transform,false);
     Set(switcher,"_runtimeRenderers",new Renderer[0]);Set(switcher,"IsAutocullVisible",false);
     staticDetail.enabled=false;staticDetail.forceRenderingOff=true;switchDetail.enabled=false;switchDetail.forceRenderingOff=true;
     Set(a,"runtimeGroupIndex",(ushort)0);Set(b,"runtimeGroupIndex",(ushort)1);Set(a,"isGroupEnabled",true);Set(b,"isGroupEnabled",false);
@@ -103,7 +103,7 @@ try
     // This never-active owner supplies the same queue state without borrowing that registration.
     foreach(string queue in new[]{"_queueActivate","_queueDeactivate"})
         Set(owner,queue,Activator.CreateInstance(Field(ownerType,queue,flags).FieldType,new object[]{65535}));
-    hidden.enabled=true;hidden.forceRenderingOff=false;revealed.enabled=false;revealed.forceRenderingOff=true;shared.enabled=false;shared.forceRenderingOff=true;
+    hidden.enabled=true;hidden.forceRenderingOff=false;revealed.enabled=false;revealed.forceRenderingOff=true;shared.enabled=true;shared.forceRenderingOff=false;
     var adaptive=Node("never-active adaptive grid").AddComponent(adaptiveType);
     var mapping=(System.Collections.IList)Activator.CreateInstance(Field(adaptiveType,"_runtimeGroupMapping",flags).FieldType);mapping.Add(owner);Set(adaptive,"_runtimeGroupMapping",mapping);singleton.SetValue(null,adaptive,null);
     var camera=Node("observer camera").AddComponent<Camera>();camera.transform.position=new Vector3(7,2,9);
@@ -134,26 +134,37 @@ try
     Call(gate,"Collect",components,switchers,layout);Pause(gate);Set(gate,"useDesiredSeed",true);Call(gate,"CaptureDesiredVisibility",components,switchers,layout);
     Call(gate,"HandoffGeometry",Get(gate,"snapshot"),components,switchers,layout,true);
     Check(hidden.enabled&&hidden.forceRenderingOff,"desired-invisible detail hidden before native deactivation queue drains");
-    Check(revealed.enabled&&!revealed.forceRenderingOff,"desired-visible detail revealed before native activation queue drains");
-    Check(shared.enabled&&!shared.forceRenderingOff,"shared renderer OR preserves visible membership");
-    Check(staticDetail.enabled&&!staticDetail.forceRenderingOff,"content-switcher static IsAutocullVisible data participates in conservative renderer OR");
-    Check(switchDetail.enabled&&!switchDetail.forceRenderingOff,"switcher desired proxy=false reveals detail children despite applied hidden flags");
-    Check((bool)Call(gate,"HasStartupHidden",hidden)&&!(bool)Call(gate,"HasStartupHidden",revealed)&&!(bool)Call(gate,"HasStartupHidden",shared),"Hi-Z owns only desired-invisible seed detail");
+    Check(!revealed.enabled&&revealed.forceRenderingOff&&(bool)Call(gate,"HasStartupHidden",revealed),"desired-visible detail retains applied-hidden flags and startup claim at handoff");
+    Check(shared.enabled&&shared.forceRenderingOff&&(bool)Call(gate,"HasStartupHidden",shared),"applied-visible renderer shared by visible and occluded bake groups is seeded hidden (any occluded group hides)");
+    Check(!staticDetail.enabled&&staticDetail.forceRenderingOff&&(bool)Call(gate,"HasStartupHidden",staticDetail),"visible static LOD cell vetoes only; it cannot reveal a detail its bake group occludes");
+    Check(!switchDetail.enabled&&switchDetail.forceRenderingOff&&(bool)Call(gate,"HasStartupHidden",switchDetail),"desired-visible switcher-only detail retains applied-hidden flags and startup claim");
+    Check(occludedSwitch.enabled&&occludedSwitch.forceRenderingOff&&(bool)Call(gate,"HasStartupHidden",occludedSwitch),"proxy-hidden switcher vetoes only; it cannot reveal a detail its bake group occludes");
+    Check((bool)Call(gate,"HasStartupHidden",hidden)&&(bool)Call(gate,"HasStartupHidden",revealed)&&(bool)Call(gate,"HasStartupHidden",shared),"Hi-Z owns the union of applied-hidden and desired-hidden seed details");
+    var seedStatus=(string)gt.GetProperty("Status",flags).GetValue(gate,null);
+    Check(seedStatus.Contains("seed source=pc-desired")&&seedStatus.Contains("details hidden 6, applied-hidden 3, desired-hidden 4, desired-only-hidden 3, shared-group-mixed 1"),"desired seed status reports union, both source counts and mixed shared-group renderers");
+    Check((int)Get(gate,"restoredDetails")==0&&seedStatus.Contains("restoredSuppressedDetails=0, startupHidden=6"),"desired seed never restores applied-hidden details at handoff");
+    // Native list_0 is null before PrepareStaticContent and after Dispose; handoff capture must treat it as empty.
+    var staticList=Field(gridType,"list_0",statics).GetValue(null);Field(gridType,"list_0",statics).SetValue(null,null);
+    try { Call(gate,"CaptureDesiredVisibility",components,switchers,layout); }
+    finally { Field(gridType,"list_0",statics).SetValue(null,staticList); }
+    var desired=(System.Collections.IDictionary)Get(gate,"desiredVisibility");
+    Check(desired.Contains(hidden)&&desired.Contains(switchDetail)&&!(bool)desired[staticDetail]&&!(bool)desired[occludedSwitch],"null native static-content list captures bake/switcher membership without static entries");
+    Check(!(bool)desired[hidden]&&(bool)desired[revealed]&&!(bool)desired[shared]&&(bool)desired[switchDetail],"desired reconstruction hides shared bake-group renderers when any group is occluded and keeps switcher-only memberships independently of applied-hidden seed flags");
     int before=(int)Get(owner,"int_0");
     for(int i=0;i<64;i++)Decode();
     Check((int)Get(owner,"int_0")==before+64,"real DecompressCallback continues while engaged");
     Check((int)Get(Get(owner,"_queueActivate"),"Count")<=2&&(int)Get(Get(owner,"_queueDeactivate"),"Count")<=2,"rebuild clears queues and bounds them by bake-group count under repeated suppressed updates");
     Call(owner,"UpdateSwitchQueues");Call(a,"Toggle",false);Call(b,"Toggle",true);Call(a,"RuntimeSetForceRenderingOff",false);
     bakeType.GetProperty("IsEnabled",flags).SetValue(a,false,null);
-    Check(hidden.enabled&&hidden.forceRenderingOff&&revealed.enabled&&!revealed.forceRenderingOff&&shared.enabled&&!shared.forceRenderingOff,"all attempted renderer writers stay suppressed after live desired-data updates");
+    Check(hidden.enabled&&hidden.forceRenderingOff&&!revealed.enabled&&revealed.forceRenderingOff&&shared.enabled&&shared.forceRenderingOff,"all attempted renderer writers stay suppressed after live desired-data updates");
     Check((bool)Get(a,"isGroupEnabled")&&!(bool)Get(b,"isGroupEnabled"),"suppressed native writer cannot mutate applied-group flags");
     bool cancelled=false;
     try { throw new InvalidOperationException("controlled desired-seed cancellation"); }
     catch(InvalidOperationException) { cancelled=true; }
     finally { Call(gate,"Restore"); }
     Check(cancelled,"controlled cancellation uses production exact-restore path");
-    Check(hidden.enabled&&!hidden.forceRenderingOff&&!revealed.enabled&&revealed.forceRenderingOff&&!shared.enabled&&shared.forceRenderingOff,"exact renderer baseline restored, including both directions of seed changes");
-    Check(!staticDetail.enabled&&staticDetail.forceRenderingOff&&!switchDetail.enabled&&switchDetail.forceRenderingOff,"exact static-content/switcher detail baselines restored");
+    Check(hidden.enabled&&!hidden.forceRenderingOff&&!revealed.enabled&&revealed.forceRenderingOff&&shared.enabled&&!shared.forceRenderingOff,"exact renderer baseline restored, including desired-only seed changes");
+    Check(!staticDetail.enabled&&staticDetail.forceRenderingOff&&!switchDetail.enabled&&switchDetail.forceRenderingOff&&occludedSwitch.enabled&&!occludedSwitch.forceRenderingOff,"exact static-content/switcher detail baselines restored");
     Check((bool)Get(a,"isGroupEnabled")&&!(bool)Get(b,"isGroupEnabled")&&!owner.enabled,"exact group and writer baseline restored");
     Check(Field(samplerType,"_activeCell",statics).GetValue(null)==null,"exit invalidates cell cache so vanilla rebuilds current desired queues");
     // Empty payload and zlib error must not certify readiness even with the same published cell id.
@@ -184,10 +195,18 @@ try
     Check(!Ready(fallback,30,camera,30)&&Ready(fallback,35,camera,30),"fallback waits non-blocking until timeout");
     Call(fallback,"Collect",components,switchers,layout);Pause(fallback);Call(fallback,"HandoffGeometry",Get(fallback,"snapshot"),components,switchers,layout,true);
     Check(hidden.enabled&&!hidden.forceRenderingOff&&!revealed.enabled&&revealed.forceRenderingOff&&(bool)Call(fallback,"HasStartupHidden",revealed),"timeout fallback seeds applied flags rather than stale desired counters");
+    var fallbackStatus=(string)gt.GetProperty("Status",flags).GetValue(fallback,null);
+    Check(fallbackStatus.Contains("seed source=applied-flags(fallback: ")&&fallbackStatus.Contains("details hidden 3, applied-hidden 3, desired-hidden 0, desired-only-hidden 0"),"fallback status counts only applied-hidden details");
     Call(fallback,"Restore");Call(fallback,"Restore");
-    Check(hidden.enabled&&!hidden.forceRenderingOff&&!revealed.enabled&&revealed.forceRenderingOff&&!shared.enabled&&shared.forceRenderingOff,"fallback cancellation/duplicate exit restores exact baseline");
+    Check(hidden.enabled&&!hidden.forceRenderingOff&&!revealed.enabled&&revealed.forceRenderingOff&&shared.enabled&&!shared.forceRenderingOff,"fallback cancellation/duplicate exit restores exact baseline");
+    var noSeed=Gate(owner);Call(noSeed,"Collect",components,switchers,layout);Pause(noSeed);Set(noSeed,"useDesiredSeed",true);Call(noSeed,"CaptureDesiredVisibility",components,switchers,layout);
+    Call(noSeed,"HandoffGeometry",Get(noSeed,"snapshot"),components,switchers,layout,false);
+    Check(hidden.enabled&&!hidden.forceRenderingOff&&revealed.enabled&&!revealed.forceRenderingOff&&shared.enabled&&!shared.forceRenderingOff&&staticDetail.enabled&&!staticDetail.forceRenderingOff&&switchDetail.enabled&&!switchDetail.forceRenderingOff&&occludedSwitch.enabled&&!occludedSwitch.forceRenderingOff,"disabled startup seed reveals all eligible details regardless of applied or desired state");
+    Check((int)Get(noSeed,"restoredDetails")==3&&((ICollection<Renderer>)Get(noSeed,"startupHidden")).Count==0,"disabled seed counts restored applied-hidden details without startup claims");
+    Call(noSeed,"Restore");
+    Check(hidden.enabled&&!hidden.forceRenderingOff&&!revealed.enabled&&revealed.forceRenderingOff&&shared.enabled&&!shared.forceRenderingOff&&!staticDetail.enabled&&staticDetail.forceRenderingOff&&!switchDetail.enabled&&switchDetail.forceRenderingOff&&occludedSwitch.enabled&&!occludedSwitch.forceRenderingOff,"disabled seed restores all exact renderer baselines");
     Check(EditorApplication.isPaused,"Editor remains paused");
-    return "PC_DESIRED_SEED_PASS checks="+checks+"; real zlib/native compressed callback; desired hidden/revealed/shared OR; exact restore; cell/observer/epoch readiness; empty and failed decode rejection; timeout applied-flags fallback; callback live with bounded queues while renderer writers remain suppressed. No scene step, native Update, gameplay camera activation, GPU, runtime visuals or FPS exercised.";
+    return "PC_DESIRED_SEED_PASS checks="+checks+"; real zlib/native compressed callback; applied/desired-hidden union and source counts; shared bake groups AND (any occluded group hides); switcher/static-cell veto-only; null static-content list; disabled seed reveal; exact restore; cell/observer/epoch readiness; empty and failed decode rejection; timeout applied-flags fallback; callback live with bounded queues while renderer writers remain suppressed. No scene step, native Update, gameplay camera activation, GPU, runtime visuals or FPS exercised.";
 }
 finally
 {

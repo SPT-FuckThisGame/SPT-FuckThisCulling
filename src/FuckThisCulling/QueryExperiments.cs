@@ -34,6 +34,7 @@ namespace FuckThisCulling
             int interval=Math.Max(1,Math.Min(4,(int)(host.Cadence?.Value??QueryCadence.EveryFrame)));
             bool staged=interval>1&&!WholePacketDiagnostic;
             if(interval==queryInterval&&staged==stagedPath)return;
+            if(host.EngineLive&&DiagnosticAvailable)ReportDiagnostic("SyncQueryCadence discard: interval="+queryInterval+"->"+interval+" staged="+stagedPath+"->"+staged+" owned="+owned.Count);
             queryInterval=interval;stagedPath=staged;nextQueryFrame=Time.frameCount;cadenceQueries=0;
             DiscardPacketGeneration(true);
             ClearPendingHides();

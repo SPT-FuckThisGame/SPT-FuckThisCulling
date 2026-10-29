@@ -116,15 +116,15 @@ namespace FuckThisCulling
                             ScanWord(word+2,rc,StateMask,observeTiny);ScanWord(word+3,rd,StateMask,observeTiny);
                             continue;
                         }
-                        // Reasons33/32 are the only current reasons with bit7 set.
-                        // Test that sparse possibility once per four words, keeping
-                        // the ordinary unchanged scan free of per-word reason calls.
+                        // Bit7 shortlists reasons32-36, not just tiny-hole claims.
+                        // Only exact reason33/state1 starts history; other high-bit
+                        // reasons must still revisit active history to reset it.
                         if(observeTiny&&((ra|rb|rc|rd)&0x80808080u)!=0)
                         {
-                            if(a!=previous[word]||(ra&(ra>>5)&0x04040404u)!=0)ProcessWord(word,a,0,ra);
-                            if(b!=previous[word+1]||(rb&(rb>>5)&0x04040404u)!=0)ProcessWord(word+1,b,0,rb);
-                            if(c!=previous[word+2]||(rc&(rc>>5)&0x04040404u)!=0)ProcessWord(word+2,c,0,rc);
-                            if(d!=previous[word+3]||(rd&(rd>>5)&0x04040404u)!=0)ProcessWord(word+3,d,0,rd);
+                            if(a!=previous[word]||NeedsTinyHoleObservation(word,ra))ProcessWord(word,a,0,ra);
+                            if(b!=previous[word+1]||NeedsTinyHoleObservation(word+1,rb))ProcessWord(word+1,b,0,rb);
+                            if(c!=previous[word+2]||NeedsTinyHoleObservation(word+2,rc))ProcessWord(word+2,c,0,rc);
+                            if(d!=previous[word+3]||NeedsTinyHoleObservation(word+3,rd))ProcessWord(word+3,d,0,rd);
                         }
                         else
                         {
@@ -145,6 +145,15 @@ namespace FuckThisCulling
             }
             initialized = true;
         }
+        private bool NeedsTinyHoleObservation(int word,uint raw)
+        {
+            if((raw&0x80808080u)==0)return false;
+            ref var metadata=ref wordMetadata[word];
+            if((metadata.Tiny&StateMask)!=0)return true;
+            uint diff=raw^0x85858585u;
+            uint equal=~(((diff&0x7F7F7F7Fu)+0x7F7F7F7Fu)|diff|0x7F7F7F7Fu);
+            return ((equal>>7)&metadata.Eligible&metadata.Kinds&LaneMask)!=0;
+        }
 
         private void ScanWord(int word,uint raw,uint mask,bool observeTiny)
         {
@@ -154,7 +163,7 @@ namespace FuckThisCulling
             if((ignoredWordBits[group]&bit)!=0){uint ignored=metadata.Ignored;current&=~(ignored&~(current>>1));}
             uint forced=0;
             if((forcedWordBits[group]&bit)!=0){forced=metadata.Forced;ConsumeForce(word);}
-            if(!IsWordInitialized(word)||current!=previousWords[word]||forced!=0||(observeTiny&&(raw&(raw>>5)&0x04040404u)!=0))
+            if(!IsWordInitialized(word)||current!=previousWords[word]||forced!=0||(observeTiny&&NeedsTinyHoleObservation(word,raw)))
                 ProcessWord(word,current,forced,raw);
         }
 
