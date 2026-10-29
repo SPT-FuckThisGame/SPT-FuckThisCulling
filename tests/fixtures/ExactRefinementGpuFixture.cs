@@ -40,10 +40,13 @@ ComputeBuffer Boxes(int count,Vector3 center,Vector3 extent)
 var cb=new UnityEngine.Rendering.CommandBuffer{name="HiZ exact-refinement and optic-ring fixture"};
 var input=Boxes(1,new Vector3(-.125f,-.125f,.7f),new Vector3(.125f,.125f,.01f));
 var opticInput=Boxes(2,new Vector3(.4f,0,.7f),new Vector3(.02f,.02f,.01f));
+var boxAxes=Buffer(opticInput.count,48); // Covers the largest (two-box optic) dispatch; all other cohorts contain one box.
 var clearHeld=Buffer(1,4);clearHeld.SetData(new uint[]{0});var setHeld=Buffer(1,4);setHeld.SetData(new uint[]{1});
 void Bind(int k,ComputeBuffer boxes,ComputeBuffer info,ComputeBuffer compact,Texture source,List<RenderTexture> pyramid)
 {
     cb.SetComputeBufferParam(shader,k,"Boxes",boxes);cb.SetComputeTextureParam(shader,k,"FullDepth",source);
+    cb.SetComputeBufferParam(shader,k,"BoxAxes",boxAxes);cb.SetComputeIntParam(shader,"OrientedBoxes",0);
+    cb.SetComputeFloatParam(shader,"DecalVisibleSharePercent",0);cb.SetComputeFloatParam(shader,"DecalMinimumDistanceMetres",50);
     cb.SetComputeBufferParam(shader,k,"HeldMask",clearHeld);cb.SetComputeIntParam(shader,"HeldMaskValid",0);cb.SetComputeFloatParam(shader,"HeldGlimpseMaxArea",0);
     for(int i=0;i<13;i++)cb.SetComputeTextureParam(shader,k,"H"+i,pyramid[Math.Min(i,pyramid.Count-1)]);
     if(info!=null)cb.SetComputeBufferParam(shader,k,"DepthInfo",info);if(compact!=null)cb.SetComputeBufferParam(shader,k,"Compact",compact);

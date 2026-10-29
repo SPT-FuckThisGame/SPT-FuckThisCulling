@@ -135,3 +135,7 @@ The two frames are not pixel-identical: GPU Instancer foliage, which neither cul
 4. Build: `cmake -S src_ts -B build_ts -G "Visual Studio 18 2026" -A x64 -DNV_INSTALL_FOLDER=bin`, then `cmake --build build_ts --config RelWithDebInfo --target install`.
 5. Run: `bin_ts\EscapeFromTarkov.exe -repeat=N -automated` with the `NVTS_*` variables set.
 6. Close EFT and other GPU users first. Ablation: interleave configurations per iteration through `NVTS_SKIP_FILE`, keep at least 3 empty baselines, and compare medians.
+
+## Follow-up measurement
+
+Use the [fixed-pose A/D measurement protocol](development.md#fixed-pose-ad-measurement-protocol) to export matched A/D censuses, run the **Matched A/D benchmark** action and analyze them with `tests/analysis/CompareCensus.py` and `CompareBenchmark.py`. The census supplies shader/coverage/LOD/instancing attribution; the benchmark supplies matched arm distributions and D−A timing/counter deltas. Renderer state and material-slot estimates are not GPU draw counts, missing recorders are unavailable, and overlapping CPU/GPU spans must not be summed. This pointer adds a reproducible follow-up workflow; it does not revise the historical Nsight observations above or establish a performance result.

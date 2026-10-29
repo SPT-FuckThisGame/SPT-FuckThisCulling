@@ -105,6 +105,11 @@ void FixtureDepth(uint3 t:SV_DispatchThreadID)
 struct Box { float3 center; uint valid; float3 extent; uint tag; };
 struct Result { uint state; uint mip; uint cells; uint reason; float4 rect; float nearest; float farthest; float2 pad; };
 StructuredBuffer<Box> Boxes;
+// Parallel 48-byte entry: padded world half-axes and the transformed local
+// center in x.w/y.w/z.w. AABB fallback entries use the same representation.
+struct OrientedBoxAxes { float4 x; float4 y; float4 z; };
+StructuredBuffer<OrientedBoxAxes> BoxAxes;
+int OrientedBoxes;
 RWStructuredBuffer<Result> Results;
 Texture2D<float> H0,H1,H2,H3,H4,H5,H6,H7,H8,H9,H10,H11,H12;
 float4x4 VP;
@@ -115,6 +120,35 @@ float NearPlane;
 int2 FullSize;
 int LevelCount, BoxCount, TopOrigin;
 float DepthBias;
+float DepthBiasMaxMetres;
+// For positive view depth d, NDC z=(a*d+b)/(c*d+e).
+// Taken from the current query GPU projection: (-m22,m23,-m32,m33).
+float4 DepthProjection;
+
+float EffectiveDepthBias(float nearest)
+{
+    // Preserve the old arithmetic exactly when the opt-in cap is disabled.
+    if(!(DepthBiasMaxMetres>0)||!isfinite(DepthBiasMaxMetres))return DepthBias;
+    if(!all(isfinite(DepthProjection))||!isfinite(nearest))return DepthBias;
+    float a=DepthProjection.x,b=DepthProjection.y,c=DepthProjection.z,e=DepthProjection.w;
+    float inverseDenominator=nearest*c-a;
+    if(!isfinite(inverseDenominator)||inverseDenominator==0)return DepthBias;
+    float d=(b-nearest*e)/inverseDenominator;
+    float cappedDepth=d+DepthBiasMaxMetres;
+    if(!isfinite(d)||d<=0||!isfinite(cappedDepth)||cappedDepth<=d)return DepthBias;
+    float w0=c*d+e,w1=c*cappedDepth+e;
+    if(!isfinite(w0)||!isfinite(w1)||w0<=0||w1<=0)return DepthBias;
+    // Algebraic z(d+M)-z(d), avoiding cancellation near forward-Z far depth.
+    // No near/far extraction: this also covers infinite-far projections.
+    float delta=abs(((a*e-b*c)/w0)*(DepthBiasMaxMetres/w1));
+    if(!isfinite(delta)||delta<=0)return DepthBias;
+    return min(DepthBias,delta);
+}
+
+bool DepthOccludes(float nearest,float farthest,float bias)
+{
+    return Reversed!=0 ? nearest+bias < farthest : nearest-bias > farthest;
+}
 float SmallCullDistance;
 // Explicit approximate distant-detail policy. FullSize is the source/depth
 // size; thresholds below are DISPLAY pixels, independent of DLSS/TAA scale.
@@ -125,11 +159,13 @@ float DetailBoundsScale,DetailBoundsPadding,DetailStaticBoundsPadding;
 StructuredBuffer<uint> HeldMask;
 int HeldMaskValid;
 float HeldGlimpseMaxArea;
+float DecalVisibleSharePercent;
+float DecalMinimumDistanceMetres;
 float4x4 RasterVP;
 Texture2D<float> FullDepth;
 
-// Bit 512 marks only static mesh/pane boxes built with the explicit override.
-// Inherited padding leaves tags and the original arithmetic path unchanged.
+// Tag bits: 256 small-object distance cull, 512 explicit static padding,
+// 1024 all-materials-Decal classification. Inherited padding keeps the old path.
 float DetailPadding(Box box){return (box.tag&512u)!=0?DetailStaticBoundsPadding:DetailBoundsPadding;}
 bool DetailEligible(Box box)
 {
@@ -141,6 +177,36 @@ bool DetailEligible(Box box)
         && length(CameraPosition-box.center)-length(box.extent)>=DetailMinDistance;
 }
 float3 DetailRawExtent(Box box){return max(0,(box.extent-DetailPadding(box))/DetailBoundsScale);}
+
+// Projection is optional, never a replacement for the original AABB safety and
+// size gates. Invalid/near-crossing corners leave the caller's AABB untouched.
+bool TryOrientedProjection(uint i,Box box,float4x4 projection,bool raw,out float2 lo,out float2 hi,out float nearest)
+{
+    lo=1e20;hi=-1e20;nearest=Reversed!=0?0.0:1.0;
+    OrientedBoxAxes axes=BoxAxes[i];
+    if(!all(isfinite(axes.x))||!all(isfinite(axes.y))||!all(isfinite(axes.z)))return false;
+    float3 x=axes.x.xyz,y=axes.y.xyz,z=axes.z.xyz;
+    float3 squaredLengths=float3(dot(x,x),dot(y,y),dot(z,z));
+    if(!all(isfinite(squaredLengths))||any(squaredLengths<=0))return false;
+    if(raw)
+    {
+        float3 lengths=sqrt(squaredLengths);
+        float3 factors=max(0,(lengths-DetailPadding(box))/DetailBoundsScale)/lengths;
+        x*=factors.x;y*=factors.y;z*=factors.z;
+    }
+    float3 center=float3(axes.x.w,axes.y.w,axes.z.w);
+    [unroll]for(int n=0;n<8;n++)
+    {
+        float3 p=center+x*((n&1)?1:-1)+y*((n&2)?1:-1)+z*((n&4)?1:-1);
+        float4 c=mul(projection,float4(p,1));
+        if(!all(isfinite(c))||c.w<=NearPlane+0.001)return false;
+        float3 ndc=c.xyz/c.w;
+        if(!all(isfinite(ndc))||ndc.z<0||ndc.z>1)return false;
+        lo=min(lo,ndc.xy);hi=max(hi,ndc.xy);
+        nearest=Reversed!=0?max(nearest,ndc.z):min(nearest,ndc.z);
+    }
+    return true;
+}
 bool WholeTinyDetail(Box box)
 {
     // Preserve the existing padded-bound depth-range crossing guard even when
@@ -159,7 +225,7 @@ bool WholeTinyDetail(Box box)
     if(!all(isfinite(radius)))return false;
     return all(radius*DetailOutputSize<=DetailMaxDiameter);
 }
-Result RefineDetailHoles(uint i,Box box,Result r)
+Result RefineDetailHoles(uint i,Box box,Result r,float bias)
 {
     if(DetailMode<2||(box.tag&3u)!=0||!isfinite(DetailMaxVisibleArea)||DetailMaxVisibleArea<0)return r;
     if(!all(isfinite(RasterVP[0]))||!all(isfinite(RasterVP[1]))||!all(isfinite(RasterVP[2]))||!all(isfinite(RasterVP[3])))
@@ -180,6 +246,13 @@ Result RefineDetailHoles(uint i,Box box,Result r)
     // Screen/depth clipping is left to the conservative classifier, not used to
     // claim a tiny visible area for the part of a bound outside this viewport.
     if(any(lo < -1)||any(hi > 1)||minZ<0||maxZ>1)return r;
+    [branch]if(OrientedBoxes!=0)
+    {
+        float2 orientedLo,orientedHi;float orientedNearest;
+        if(TryOrientedProjection(i,box,RasterVP,true,orientedLo,orientedHi,orientedNearest)
+            &&all(orientedLo>=-1)&&all(orientedHi<=1))
+        {lo=orientedLo;hi=orientedHi;nearest=orientedNearest;}
+    }
     float2 a=lo*.5+.5,b=hi*.5+.5;
     if(TopOrigin!=0){float old=a.y;a.y=1-b.y;b.y=1-old;}
     int2 p0=(int2)floor(a*FullSize),p1=(int2)ceil(b*FullSize)-1;
@@ -203,7 +276,7 @@ Result RefineDetailHoles(uint i,Box box,Result r)
     {
         float z=H0.Load(int3(x,y,0));cells++;r.cells++;
         invalidDepth=!isfinite(z)||z<0||z>1;
-        bool occludes=!invalidDepth&&(Reversed!=0?nearest+DepthBias<z:nearest-DepthBias>z);
+        bool occludes=!invalidDepth&&DepthOccludes(nearest,z,bias);
         [unroll]for(int q=0;q<4;q++)
         {
             int2 pixel=int2(x,y)*2+int2(q&1,q>>1);
@@ -211,7 +284,7 @@ Result RefineDetailHoles(uint i,Box box,Result r)
             {
                 z=FullDepth.Load(int3(pixel,0));
                 invalidDepth=!isfinite(z)||z<0||z>1;
-                bool pixelOccludes=Reversed!=0?nearest+DepthBias<z:nearest-DepthBias>z;
+                bool pixelOccludes=DepthOccludes(nearest,z,bias);
                 if(!invalidDepth&&!pixelOccludes)possible++;
             }
         }
@@ -239,7 +312,7 @@ float ReadLevel(int level,int2 p)
 }
 
 #define EXACT_REFINE_SPAN 16
-Result RefineExactOcclusion(int2 p0,int2 p1,float nearest,int coarseLevel,Result r)
+Result RefineExactOcclusion(int2 p0,int2 p1,float nearest,int coarseLevel,Result r,float bias)
 {
     int level=0;
     [loop]while(level<coarseLevel&&any((p1>>(level+1))-(p0>>(level+1))+1>EXACT_REFINE_SPAN))level++;
@@ -251,14 +324,50 @@ Result RefineExactOcclusion(int2 p0,int2 p1,float nearest,int coarseLevel,Result
     {
         float z=ReadLevel(level,int2(x,y));r.cells++;
         invalidDepth=!isfinite(z)||z<0||z>1;
-        occludes=!invalidDepth&&(Reversed!=0?nearest+DepthBias<z:nearest-DepthBias>z);
+        occludes=!invalidDepth&&DepthOccludes(nearest,z,bias);
     }
     if(invalidDepth){r.state=2;r.reason=6;return r;}
     if(occludes){r.state=1;r.reason=36;r.mip=level;}
     return r;
 }
 
-Result RefineHeldGlimpse(uint i,Box box,int2 p0,int2 p1,float nearest,Result r)
+bool DecalVisibleShareEligible(Box box)
+{
+    // Runtime binds a zero percentage outside mode D and for optic evaluation.
+    if(!(DecalVisibleSharePercent>0)||!isfinite(DecalVisibleSharePercent)||(box.tag&1024u)==0
+        ||!isfinite(DecalMinimumDistanceMetres)||DecalMinimumDistanceMetres<0)return false;
+    float3 separation=max(abs(CameraPosition-box.center)-box.extent,0);
+    return length(separation)>=DecalMinimumDistanceMetres;
+}
+Result RefineDecalVisibleShare(uint i,int2 p0,int2 p1,float nearest,int coarseLevel,Result r,float bias,out bool held)
+{
+    held=HeldMaskValid!=0&&((HeldMask[i>>5]>>(i&31))&1u)!=0;
+    float threshold=held?min(2*DecalVisibleSharePercent,DecalVisibleSharePercent+5):DecalVisibleSharePercent;
+    // Match exact refinement's finest <=16x16-cell level, including its coarse
+    // level when the initial test already fits. Count whole cells, never clipped
+    // pixel fragments or a finer estimate inside a nonoccluding cell.
+    int level=0;
+    [loop]while(level<coarseLevel&&any((p1>>(level+1))-(p0>>(level+1))+1>EXACT_REFINE_SPAN))level++;
+    int2 q0=p0>>(level+1),q1=p1>>(level+1),span=q1-q0+1;
+    uint cells=(uint)(span.x*span.y),visible=0;
+    bool invalidDepth=false;
+    [loop]for(uint cell=0;cell<cells;cell++)
+    {
+        int2 p=q0+int2(cell%(uint)span.x,cell/(uint)span.x);
+        float z=ReadLevel(level,p);r.cells++;
+        bool invalid=!isfinite(z)||z<0||z>1;
+        invalidDepth=invalidDepth||invalid;
+        if(!invalid&&!DepthOccludes(nearest,z,bias))visible++;
+    }
+    r.mip=level;r.pad=float2(visible,cells);
+    if(invalidDepth){r.state=2;r.reason=6;return r;}
+    // Cross-multiply visibleShare*100 <= threshold so exact inclusive cell
+    // boundaries do not round upward during the intermediate division.
+    if((float)visible*100<=threshold*(float)cells){r.state=1;r.reason=39;}
+    return r;
+}
+
+Result RefineHeldGlimpse(uint i,Box box,int2 p0,int2 p1,float nearest,Result r,float bias)
 {
     if(DetailMode<2||HeldMaskValid==0||!isfinite(HeldGlimpseMaxArea)||HeldGlimpseMaxArea<=0)return r;
     if(((HeldMask[i>>5]>>(i&31))&1u)==0)return r;
@@ -291,7 +400,7 @@ Result RefineHeldGlimpse(uint i,Box box,int2 p0,int2 p1,float nearest,Result r)
                 {
                     float z=ReadLevel(walkLevel,cell);cells++;
                     invalidDepth=!isfinite(z)||z<0||z>1;
-                    bool occludes=!invalidDepth&&(Reversed!=0?nearest+DepthBias<z:nearest-DepthBias>z);
+                    bool occludes=!invalidDepth&&DepthOccludes(nearest,z,bias);
                     if(!invalidDepth&&!occludes)
                     {
                         if(walkLevel>0)descend=true;
@@ -308,7 +417,7 @@ Result RefineHeldGlimpse(uint i,Box box,int2 p0,int2 p1,float nearest,Result r)
                                     {
                                         z=FullDepth.Load(int3(pixel,0));cells++;
                                         invalidDepth=!isfinite(z)||z<0||z>1;
-                                        bool pixelOccludes=Reversed!=0?nearest+DepthBias<z:nearest-DepthBias>z;
+                                        bool pixelOccludes=DepthOccludes(nearest,z,bias);
                                         if(!invalidDepth&&!pixelOccludes)visible++;
                                     }
                                 }
@@ -348,7 +457,8 @@ Result RefineHeldGlimpse(uint i,Box box,int2 p0,int2 p1,float nearest,Result r)
 // 20 destroyed,21 layer excluded,22 moved static bounds,30 source metadata,
 // 34 optic margin ring (state 3 hold / state 0 reveal),35 invalid optic source,
 // 36 exact fine-level occlusion,
-// 37 held glimpse (held box, visible area within HeldGlimpseMaxArea).
+// 37 held glimpse (held box, visible area within HeldGlimpseMaxArea),
+// 39 decal visible-share tolerance (whole-cell visible share within configured budget).
 int OutsidePlane(float4 p, Box box)
 {
     float value=dot(p.xyz,box.center)+p.w;
@@ -367,6 +477,7 @@ uint OutsideOf(float4x4 m, Box box)
     return 0;
 }
 uint Outside(Box box){return OutsideOf(VP,box);}
+
 Result Evaluate(uint i)
 {
     Box box=Boxes[i];Result r=(Result)0;r.state=2;
@@ -404,6 +515,14 @@ Result Evaluate(uint i)
     }
     if(hi.x < -1 || lo.x > 1 || hi.y < -1 || lo.y > 1 || maxZ < 0 || minZ > 1){r.state=3;r.reason=17;return r;}
     if(minZ < 0 || maxZ > 1){r.reason=5;return r;}
+    bool orientedProjectionValid=true;
+    [branch]if(OrientedBoxes!=0)
+    {
+        float2 orientedLo,orientedHi;float orientedNearest;
+        orientedProjectionValid=TryOrientedProjection(i,box,VP,false,orientedLo,orientedHi,orientedNearest);
+        if(orientedProjectionValid)
+        {lo=orientedLo;hi=orientedHi;nearest=orientedNearest;}
+    }
     float2 a=saturate(lo*0.5+0.5),b=saturate(hi*0.5+0.5);
     if(TopOrigin!=0){float old=a.y;a.y=1-b.y;b.y=1-old;}
     // Outward rounding and a two-full-resolution-pixel guard cover raster boundaries.
@@ -420,19 +539,31 @@ Result Evaluate(uint i)
         farthest=Farthest(farthest,z);
     }
     r.farthest=farthest;
-    bool hidden=Reversed!=0 ? nearest+DepthBias < farthest : nearest-DepthBias > farthest;
+    float bias=EffectiveDepthBias(nearest);
+    bool hidden=DepthOccludes(nearest,farthest,bias);
     r.state=hidden?1:0;
     [branch]if(!hidden&&level>0)
     {
-        r=RefineExactOcclusion(p0,p1,nearest,level,r);
+        r=RefineExactOcclusion(p0,p1,nearest,level,r,bias);
         if(r.state==1||r.state==2)return r;
     }
     [branch]if(!hidden)
     {
-        r=RefineHeldGlimpse(i,box,p0,p1,nearest,r);
+        // A rejected oriented projection may use the AABB for strict proofs,
+        // but must fail open before any later approximate refinement.
+        if(!orientedProjectionValid)return r;
+        [branch]if(DecalVisibleShareEligible(box))
+        {
+            bool held;
+            r=RefineDecalVisibleShare(i,p0,p1,nearest,level,r,bias,held);
+            // A held object over its share threshold reveals now: neither the
+            // held-glimpse nor tiny-hole policy may hide it again this query.
+            if(r.state==1||r.state==2||held)return r;
+        }
+        r=RefineHeldGlimpse(i,box,p0,p1,nearest,r,bias);
         if(r.state==1||r.state==2)return r;
     }
-    [branch]if(!hidden&&distantDetail&&DetailMode>=2)return RefineDetailHoles(i,box,r);
+    [branch]if(!hidden&&distantDetail&&DetailMode>=2)return RefineDetailHoles(i,box,r,bias);
     return r;
 }
 [numthreads(64,1,1)]
@@ -562,7 +693,7 @@ Result EvaluateLegacy(uint i)
         farthest=Farthest(farthest,z);
     }
     r.farthest=farthest;
-    bool hidden=Reversed!=0 ? nearest+DepthBias < farthest : nearest-DepthBias > farthest;
+    bool hidden=DepthOccludes(nearest,farthest,EffectiveDepthBias(nearest));
     r.state=hidden?1:0;return r;
 }
 

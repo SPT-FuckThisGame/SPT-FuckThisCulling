@@ -19,7 +19,7 @@ namespace FuckThisCulling
             internal Transform anchor,anchorParent;
             internal int dynamicIndex,auditIndex=-1,rendererId,incarnation,checkedPass=-1,checkedVersion;internal byte lastState=255,coldAuditRemaining;
             internal Transform transform;internal GameObject gameObject;
-            internal bool preparedMetadata;
+            internal bool preparedMetadata,decal;
         }
         readonly Dictionary<MeshRenderer,int> rendererIndex=new Dictionary<MeshRenderer,int>();
         readonly Dictionary<Component,List<int>> ownerEntries=new Dictionary<Component,List<int>>();
@@ -36,6 +36,7 @@ namespace FuckThisCulling
         bool registryReady,nativeGlassActive,coverageAuditScope;int coverageFrame=-1,coveragePass,refreshCursor,unownedRefreshes,ownerInspections,registrationSerial;
         bool smallDistanceEnabled;float smallDiameter,smallDistance;
         bool boxSettingsCaptured;float boxScale,boxPadding,staticBoxPadding=-1;
+        float depthBiasMaxMetres;
         int detailMode;float detailDistance,detailDiameter,detailVisibleArea;
         Vector2 detailOutputSize;
         internal double CoverageMs;
@@ -56,7 +57,7 @@ namespace FuckThisCulling
         {
             var renderer=e.renderer;
             if(!scanSeen.Add(renderer))return;
-            if(!e.preparedMetadata){e.matrix=renderer.localToWorldMatrix;e.parent=e.transform.parent;e.mesh=e.filter.sharedMesh;e.rawBounds=renderer.bounds;}
+            if(!e.preparedMetadata){CaptureBounds(e);e.parent=e.transform.parent;e.mesh=e.filter.sharedMesh;}
             e.pc=pc.Owned.Contains(renderer);e.proxy=pc.Proxies.Contains(renderer);e.incarnation=++registrationSerial;
             if(registryReady)e.dynamic=true; // Every late/reused slot needs incarnation validation.
             if(e.dynamic&&!preparing&&host.Mode!=TestMode.D)return;
@@ -74,7 +75,7 @@ namespace FuckThisCulling
                 index=entries.Count;entries.Add(e);
             }
             SyncHeldBit(index);
-            e.rawBounds=renderer.bounds;rendererIndex.Add(renderer,index);BindOwners(index);
+            CaptureBounds(e);rendererIndex.Add(renderer,index);BindOwners(index);
             if(preparing)
             {
                 // Late preparation/handoff additions already contributed their initial
@@ -96,6 +97,8 @@ namespace FuckThisCulling
         System.Collections.IEnumerator InitializeCoverageSteps(bool prepared)
         {
             boxScale=host.BoundsScale.Value;boxPadding=host.BoundsPadding.Value;staticBoxPadding=host.StaticBoundsPadding?.Value??-1;boxSettingsCaptured=true;
+            orientedBounds=host.OrientedBounds?.Value??false;
+            depthBiasMaxMetres=host.DepthBiasMaxMetres?.Value??0f;
             detailMode=(preparing||host.Mode==TestMode.D)?Math.Min(2,Math.Max(0,(int)(host.DetailPolicy?.Value??DistantDetailPolicy.Conservative))):0;
             detailDistance=host.DetailDistance?.Value??100f;detailDiameter=host.DetailDiameter?.Value??2f;detailVisibleArea=host.DetailVisibleArea?.Value??4f;
             heldGlimpseArea=host.HeldGlimpseArea?.Value??8f;
@@ -146,7 +149,7 @@ namespace FuckThisCulling
             foreach(var owner in Owners(e).ToArray())if(ownerEntries.TryGetValue(owner,out var list)){list.Remove(index);if(list.Count==0)ownerEntries.Remove(owner);}
             var r=e.renderer;ReadOwners(e);
             e.unsupportedRecoveryDriver=HasUnsupportedDriver(e);
-            e.kind=e.window!=null?(byte)2:MaterialKind(r.sharedMaterials);
+            e.kind=MaterialKind(r.sharedMaterials,out e.decal);if(e.window!=null)e.kind=2;
             BindOwners(index);SetAnchor(e);SyncCoverageAudit(index);
         }
         void SyncCoverageAudit(int index)
@@ -205,16 +208,24 @@ namespace FuckThisCulling
         Box MakeBox(Entry e,Bounds b)
         {
             uint tag=e.kind;
+            if(e.decal)tag|=1024u;
             if(smallDistanceEnabled&&b.extents.magnitude*2<=smallDiameter)tag|=256;
-            bool visibleCandidate=EligibleNow(e)&&(!e.dynamic||e.startupCandidate||e.renderer.enabled&&(e.owned||!e.renderer.forceRenderingOff));
+            bool visibleCandidate=EligibleNow(e)&&(!e.dynamic||e.startupCandidate||pc?.HasRetainedHidden(e.renderer)==true||e.renderer.enabled&&(e.owned||!e.renderer.forceRenderingOff));
             float staticPadding=boxSettingsCaptured?staticBoxPadding:host.StaticBoundsPadding?.Value??-1;
             bool useStaticPadding=staticPadding>=0&&!e.dynamic&&(e.kind==0||e.kind==2);
             if(useStaticPadding)tag|=512;
-            return new Box{center=b.center,extent=b.extents*(boxSettingsCaptured?boxScale:host.BoundsScale.Value)+Vector3.one*(useStaticPadding?staticPadding:boxSettingsCaptured?boxPadding:host.BoundsPadding.Value),tag=tag,valid=visibleCandidate?1u:0u};
+            float scale=boxSettingsCaptured?boxScale:host.BoundsScale.Value;
+            float padding=useStaticPadding?staticPadding:boxSettingsCaptured?boxPadding:host.BoundsPadding.Value;
+            e.orientedBox=TryOrientedAxes(e.localBounds,e.matrix,b,scale,padding,orientedBounds,e.staticBatched,out e.axes);
+            return new Box{center=b.center,extent=b.extents*scale+Vector3.one*padding,tag=tag,valid=visibleCandidate?1u:0u};
         }
         void MarkBoundsDirty(int index)
         {
+            if(boxAxes!=null)boxAxes[index]=entries[index].axes;
             ConfigureClassification(index);
+            // All runtime validity transitions (including cold recovery) pass here.
+            // Adopt retained PC flags before either owner can write another hide.
+            if(!preparing)SeedStartupVisibility(index);
             auditStudy?.Query(entries[index],boxes[index].valid);
             SyncAuditLane(index);
             var e=entries[index];if(e.boundsDirty)return;e.boundsDirty=true;dirtyBounds.Add(index);
@@ -228,9 +239,10 @@ namespace FuckThisCulling
             {
                 int next=dirtyBounds[i];
                 if(next-last<=16){last=next;continue;}
-                bounds.SetData(boxes,first,first,last-first+1);Metrics?.Add(RuntimeMetrics.Counter.BoundsUploadRanges);Metrics?.Add(RuntimeMetrics.Counter.BoundsUploadElements,last-first+1);first=last=next;
+                bounds.SetData(boxes,first,first,last-first+1);axesBounds?.SetData(boxAxes,first,first,last-first+1);Metrics?.Add(RuntimeMetrics.Counter.BoundsUploadRanges);Metrics?.Add(RuntimeMetrics.Counter.BoundsUploadElements,last-first+1);first=last=next;
             }
             bounds.SetData(boxes,first,first,last-first+1);
+            axesBounds?.SetData(boxAxes,first,first,last-first+1);
             Metrics?.Add(RuntimeMetrics.Counter.BoundsUploadRanges);Metrics?.Add(RuntimeMetrics.Counter.BoundsUploadElements,last-first+1);
             foreach(int index in dirtyBounds)entries[index].boundsDirty=false;dirtyBounds.Clear();
         }
@@ -247,19 +259,21 @@ namespace FuckThisCulling
         void PromoteDynamic(int index)
         {
             var e=entries[index];if(e.dynamic)return;
+            pc?.ReleaseRetainedForMutation(e.renderer);
             InvalidateEntry(index);e.dynamic=true;e.dynamicIndex=dynamicEntries.Count;dynamicEntries.Add(index);
             SyncCoverageAudit(index);
             if((boxes[index].tag&512u)!=0)
             {
                 // A promoted static mesh must use the dynamic proof volume,
                 // not retain a static-only padding override.
-                boxes[index].extent=e.rawBounds.extents*boxScale+Vector3.one*boxPadding;
-                boxes[index].tag&=~512u;MarkBoundsDirty(index);
+                uint valid=boxes[index].valid;
+                boxes[index]=MakeBox(e,e.rawBounds);boxes[index].valid=valid;MarkBoundsDirty(index);
             }
         }
         void RetireEntry(int index)
         {
             var e=entries[index];if(e.retired)return;
+            pc?.ReleaseRetainedForMutation(e.renderer);
             InvalidateEntry(index);if(boxes[index].valid==1)Eligible[e.kind]--;
             DetachShadowGroups(e);
             boxes[index].valid=20;MarkBoundsDirty(index);e.retired=true;
@@ -285,6 +299,7 @@ namespace FuckThisCulling
                     while(held.Count>0)RetireEntry(held[held.Count-1]);
                 activationDeadline.Remove(owner);return;
             }
+            pc?.ReleaseRetainedOwner(owner);
             if(retire)retiredOwners.Add(owner);
             if(retire)activationDeadline.Remove(owner);
             var indices=OwnerIndices(owner);
@@ -340,7 +355,7 @@ namespace FuckThisCulling
                     // Ownership transitions are rare; invalidate every pane,
                     // including static panes, before the native path can take over.
                     for(int i=0;i<entries.Count;i++)if(!entries[i].retired&&entries[i].kind==2)
-                    {InvalidateEntry(i);uint valid=EligibleNow(entries[i])?1u:0u;if(boxes[i].valid==1)Eligible[2]--;boxes[i].valid=valid;if(valid==1)Eligible[2]++;MarkBoundsDirty(i);}
+                    {pc?.ReleaseRetainedForMutation(entries[i].renderer);InvalidateEntry(i);uint valid=EligibleNow(entries[i])?1u:0u;if(boxes[i].valid==1)Eligible[2]--;boxes[i].valid=valid;if(valid==1)Eligible[2]++;MarkBoundsDirty(i);}
                 }
                 if(!Frozen)
                     for(int n=0,limit=Math.Min(Math.Max(0,4-ownerInspections),ownerQueue.Count);n<limit;n++)
@@ -401,6 +416,7 @@ namespace FuckThisCulling
             if(ownerChanged)
             {
                 if(parent!=e.parent)auditStudy?.Change(e,1);auditStudy?.Change(e,2);
+                pc?.ReleaseRetainedForMutation(r);
                 InvalidateEntry(index);if(boxes[index].valid==1)Eligible[e.kind]--;
                 DetachShadowGroups(e);
                 boxes[index].valid=0;RebindOwners(index);e.parent=parent;e.attachedToPlayer=!playerChecked&&r.GetComponentInParent<EFT.Player>(true)!=null;playerChecked=true;MarkBoundsDirty(index);
@@ -408,7 +424,7 @@ namespace FuckThisCulling
             }
             fullRefresh=true;e.unsupportedRecoveryDriver=HasUnsupportedDriver(e);
             bool eligible=EligibleNow(e);
-            if(!eligible||!e.owned&&(!r.enabled||r.forceRenderingOff))
+            if(!eligible||!e.owned&&(!r.enabled||r.forceRenderingOff)&&pc?.HasRetainedHidden(r)!=true)
             {
                 Metrics?.Add(RuntimeMetrics.Counter.AuditIneligibleOrDisabled);
                 Metrics?.Add(eligible?RuntimeMetrics.Counter.AuditExternalDisabled:RuntimeMetrics.Counter.AuditIneligible);
@@ -420,27 +436,32 @@ namespace FuckThisCulling
             // Unity permits custom world bounds independent of matrix, sharedMesh
             // and localBounds. Unchanged cached geometry cannot skip this read.
             var b=r.bounds;var matrix=r.localToWorldMatrix;var mesh=e.filter==null?null:e.filter.sharedMesh;
+            var local=r.localBounds;bool staticBatched=r.isPartOfStaticBatch;
             Metrics?.Add(RuntimeMetrics.Counter.AuditBoundsRead);Metrics?.Add(RuntimeMetrics.Counter.BoundsReads);
             Metrics?.Add(!e.owned&&!e.pending&&!e.desired&&!e.waiting?RuntimeMetrics.Counter.AuditColdBoundsRead:RuntimeMetrics.Counter.AuditActiveProofBoundsRead);
             if(ownerChanged||matrix!=e.matrix||parent!=e.parent){if(!playerChecked)e.attachedToPlayer=r.GetComponentInParent<EFT.Player>(true)!=null;if(e.attachedToPlayer)eligible=false;}
             uint valid=mesh!=null&&eligible?1u:0u;
-            if(ownerChanged||matrix!=e.matrix||parent!=e.parent||mesh!=e.mesh||!b.Equals(e.rawBounds)||valid!=boxes[index].valid)
+            bool axesChanged=orientedBounds&&(!local.Equals(e.localBounds)||staticBatched!=e.staticBatched);
+            if(ownerChanged||matrix!=e.matrix||parent!=e.parent||mesh!=e.mesh||!b.Equals(e.rawBounds)||axesChanged||valid!=boxes[index].valid)
             {
-                if(auditStudy!=null&&(matrix!=e.matrix||mesh!=e.mesh||!b.Equals(e.rawBounds)))auditStudy.Change(e,3);
+                if(matrix!=e.matrix||parent!=e.parent||mesh!=e.mesh||!b.Equals(e.rawBounds)||axesChanged)pc?.ReleaseRetainedForMutation(r);
+                if(auditStudy!=null&&(matrix!=e.matrix||mesh!=e.mesh||!b.Equals(e.rawBounds)||axesChanged))auditStudy.Change(e,3);
                 var tested=boxes[index];var volume=new Bounds(tested.center,tested.extent*2);
                 bool smallTag=smallDistanceEnabled&&b.extents.magnitude*2<=smallDiameter;
                 // Proof belongs to the tested world-space volume. Ordinary
                 // movement inside that volume does not invalidate occlusion of
                 // the entire region. Mesh/owner/eligibility changes still do.
-                bool withinProof=!ownerChanged&&mesh==e.mesh&&valid==1&&tested.valid==1&&volume.Contains(b.min)&&volume.Contains(b.max)&&((tested.tag&256u)!=0)==smallTag;
+                // AABB containment cannot retain a changed oriented proof.
+                bool withinProof=!e.orientedBox&&!axesChanged&&!ownerChanged&&mesh==e.mesh&&valid==1&&tested.valid==1&&volume.Contains(b.min)&&volume.Contains(b.max)&&((tested.tag&256u)!=0)==smallTag;
                 if(withinProof)
-                {Metrics?.Add(RuntimeMetrics.Counter.AuditWithinProof);e.matrix=matrix;e.parent=parent;UpdateShadowBounds(index,b);e.checkedPass=coveragePass;e.checkedVersion=e.version;return true;}
+                {Metrics?.Add(RuntimeMetrics.Counter.AuditWithinProof);e.matrix=matrix;e.parent=parent;UpdateShadowBounds(index,b,local,staticBatched);e.checkedPass=coveragePass;e.checkedVersion=e.version;return true;}
                 if(!ownerChanged){InvalidateEntry(index);if(boxes[index].valid==1)Eligible[e.kind]--;}
-                e.matrix=matrix;e.parent=parent;e.mesh=mesh;UpdateShadowBounds(index,b);boxes[index]=MakeBox(e,b);boxes[index].valid=valid;
+                e.matrix=matrix;e.parent=parent;e.mesh=mesh;UpdateShadowBounds(index,b,local,staticBatched);boxes[index]=MakeBox(e,b);boxes[index].valid=valid;
                 if(valid==1){Eligible[e.kind]++;eligibleLayerMask|=1<<(e.gameObject??r.gameObject).layer;}MarkBoundsDirty(index);
                 Metrics?.Add(RuntimeMetrics.Counter.AuditRebuilt);
             }
             else Metrics?.Add(RuntimeMetrics.Counter.AuditUnchanged);
+            e.localBounds=local;e.staticBatched=staticBatched;
             auditStudy?.Query(e,boxes[index].valid);
             e.checkedPass=coveragePass;e.checkedVersion=e.version;return true;
             }
@@ -464,6 +485,7 @@ namespace FuckThisCulling
             bool player=e.renderer.GetComponentInParent<EFT.Player>(true)!=null;
             if(player)
             {
+                pc?.ReleaseRetainedForMutation(e.renderer);
                 if(!e.attachedToPlayer||e.owned||e.pending||e.desired||boxes[index].valid==1)
                 {InvalidateEntry(index);if(boxes[index].valid==1)Eligible[e.kind]--;boxes[index].valid=0;MarkBoundsDirty(index);}
                 e.attachedToPlayer=true;return true;

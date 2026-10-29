@@ -1,0 +1,389 @@
+// Already-paused Edit-mode bridge fixture. Synthetic post-drain snapshots only.
+// No native decode, interception, scene step, camera render, jobs or GPU work.
+if(EditorApplication.isPlaying||!EditorApplication.isPaused)throw new Exception("Retained-details fixture requires already-paused Edit mode.");
+const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+const BindingFlags statics=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.FlattenHierarchy;
+Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
+var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
+var gt=assembly.GetType("FuckThisCulling.PcGeometryGate",true);var et=assembly.GetType("FuckThisCulling.VisibilityEngine",true);var ht=assembly.GetType("FuckThisCulling.Plugin",true);
+var entryType=et.GetNestedType("Entry",BindingFlags.NonPublic);var boxType=et.GetNestedType("Box",BindingFlags.NonPublic);
+FieldInfo Field(Type t,string n,BindingFlags f)=>t.GetField(n,f)??throw new Exception("Missing retained fixture field "+t.FullName+"."+n);
+object Get(object o,string n)=>Field(o.GetType(),n,flags).GetValue(o);
+void Set(object o,string n,object value)=>Field(o.GetType(),n,flags).SetValue(o,value);
+object Empty(Type t)=>System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t);
+object Call(object o,string n,params object[] args)
+{
+    var matches=o.GetType().GetMethods(flags).Where(m=>m.Name==n&&m.GetParameters().Length==args.Length).ToArray();
+    if(matches.Length!=1)throw new Exception("Ambiguous/missing retained fixture method "+o.GetType().FullName+"."+n);
+    try{return matches[0].Invoke(o,args);}catch(TargetInvocationException e){throw new Exception("Retained fixture call "+n,e.InnerException??e);}
+}
+int checks=0;void Check(bool okay,string why){checks++;if(!okay)throw new Exception("Retained-details fixture: "+why);}
+var layout=Activator.CreateInstance(gt.GetNestedType("Layout",BindingFlags.NonPublic),true);
+var samplerType=((FieldInfo)Get(layout,"RecomputeJob")).DeclaringType;
+var switcherType=((FieldInfo)Get(layout,"SwitcherRenderers")).DeclaringType;
+var native=samplerType.Assembly;var ownerType=native.GetType("Koenigz.PerfectCulling.EFT.PerfectCullingCrossSceneGroup",true);
+var bakeType=Field(ownerType,"bakeGroups",flags).FieldType.GetElementType();
+var cellType=native.GetType("Koenigz.PerfectCulling.EFT.AutocullLODGroupCell",true);
+var gridType=((FieldInfo)Get(layout,"DynamicJob")).DeclaringType;
+var pt=assembly.GetType("FuckThisCulling.PcDynamicGridPassthrough",true);
+var decodedGroups=(System.Collections.IDictionary)Field(pt,"decodedGroups",statics).GetValue(null);
+var savedDecodedGroups=new List<System.Collections.DictionaryEntry>();
+foreach(System.Collections.DictionaryEntry item in decodedGroups)savedDecodedGroups.Add(item);
+var savedStatics=new Dictionary<FieldInfo,object>();
+foreach(string n in new[]{"observerEpoch","decodedEpoch","decodedCell","decodeGeneration","decodedPosition","observerError"})
+{var f=Field(pt,n,statics);savedStatics.Add(f,f.GetValue(null));}
+foreach(var f in new[]{Field(gridType,"list_0",statics),Field(samplerType,"_cullingCellId",statics)})savedStatics.Add(f,f.GetValue(null));
+var samplerSingleton=samplerType.GetProperty("Instance",statics);var originalSampler=samplerSingleton.GetValue(null,null);
+var worker=Field(samplerType,"disableWorkThread",statics);var allow=switcherType.GetProperty("AllowRuntimeUpdate",statics);
+bool originalWorker=(bool)worker.GetValue(null),originalAllow=(bool)allow.GetValue(null,null);
+var objects=new List<GameObject>();var gates=new List<object>();var engines=new List<object>();
+MeshRenderer Detail(string name)
+{
+    var go=GameObject.CreatePrimitive(PrimitiveType.Cube);go.name="HiZ retained fixture "+name;go.SetActive(false);objects.Add(go);return go.GetComponent<MeshRenderer>();
+}
+GameObject Node(string name)
+{
+    var go=new GameObject("HiZ retained fixture "+name);go.SetActive(false);objects.Add(go);return go;
+}
+Array Typed(Type t,params object[] values)
+{
+    var array=Array.CreateInstance(t,values.Length);for(int i=0;i<values.Length;i++)array.SetValue(values[i],i);return array;
+}
+object Bake(bool visible,params Renderer[] renderers)
+{
+    var group=Activator.CreateInstance(bakeType,true);Set(group,"renderers",renderers);Call(group,"Init");Set(group,"updateCounter",visible?17:16);return group;
+}
+object Owner(params object[] groups)
+{
+    var owner=(Behaviour)Node("never-active bake owner").AddComponent(ownerType);owner.enabled=false;
+    Set(owner,"AllowAdaptiveGridMapping",false);Set(owner,"bakeGroups",Typed(bakeType,groups));
+    ((FieldInfo)Get(layout,"GroupCounter")).SetValue(owner,17);
+    ((FieldInfo)Get(layout,"VisibilityLock")).SetValue(owner,new object());return owner;
+}
+void Prepare(object gate,object owner,params object[] switchers)
+{
+    Set(gate,"preparedComponents",Typed(ownerType,owner));Set(gate,"preparedSwitchers",Typed(switcherType,switchers));
+}
+Camera ReadyCamera(object gate)
+{
+    var camera=Node("synthetic ready observer").AddComponent<Camera>();camera.transform.position=new Vector3(11,13,17);
+    Set(gate,"decodeCamera",camera);Set(gate,"retainedObserverPosition",camera.transform.position);
+    Field(pt,"observerEpoch",statics).SetValue(null,991);Field(pt,"decodedEpoch",statics).SetValue(null,991);
+    Field(pt,"decodedCell",statics).SetValue(null,37);Field(samplerType,"_cullingCellId",statics).SetValue(null,37);
+    Field(pt,"decodeGeneration",statics).SetValue(null,123L);Field(pt,"decodedPosition",statics).SetValue(null,camera.transform.position);
+    Field(pt,"observerError",statics).SetValue(null,null);return camera;
+}
+object Gate(bool desired=true)
+{
+    var gate=Activator.CreateInstance(gt,true);gates.Add(gate);
+    var saved=Activator.CreateInstance(gt.GetNestedType("Snapshot",BindingFlags.NonPublic),true);
+    Set(saved,"WorkerDisabled",originalWorker);Set(saved,"SwitchersAllowed",originalAllow);
+    Set(gate,"snapshot",saved);Set(gate,"useDesiredSeed",desired);Set(gate,"preparedLayout",layout);
+    Set(gate,"preparedComponents",Array.CreateInstance(ownerType,0));Set(gate,"preparedSwitchers",Array.CreateInstance(switcherType,0));
+    Set(gate,"preparedGeneration",gt.GetProperty("TopologyGeneration",statics).GetValue(null,null));
+    return gate;
+}
+void Save(object gate,MeshRenderer r,bool baselineEnabled,bool baselineForced,bool currentEnabled,bool currentForced)
+{
+    var saved=Activator.CreateInstance(gt.GetNestedType("Flags",BindingFlags.NonPublic));
+    Set(saved,"Enabled",baselineEnabled);Set(saved,"Forced",baselineForced);
+    ((System.Collections.IDictionary)Get(Get(gate,"snapshot"),"Renderers")).Add(r,saved);
+    ((HashSet<Renderer>)Get(gate,"details")).Add(r);((HashSet<Renderer>)Get(gate,"startupHidden")).Add(r);
+    r.enabled=currentEnabled;r.forceRenderingOff=currentForced;
+}
+System.Collections.IDictionary Retained(object gate)=>(System.Collections.IDictionary)Get(gate,"retainedDetails");
+void Flags(Renderer r,bool enabled,bool forced,string why)=>Check(r.enabled==enabled&&r.forceRenderingOff==forced,why);
+void Retain(object gate)
+{
+    if(!(bool)Get(gate,"useDesiredSeed")){Call(gate,"RestoreUnclaimedStartupVisibility");return;}
+    // Ownership/lifecycle tests do not depend on membership-free handoff. Give each
+    // synthetic owner a real bake source; explicit handoff scenarios below test release.
+    var hidden=(HashSet<Renderer>)Get(gate,"startupHidden");
+    var group=Bake(false,hidden.ToArray());var owner=Owner(group);Prepare(gate,owner);
+    foreach(var renderer in hidden)Call(gate,"RetainDetail",renderer);
+    hidden.Clear();Call(gate,"PrepareRetainedSources");
+}
+object Engine(object gate,MeshRenderer renderer,bool valid,bool candidate)
+{
+    var host=Empty(ht);var configType=Field(ht,"KeepShadows",flags).FieldType;var config=Empty(configType);Set(config,"_typedValue",false);Set(host,"KeepShadows",config);
+    var engine=Empty(et);engines.Add(engine);Set(engine,"host",host);Set(engine,"pc",gate);
+    foreach(string n in new[]{"entries","owned","desired"}){var f=Field(et,n,flags);f.SetValue(engine,Activator.CreateInstance(f.FieldType));}
+    Set(engine,"Suppressed",new int[3]);Set(engine,"boxes",Array.CreateInstance(boxType,1));
+    var entry=Activator.CreateInstance(entryType,true);Set(entry,"renderer",renderer);Set(entry,"startupCandidate",candidate);
+    ((System.Collections.IList)Get(engine,"entries")).Add(entry);SetValid(engine,valid);return engine;
+}
+object Entry(object engine)=>((System.Collections.IList)Get(engine,"entries"))[0];
+void SetValid(object engine,bool valid)
+{
+    var boxes=(Array)Get(engine,"boxes");var box=Activator.CreateInstance(boxType);Set(box,"valid",valid?1u:0u);boxes.SetValue(box,0);
+}
+try
+{
+    Field(gridType,"list_0",statics).SetValue(null,Activator.CreateInstance(Field(gridType,"list_0",statics).FieldType));
+    samplerSingleton.SetValue(null,null,null);
+    foreach(int baseline in new[]{0,1,2,3})
+    {
+        bool enabled=(baseline&1)==0,forced=(baseline&2)!=0;
+        var gate=Gate();var r=Detail("baseline "+baseline);Save(gate,r,enabled,forced,enabled,forced||enabled);
+        bool hiddenEnabled=r.enabled,hiddenForced=r.forceRenderingOff;Retain(gate);
+        Check(((HashSet<Renderer>)Get(gate,"startupHidden")).Count==0&&Retained(gate).Contains(r),"unclaimed startup journal drains into retained ownership");
+        Flags(r,hiddenEnabled,hiddenForced,"retention does not reveal omitted detail");
+        Check((bool)Call(gate,"HasRetainedHidden",r),"retained hidden detail is claimable");
+        string status=(string)gt.GetProperty("Status",flags).GetValue(gate,null);
+        Check(status.Contains("retained=1")&&status.Contains("retained passes=")&&status.Contains("reveals=")&&status.Contains("re-hides=")&&status.Contains("fail-open="),"gate status exposes retained ownership, pacing counters and failure");
+        Call(gate,"ApplyRetainedVisibility",r,true);Flags(r,true,false,"native desired-visible reveals applied and desired-only hides");
+        Check(!(bool)Call(gate,"HasRetainedHidden",r)&&!(bool)Call(gate,"ClaimRetainedHidden",r)&&Retained(gate).Contains(r),"visible retained detail cannot be claimed and remains refreshable");
+        Call(gate,"ApplyRetainedVisibility",r,false);Check(!r.enabled||r.forceRenderingOff,"native desired-hidden can rehide retained detail");
+        Check((bool)Call(gate,"HasRetainedHidden",r),"rehidden retained detail becomes claimable again");
+        Call(gate,"ApplyRetainedVisibility",r,true);Flags(r,true,false,"second native visible decision reveals immediately");
+        Check(Convert.ToInt64(Get(gate,"retainedReveals"))>=2&&Convert.ToInt64(Get(gate,"retainedRehides"))>=1,"retained reveal and rehide counters record transitions");
+        Call(gate,"RestoreRetainedDetails");Flags(r,enabled,forced,"retained restore recovers exact enabled/force baseline");
+        Check(Retained(gate).Count==0,"restore clears active retained ownership");
+        Call(gate,"RestoreRetainedDetails");Flags(r,enabled,forced,"duplicate retained restore is harmless");
+        Call(gate,"Restore");Flags(r,enabled,forced,"full gate restore preserves exact native flags");
+    }
+    {
+        var gate=Gate();var r=Detail("cached bake sources AND cursor");Save(gate,r,true,false,true,true);
+        var first=Bake(true,r);var second=Bake(false,r);var owner=Owner(first,second);Prepare(gate,owner);
+        Call(gate,"RestoreUnclaimedStartupVisibility");
+        var sources=(System.Collections.IList)Get(Retained(gate)[r],"Sources");
+        Check(sources.Count==2,"handoff caches every shared bake-group membership");
+        foreach(var source in sources)
+            Check(ReferenceEquals(Get(source,"SyncRoot"),((FieldInfo)Get(layout,"VisibilityLock")).GetValue(owner)),"cached bake source carries its owner's visibility lock");
+        var cursor=Get(gate,"retainedRefresh");Call(cursor,"Reset");
+        Check((bool)Call(cursor,"MoveNext"),"cached bake cursor consumes first source step");Flags(r,true,true,"partial desired-visible source does not reveal before final AND source");
+        Check((bool)Call(cursor,"MoveNext"),"cached bake cursor consumes hidden source step");Flags(r,true,true,"one hidden bake group vetoes visible bake group");
+        Set(second,"updateCounter",17);Call(cursor,"Reset");Call(cursor,"MoveNext");Flags(r,true,true,"next partial refresh still waits for complete decision");
+        Call(cursor,"MoveNext");Flags(r,true,false,"completed visible bake AND decision reveals in final source step without a later queue");
+        ((FieldInfo)Get(layout,"GroupCounter")).SetValue(owner,18);
+        Call(cursor,"Reset");Call(cursor,"MoveNext");Call(cursor,"MoveNext");
+        Flags(r,true,true,"cached sources observe owner counter changes and rehide stale bake groups");
+        Set(first,"updateCounter",18);Set(second,"updateCounter",18);
+        Call(cursor,"Reset");Call(cursor,"MoveNext");Flags(r,true,true,"updated counter still waits for the complete bake AND decision");
+        Call(cursor,"MoveNext");Flags(r,true,false,"matching live group counters reveal without rebuilding cached sources");
+        Check((int)Field(gt,"RetainedStepsPerFrame",statics).GetRawConstantValue()==64,"production retained refresh uses fixed 64-step frame budget");
+        Call(gate,"Restore");Flags(r,true,false,"cached-bake refresh restores native baseline");
+    }
+    {
+        var gate=Gate();var switcher=(Behaviour)Node("frozen switcher").AddComponent(switcherType);switcher.enabled=false;
+        Set(switcher,"IsAutocullVisible",true);
+        var switchOnly=Detail("switcher-only veto");switchOnly.transform.SetParent(switcher.transform,false);
+        var bakeSwitch=Detail("bake and switcher veto");bakeSwitch.transform.SetParent(switcher.transform,false);
+        var cellOnly=Detail("cell-only veto");var bakeCell=Detail("bake and cell veto");
+        var lod=Node("frozen static LOD cell").AddComponent<LODGroup>();
+        lod.SetLODs(new[]{new LOD(.01f,new Renderer[]{cellOnly,bakeCell})});
+        var cell=Activator.CreateInstance(cellType,new object[]{new List<LODGroup>{lod}});Set(cell,"_isAutocullVisible",false);
+        var staticList=(System.Collections.IList)Field(gridType,"list_0",statics).GetValue(null);staticList.Add(cell);
+        Save(gate,switchOnly,false,true,false,true);Save(gate,cellOnly,true,false,true,true);
+        Save(gate,bakeSwitch,true,false,true,true);Save(gate,bakeCell,true,false,true,true);
+        var visible=Bake(true,bakeSwitch,bakeCell);var hidden=Bake(false,bakeCell);var owner=Owner(visible,hidden);Prepare(gate,owner,switcher);
+        Call(gate,"CaptureDesiredVisibility",Get(gate,"preparedComponents"),Get(gate,"preparedSwitchers"),layout);
+        var desired=(System.Collections.IDictionary)Get(gate,"desiredVisibility");
+        Check(new Renderer[]{switchOnly,cellOnly,bakeSwitch,bakeCell}.All(r=>desired.Contains(r)&&!(bool)desired[r]),"startup desired seed still ANDs bake groups with switcher and cell vetoes");
+        Call(gate,"RestoreUnclaimedStartupVisibility");
+        Flags(switchOnly,true,false,"switcher-only unclaimed detail reveals at handoff");Flags(cellOnly,true,false,"cell-only unclaimed detail reveals at handoff");
+        Flags(bakeSwitch,true,true,"bake-backed switcher detail remains hidden at handoff");Flags(bakeCell,true,true,"bake-backed cell detail remains hidden at handoff");
+        Check(Retained(gate).Count==2&&!Retained(gate).Contains(switchOnly)&&!Retained(gate).Contains(cellOnly),"only bake-backed details remain under retained refresh");
+        Check(Convert.ToInt64(Get(gate,"retainedVetoOnlyReveals"))==2,"handoff counts veto-only releases separately");
+        Check(((string)gt.GetProperty("Status",flags).GetValue(gate,null)).Contains("veto-only"),"status exposes veto-only handoff reveal count");
+        foreach(Renderer r in new[]{bakeSwitch,bakeCell})
+            foreach(var source in (System.Collections.IList)Get(Retained(gate)[r],"Sources"))
+                Check(Get(source,"Component")!=null&&Get(source,"Switcher")==null&&Get(source,"Cell")==null,"refresh retains only live bake memberships, not frozen switcher or cell terms");
+        var cursor=Get(gate,"retainedRefresh");Call(cursor,"Reset");
+        while((bool)Call(cursor,"MoveNext")){}
+        Flags(bakeSwitch,true,false,"live visible bake group reveals despite frozen hidden switcher");Flags(bakeCell,true,true,"hidden bake group still vetoes frozen-cell detail");
+        Set(hidden,"updateCounter",17);Call(cursor,"Reset");while((bool)Call(cursor,"MoveNext")){}
+        Flags(bakeCell,true,false,"live bake visibility reveals despite frozen hidden static cell");
+        Check((bool)Get(switcher,"IsAutocullVisible")&&!(bool)Get(cell,"_isAutocullVisible"),"refresh does not thaw or rewrite frozen veto sources");
+        Call(gate,"Restore");Flags(switchOnly,false,true,"veto-only release retains exact native baseline history");
+        Flags(cellOnly,true,false,"cell-only release restores baseline");Flags(bakeSwitch,true,false,"switcher-backed bake baseline restores");Flags(bakeCell,true,false,"cell-backed bake baseline restores");
+        staticList.Remove(cell);
+    }
+    foreach(bool initiallyVisible in new[]{false,true})
+    {
+        var gate=Gate();var earlier=Detail("complete reveal before decode loss");var partial=Detail("unfinished decision "+initiallyVisible);
+        Save(gate,earlier,true,false,true,true);Save(gate,partial,true,false,true,true);
+        var groups=new List<object>{Bake(true,earlier)};
+        for(int i=0;i<65;i++)groups.Add(Bake(i!=0||!initiallyVisible,partial));
+        var owner=Owner(groups.ToArray());Prepare(gate,owner);Call(gate,"RestoreUnclaimedStartupVisibility");
+        var order=(List<Renderer>)Get(gate,"retainedOrder");order.Clear();order.Add(earlier);order.Add(partial);
+        Set(owner,"AllowAdaptiveGridMapping",true);ReadyCamera(gate);decodedGroups[owner]=17;
+        if(initiallyVisible)Call(gate,"ApplyRetainedVisibility",partial,true);
+        Call(gate,"UpdateRetainedDetails",10d);
+        Flags(earlier,true,false,"complete earlier reveal applies before later detail finishes");
+        Flags(partial,true,!initiallyVisible,"64-step budget cannot apply unfinished reveal or rehide");
+        var cursor=Get(gate,"retainedRefresh");
+        Check((bool)Get(cursor,"Running")&&(int)Get(cursor,"sourceIndex")==63,"multi-frame pass stops mid-detail at the fixed frame budget");
+        // Global DesiredReady remains true, while the native owner has advanced beyond
+        // its last completed group decode. This is transient, not observer failure.
+        ((FieldInfo)Get(layout,"GroupCounter")).SetValue(owner,18);
+        Call(gate,"UpdateRetainedDetails",10.1d);
+        Flags(earlier,true,false,"abort preserves already completed reveals");Flags(partial,true,!initiallyVisible,"decode miss applies neither unfinished reveal nor unfinished rehide");
+        Check(Retained(gate).Count==2&&!(bool)Get(gate,"retainedStopped")&&Get(gate,"retainedFailure")==null,"transient group decode miss keeps ownership without fail-open");
+        Check(!(bool)Get(cursor,"Running")&&(int)Get(cursor,"index")==0&&(int)Get(cursor,"sourceIndex")==0&&(bool)Get(cursor,"visible")&&(long)Get(cursor,"readGeneration")==-1L,"abort clears all partial cursor state");
+        Check((long)Get(gate,"retainedRefreshPasses")==0L&&(long)Get(gate,"retainedGeneration")==-1L,"aborted pass is not counted and permits same-generation retry");
+        ((FieldInfo)Get(layout,"GroupCounter")).SetValue(owner,17);
+        Set(groups[1],"updateCounter",17);
+        Call(gate,"UpdateRetainedDetails",10.2d);
+        Check((bool)Get(cursor,"Running")&&(int)Get(cursor,"sourceIndex")==63,"same decode generation restarts from first renderer and source");
+        Flags(partial,true,!initiallyVisible,"retry still waits for its complete decision");
+        Call(gate,"UpdateRetainedDetails",10.3d);
+        Flags(partial,true,false,"fresh complete retry discards pre-abort hidden accumulator and reveals");
+        Check((long)Get(gate,"retainedRefreshPasses")==1L&&Get(gate,"retainedFailure")==null,"only completed ready retry counts as a refresh pass");
+        Call(gate,"Restore");Flags(earlier,true,false,"completed-reveal history restores baseline");Flags(partial,true,false,"aborted-decision history restores baseline");
+        decodedGroups.Remove(owner);
+    }
+    {
+        var gate=Gate();var r=Detail("final decision readiness loss");Save(gate,r,true,false,true,true);
+        var owner=Owner(Bake(true,r),Bake(true,r));Prepare(gate,owner);Call(gate,"RestoreUnclaimedStartupVisibility");
+        ReadyCamera(gate);var cursor=Get(gate,"retainedRefresh");Call(cursor,"Reset");Call(cursor,"ObserveGeneration",123L);
+        Call(cursor,"MoveNext");Field(pt,"decodedEpoch",statics).SetValue(null,990);
+        Check(!(bool)Call(cursor,"MoveNext"),"DesiredReady loss at final decision aborts cursor");
+        Flags(r,true,true,"final readiness loss never applies unfinished visible decision");
+        Check(!(bool)Get(cursor,"Running")&&Get(gate,"retainedFailure")==null&&Retained(gate).Contains(r),"final readiness loss pauses ownership without fail-open");
+        Field(pt,"decodedEpoch",statics).SetValue(null,991);Call(gate,"UpdateRetainedDetails",20d);
+        Flags(r,true,false,"ready retry after final-readiness abort completes at same generation");
+        Check((long)Get(gate,"retainedRefreshPasses")==1L,"final-readiness abort is not counted as complete");
+        Call(gate,"Restore");
+    }
+    {
+        var gate=Gate();var earlier=Detail("epoch race earlier reveal");var partial=Detail("epoch race unfinished detail");
+        Save(gate,earlier,true,false,true,true);Save(gate,partial,true,false,true,true);
+        var owner=Owner(Bake(true,earlier),Bake(true,partial),Bake(true,partial));Prepare(gate,owner);Call(gate,"RestoreUnclaimedStartupVisibility");
+        var order=(List<Renderer>)Get(gate,"retainedOrder");order.Clear();order.Add(earlier);order.Add(partial);
+        Set(owner,"AllowAdaptiveGridMapping",true);ReadyCamera(gate);decodedGroups[owner]=17;
+        var cursor=Get(gate,"retainedRefresh");Call(cursor,"Reset");Call(cursor,"ObserveGeneration",123L);
+        Call(cursor,"MoveNext");Call(cursor,"MoveNext");
+        // DecodePrefix can invalidate the epoch after the outer DesiredReady check
+        // but before the next source is read; no native callback or thread is run.
+        Field(pt,"decodedEpoch",statics).SetValue(null,-1);
+        Check(!(bool)Call(cursor,"MoveNext")&&(bool)Get(cursor,"Interrupted"),"GroupDecoded epoch invalidation interrupts an already-running cursor");
+        Flags(earlier,true,false,"decode-prefix epoch race preserves earlier completed reveal");Flags(partial,true,true,"decode-prefix epoch race does not apply unfinished reveal");
+        Check(Get(gate,"retainedFailure")==null&&Retained(gate).Count==2&&(long)Get(gate,"retainedGeneration")==-1L,"epoch race abort retains ownership and permits same-generation retry without fail-open");
+        Field(pt,"decodedEpoch",statics).SetValue(null,991);Call(gate,"UpdateRetainedDetails",30d);
+        Flags(partial,true,false,"same-generation readiness retry restarts after decode-prefix epoch race");
+        Check((long)Get(gate,"retainedRefreshPasses")==1L,"epoch-race abort does not count an incomplete pass");
+        Call(gate,"Restore");decodedGroups.Remove(owner);
+    }
+    {
+        var gate=Gate();var r=Detail("persistent group decode loss");Save(gate,r,false,true,false,true);Retain(gate);
+        var owner=((Array)Get(gate,"preparedComponents")).GetValue(0);Set(owner,"AllowAdaptiveGridMapping",true);ReadyCamera(gate);decodedGroups[owner]=16;
+        Call(gate,"UpdateRetainedDetails",40d);Flags(r,false,true,"first transient group miss retains owned hide");
+        Call(gate,"UpdateRetainedDetails",44.999d);Flags(r,false,true,"repeated cursor interruptions retain hide throughout five-second grace");
+        Check((long)Get(gate,"retainedRefreshPasses")==0L&&Retained(gate).Contains(r),"repeated interrupted attempts do not count as completed passes");
+        Call(gate,"UpdateRetainedDetails",45d);Flags(r,true,false,"persistent group decode loss fails open at the original five-second deadline");
+        Check(Retained(gate).Count==0&&!string.IsNullOrEmpty((string)Get(gate,"retainedFailure")),"group-decode timeout releases active ownership with failure reason");
+        Call(gate,"Restore");Flags(r,false,true,"group-decode timeout retains exact native baseline restoration");decodedGroups.Remove(owner);
+    }
+    {
+        var gate=Gate();var r=Detail("permanent bake membership loss");Save(gate,r,false,true,false,true);Retain(gate);ReadyCamera(gate);
+        var sources=(System.Collections.IList)Get(Retained(gate)[r],"Sources");
+        var source=sources[0];Set(source,"Group",null);sources[0]=source;
+        Call(gate,"UpdateRetainedDetails",50d);Flags(r,true,false,"permanent bake membership loss still fails open immediately");
+        Check(Retained(gate).Count==0&&(bool)Get(gate,"retainedStopped")&&((string)Get(gate,"retainedFailure")).Contains("retained bake membership lost"),"nontransient source error releases ownership and records its real failure");
+        Call(gate,"Restore");Flags(r,false,true,"source-error fail-open preserves exact native baseline");
+    }
+    {
+        var gate=Gate(false);var r=Detail("fallback legacy reveal");Save(gate,r,false,true,false,true);Retain(gate);
+        Flags(r,true,false,"applied-flags fallback keeps legacy unclaimed reveal");Check(Retained(gate).Count==0,"fallback does not invent retained desired ownership");
+        Call(gate,"Restore");Flags(r,false,true,"fallback retains exact native restoration snapshot");
+    }
+    {
+        var gate=Gate();var r=Detail("late startup claim");Save(gate,r,false,true,false,true);
+        var engine=Engine(gate,r,false,true);Call(engine,"SeedStartupVisibility",0);
+        Check(!(bool)Get(Entry(engine),"owned")&&(bool)Call(gate,"HasStartupHidden",r),"initial ineligible box leaves startup claim pending for late reconciliation");
+        SetValid(engine,true);Set(Entry(engine),"startupCandidate",true);Call(engine,"SeedStartupVisibility",0);
+        Check((bool)Get(Entry(engine),"owned")&&!(bool)Call(gate,"HasStartupHidden",r),"eligible late startup reconciliation can claim before final unclaimed handoff");
+        Retain(gate);Check(Retained(gate).Count==0,"late startup claim never enters retained ownership");
+        Call(engine,"Restore",0);Call(gate,"Restore");Flags(r,false,true,"late startup claim restores native baseline on exit");
+    }
+    foreach(int baseline in new[]{0,3})
+    {
+        var gate=Gate();var r=Detail("retained engine handover "+baseline);bool enabled=baseline==0,forced=baseline!=0;
+        Save(gate,r,enabled,forced,enabled,true);Retain(gate);
+        var engine=Engine(gate,r,false,false);Call(engine,"SeedStartupVisibility",0);
+        Check(!(bool)Get(Entry(engine),"owned")&&(bool)Call(gate,"HasRetainedHidden",r),"ineligible entry cannot consume retained hidden ownership");
+        SetValid(engine,true);Call(engine,"SeedStartupVisibility",0);
+        Check((bool)Get(Entry(engine),"owned")&&Retained(gate).Count==0,"later eligibility adopts retained hide even after startupCandidate was consumed");
+        Check(!(bool)Call(gate,"ClaimRetainedHidden",r)&&((List<int>)Get(engine,"owned")).Count==1,"retained-to-engine handover is unique");
+        Check(((int[])Get(engine,"Suppressed"))[0]==1&&(int)Get(engine,"StartupSuppressed")==1,"retained claim uses normal engine suppression accounting");
+        long writes=(long)Get(engine,"StateWrites");Call(engine,"SeedStartupVisibility",0);
+        Check((long)Get(engine,"StateWrites")==writes&&((List<int>)Get(engine,"owned")).Count==1,"duplicate retained seed performs no writes or duplicate membership");
+        Call(engine,"Restore",0);Flags(r,true,false,"engine can reveal adopted retained hide");
+        Call(gate,"Restore");Flags(r,enabled,forced,"gate history restores original native baseline after engine handover");
+    }
+    {
+        var gate=Gate();var r=Detail("external flags after retained engine claim");Save(gate,r,false,true,false,true);Retain(gate);
+        var engine=Engine(gate,r,true,false);Call(engine,"SeedStartupVisibility",0);
+        Check((bool)Get(Entry(engine),"owned")&&Retained(gate).Count==0,"engine claims retained hidden flags before external override");
+        r.enabled=true;r.forceRenderingOff=false;long writes=(long)Get(engine,"StateWrites");
+        Call(engine,"Restore",0);Flags(r,true,false,"engine restore relinquishes both externally changed inherited flags");
+        Check((long)Get(engine,"StateWrites")==writes&&!(bool)Get(Entry(engine),"owned"),"external override releases engine ownership without flag writes");
+        Call(gate,"Restore");Flags(r,true,false,"gate restore preserves both external overrides after retained-to-engine handover");
+    }
+    {
+        var gate=Gate();var r=Detail("retained owner mutation");Save(gate,r,false,true,false,true);Retain(gate);
+        Call(gate,"ReleaseRetainedForMutation",r);Flags(r,true,false,"owner mutation immediately reveals unclaimed retained hidden flags");
+        Check(Retained(gate).Count==0&&!(bool)Call(gate,"HasRetainedHidden",r),"owner mutation drops retained refresh and claim ownership");
+        Call(gate,"ApplyRetainedVisibility",r,false);Flags(r,true,false,"cached native source cannot rehide released owner geometry");
+        Call(gate,"Restore");Flags(r,true,false,"new native owner supersedes old retained baseline on gate exit");
+    }
+    {
+        var gate=Gate();var r=Detail("owner mutation after retained engine claim");Save(gate,r,false,true,false,true);Retain(gate);
+        var engine=Engine(gate,r,true,false);Call(engine,"SeedStartupVisibility",0);
+        Check((bool)Get(Entry(engine),"owned"),"engine owns inherited hide before mutation boundary");
+        Call(gate,"ReleaseRetainedForMutation",r);Call(engine,"Restore",0);
+        Flags(r,true,false,"engine restoration reveals owned flags after mutation relinquishes gate baseline");
+        Call(gate,"Restore");Flags(r,true,false,"gate exit does not reinstate stale native flags after transferred-owner mutation");
+    }
+    {
+        var gate=Gate();var r=Detail("fail-open hidden");Save(gate,r,false,true,false,true);Retain(gate);
+        Call(gate,"FailOpenRetained","fixture observer failure");Flags(r,true,false,"fail-open reveals retained hidden detail");
+        Check(Retained(gate).Count==0&&(string)Get(gate,"retainedFailure")=="fixture observer failure","fail-open clears active retained ownership and records reason");
+        Call(gate,"FailOpenRetained","fixture duplicate failure");Flags(r,true,false,"duplicate fail-open remains visible");
+        Check((string)Get(gate,"retainedFailure")=="fixture observer failure"&&((string)gt.GetProperty("Status",flags).GetValue(gate,null)).Contains("fail-open=fixture observer failure"),"first retained failure remains latched and visible in gate status");
+        Call(gate,"Restore");Flags(r,false,true,"fail-open retains history for exact native exit restoration");
+    }
+    {
+        var gate=Gate();var r=Detail("external property owner");Save(gate,r,false,true,false,true);Retain(gate);
+        Call(gate,"ApplyRetainedVisibility",r,true);r.forceRenderingOff=true;
+        Call(gate,"ApplyRetainedVisibility",r,true);Flags(r,true,true,"external force-off is relinquished, not overwritten by visible refresh");
+        r.forceRenderingOff=false;Call(gate,"Restore");
+        Flags(r,false,false,"restore recovers still-owned enabled baseline without clobbering relinquished force flag");
+    }
+    {
+        var gate=Gate();var r=Detail("decode-readiness grace period");Save(gate,r,false,true,false,true);Retain(gate);
+        var go=new GameObject("HiZ retained fixture unmatched decode camera");go.SetActive(false);objects.Add(go);
+        var camera=go.AddComponent<Camera>();camera.transform.position=new Vector3(123456,234567,345678);Set(gate,"decodeCamera",camera);
+        Call(gate,"UpdateRetainedDetails",100d);Flags(r,false,true,"first unmatched decode retains original hide");
+        Call(gate,"UpdateRetainedDetails",104.999d);Flags(r,false,true,"readiness grace period does not reveal before five seconds");
+        Check(Retained(gate).Contains(r),"lost readiness retains ownership before deadline");
+        Call(gate,"UpdateRetainedDetails",105d);Flags(r,true,false,"five-second readiness loss fails open at deadline");
+        Check(Retained(gate).Count==0&&!string.IsNullOrEmpty((string)Get(gate,"retainedFailure")),"readiness timeout releases retained ownership with a recorded reason");
+        Call(gate,"Restore");Flags(r,false,true,"readiness timeout preserves exact native restoration history");
+    }
+    {
+        var gate=Gate();var r=Detail("camera-loss safety");Save(gate,r,true,false,true,true);Retain(gate);
+        Call(gate,"UpdateRetainedDetails",100d);Flags(r,true,false,"missing gameplay camera fails open immediately");
+        Check(Retained(gate).Count==0&&!string.IsNullOrEmpty((string)Get(gate,"retainedFailure")),"camera-loss fail-open records failure and releases active ownership");
+        Call(gate,"Restore");Flags(r,true,false,"camera-loss exit restores native visible baseline");
+    }
+    Check(EditorApplication.isPaused&&!EditorApplication.isPlaying,"Editor remains in paused Edit mode");
+    return "PC_RETAINED_DETAILS_FIXTURE_PASS checks="+checks+"; bake-backed unclaimed retention, startup all-source AND versus live bake-only refresh, veto-only handoff reveals/counts, shared-bake AND and same-step reveal, cached source lock identity and live owner/group counter changes, fixed refresh budget, mid-cursor GroupDecoded and final DesiredReady abort/retry at unchanged generation, completed reveals preserved and unfinished reveal/rehide suppressed, exact baseline restore, fallback legacy reveal, late startup claim, invalid-to-valid retained engine adoption, unique claims/counts, external-property relinquish, fail-open history/status, five-second decode-readiness grace, immediate camera-loss safety. Synthetic post-drain snapshots and reflected production operations; no native decode, scene step, jobs, GPU, in-game visuals or performance exercised.";
+}
+finally
+{
+    try
+    {
+        foreach(var engine in engines)if((bool)Get(Entry(engine),"owned"))Call(engine,"Restore",0);
+        foreach(var gate in gates)Call(gate,"Restore");
+    }
+    finally
+    {
+        worker.SetValue(null,originalWorker);allow.SetValue(null,originalAllow,null);
+        samplerSingleton.SetValue(null,originalSampler,null);
+        foreach(var pair in savedStatics)pair.Key.SetValue(null,pair.Value);
+        decodedGroups.Clear();foreach(var item in savedDecodedGroups)decodedGroups.Add(item.Key,item.Value);
+        foreach(var go in objects)if(go!=null)Object.DestroyImmediate(go);
+    }
+}

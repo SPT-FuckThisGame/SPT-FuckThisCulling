@@ -12,6 +12,7 @@ namespace FuckThisCulling
             internal int sourceCycleToken,sliceIndex,sliceCount,firstWord,wordCount,sourceBoxCount,payloadWords;
             internal int groupStride=1;
             internal Matrix4x4 sourceView,sourceQueryVP,sourceRasterVP;
+            internal Vector4 sourceDepthProjection;
             internal float sourceNear,sourceBias;
             internal bool ranged,opticMerged;
         }
@@ -106,6 +107,7 @@ namespace FuckThisCulling
             }
             slot.frame=snapshot.frame;slot.position=snapshot.position;slot.rotation=snapshot.rotation;slot.projection=snapshot.projection;slot.queryProjection=snapshot.queryProjection;slot.flipY=snapshot.flipY;
             slot.sourceView=snapshot.sourceView;slot.sourceQueryVP=snapshot.sourceQueryVP;slot.sourceRasterVP=snapshot.sourceRasterVP;slot.sourceNear=snapshot.sourceNear;slot.sourceBias=snapshot.sourceBias;slot.sourceBoxCount=snapshot.sourceBoxCount;
+            slot.sourceDepthProjection=snapshot.sourceDepthProjection;
             slot.censusQueryVP=snapshot.censusQueryVP;slot.censusBoxCount=snapshot.sourceBoxCount;
             slot.jitterPhase=snapshot.jitterPhase;slot.jitterPhases=snapshot.jitterPhases;
             slot.sourceCycleToken=snapshot.sourceCycleToken;slot.sliceIndex=nextSlice;slot.sliceCount=snapshotSlices;slot.groupStride=snapshotSlices;

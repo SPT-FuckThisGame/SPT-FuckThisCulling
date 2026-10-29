@@ -84,7 +84,8 @@
 - Keep PC cameras/samplers, observation points, adaptive decode and dynamic jobs alive for bots/players.
 - Never freeze the dynamic grid with a global worker-disable shortcut.
 - Decode observers are data-only; failures must not skip/throw into native decode workers.
-- Desired startup visibility needs completed matching decode and logged safe fallback; seed hidden = applied-hidden OR desired-hidden (all desired sources combine with AND: any occluded bake group, switcher or cell hides), never revealing at handoff what PC currently hides.
+- Desired startup visibility needs completed matching decode and logged safe fallback; seed hidden = applied-hidden OR desired-hidden (all desired sources combine with AND: any occluded bake group, switcher or cell hides), never revealing at handoff what PC currently hides. Only after final late seed reconciliation, retain unclaimed bake-backed desired-seed details under paced live bake-group desired visibility until Hi-Z claims them; switcher/cell terms are frozen in D, so veto-only details reveal and refreshes ignore those terms. Applied-flags fallback keeps legacy unclaimed reveal. Restore exact owned baselines, release before lifecycle mutation and fail open on lost desired readiness (transient mid-pass decode misses retry within the grace period).
+- PC static cells write `LODGroup.enabled`, and a disabled LODGroup draws every level. During D, enable only captured originally-disabled cell groups and restore exactly on exit; relinquish groups another owner changed.
 - Do not start everything hidden: depth needs currently rendered occluders.
 - Restore jobs/groups/renderers/globals/lights on A, scene/world end, disable/destroy and failed handoff.
 - Never broaden PC suppression to dynamic bot/light paths to remove an inconvenient cost.
@@ -123,3 +124,7 @@
 - Authorized `Build.ps1 -Install` requires EFT closed and the legacy plugin folder removed first.
 - Keep source/history read-only where requested; never rewrite old evidence to match a new hypothesis.
 - Update relevant docs with permanent changes, remove temporary scaffolding and report only exercised checks.
+
+## Local workstation
+
+- Read `workstation.md` at the repo root first if it exists: gitignored, machine-specific paths, permissions and testing preferences. Never commit it or copy its paths into tracked files or scripts.

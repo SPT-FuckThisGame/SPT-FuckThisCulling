@@ -29,6 +29,7 @@ try
         centerField.SetValue(box,center);extentField.SetValue(box,new Vector3(e,e,.01f));validField.SetValue(box,1u);tagField.SetValue(box,0u);boxes.SetValue(box,i);
     }
     var input=new ComputeBuffer(count,32);buffers.Add(input);input.SetData(boxes);
+    var boxAxes=new ComputeBuffer(count,48);buffers.Add(boxAxes);
     int words=4+(count+3)/4;var compact=new ComputeBuffer(words,4);buffers.Add(compact);var info=new ComputeBuffer(4,4);buffers.Add(info);
     var heldMask=new ComputeBuffer(1,4);buffers.Add(heldMask);heldMask.SetData(new uint[1]);
     source=new Texture2D(size,size,TextureFormat.RFloat,false,true){name="HiZ detail envelope source",filterMode=FilterMode.Point,wrapMode=TextureWrapMode.Clamp};
@@ -64,6 +65,8 @@ try
         cb.SetComputeMatrixParam(shader,"VP",Matrix4x4.identity);cb.SetComputeMatrixParam(shader,"RasterVP",Matrix4x4.identity);cb.SetComputeVectorParam(shader,"CameraPosition",new Vector4(0,0,-200,0));cb.SetComputeFloatParam(shader,"NearPlane",.1f);cb.SetComputeFloatParam(shader,"DepthBias",.00001f);cb.SetComputeFloatParam(shader,"SmallCullDistance",0);
         cb.SetComputeIntParam(shader,"Reversed",1);cb.SetComputeIntParam(shader,"SourceToken",token);cb.SetComputeIntParam(shader,"TopOrigin",0);cb.SetComputeIntParams(shader,"FullSize",size,size);cb.SetComputeIntParam(shader,"BoxCount",count);cb.SetComputeIntParam(shader,"LevelCount",levels.Count);
         cb.SetComputeBufferParam(shader,query,"HeldMask",heldMask);cb.SetComputeIntParam(shader,"HeldMaskValid",0);cb.SetComputeFloatParam(shader,"HeldGlimpseMaxArea",0f);
+        cb.SetComputeBufferParam(shader,query,"BoxAxes",boxAxes);cb.SetComputeIntParam(shader,"OrientedBoxes",0);
+        cb.SetComputeFloatParam(shader,"DecalVisibleSharePercent",0);cb.SetComputeFloatParam(shader,"DecalMinimumDistanceMetres",50);
         cb.SetComputeBufferParam(shader,query,"Boxes",input);cb.SetComputeBufferParam(shader,query,"Compact",compact);cb.SetComputeBufferParam(shader,query,"DepthInfo",info);cb.SetComputeTextureParam(shader,query,"FullDepth",source);for(int i=0;i<13;i++)cb.SetComputeTextureParam(shader,query,"H"+i,levels[Math.Min(i,levels.Count-1)]);
         for(int i=0;i<dispatches;i++)cb.DispatchCompute(shader,query,((count+3)/4+63)/64,1,1);cb.RequestAsyncReadback(compact,callbacks[mode]);return cb;
     }

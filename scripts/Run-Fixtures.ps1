@@ -2,7 +2,7 @@
 .SYNOPSIS
 Runs the portable regression snippets strictly serially through an existing Editor bridge.
 .DESCRIPTION
-Default: all 36 safe fixtures in paused Edit mode (including the repaired
+Default: all 44 safe fixtures in paused Edit mode (including the repaired
 StagedRuntimeGpu identity guard and CPU-only optic camera regression). Use an exclusive Editor/GPU lane with
 D3D11, compute/async-readback support, no competing bundle/capture, and a current Release DLL.
 -Include safe,asset,playmode selects groups; the two Include*Fixtures switches add groups.
@@ -44,6 +44,9 @@ ConfirmationScheduleCpuFixture|safe|CONFIRMATION_SCHEDULE_CPU_PASS|
 ConsumerFixture|safe|CONSUMER_FIXTURE_PASS|
 CoverageGeometryFixture|safe|COVERAGE_GEOMETRY_FIXTURE_PASS|
 CoverageHookFixture|safe|COVERAGE_HOOK_FIXTURE_PASS|
+DecalClassificationCpuFixture|safe|DECAL_CLASSIFICATION_CPU_PASS|
+DecalVisibleShareGpuFixture|safe|status=PASS|DecalVisibleShareGpuStatus
+DepthBiasCpuFixture|safe|DEPTH_BIAS_CPU_PASS|
 DetailPolicyCpuFixture|safe|DETAIL_POLICY_CPU_PASS|
 DisplayPixelSpaceCpuFixture|safe|DISPLAY_PIXEL_SPACE_CPU_PASS|
 DistantDetailGpuFixture|safe|status=PASS|DistantDetailGpuStatus
@@ -55,15 +58,20 @@ IncrementalMotionCpuFixture|safe|INCREMENTAL_MOTION_CPU_PASS|
 MotionPacketCpuFixture|safe|MOTION_PACKET_CPU_PASS|
 NativeTimingFixture|safe|NATIVE_TIMING_FIXTURE_PASS|
 OpticCameraCpuFixture|safe|OPTIC_CAMERA_CPU_PASS|
+OrientedBoundsCpuFixture|safe|ORIENTED_BOUNDS_CPU_PASS|
+OrientedBoundsGpuFixture|safe|status=PASS|OrientedBoundsGpuStatus
 OverlayHistoryFixture|safe|OVERLAY_HISTORY_PASS|
 OwnershipFixture|safe|OWNERSHIP_FIXTURE_PASS|
 PcDesiredSeedFixture|playmode|PC_DESIRED_SEED_PASS|
 PcDynamicGridFixture|playmode|PC_DYNAMIC_GRID_PASS|
 PcLightChunkedFixture|playmode|PC_LIGHT_CHUNKED_NATIVE_PASS|
 PcLightHandoffFixture|playmode|PC_LIGHT_HANDOFF_NATIVE_PASS|
+PcLodGroupOwnershipFixture|safe|PC_LOD_GROUP_OWNERSHIP_PASS|
+PcRetainedDetailsFixture|safe|PC_RETAINED_DETAILS_FIXTURE_PASS|
 QueryCadenceCpuFixture|safe|QUERY_CADENCE_CPU_PASS|
 RuntimeMetricsEngineFixture|safe|RUNTIME_METRICS_ENGINE_PASS|
 RuntimeMetricsRecorderFixture|safe|RUNTIME_METRICS_RECORDER_PASS|
+MatchedBenchmarkFixture|safe|MATCHED_BENCHMARK_PASS|
 ShadowPolicyCpuFixture|safe|SHADOW_POLICY_CPU_PASS|
 SiblingShadowCpuFixture|asset|SIBLING_SHADOW_CPU_PASS|
 SmallObjectGpuFixture|safe|status=PASS|SmallObjectGpuStatus

@@ -69,6 +69,7 @@ for(int reverse=0;reverse<2;reverse++)foreach(int special in new[]{0,1,2})foreac
         Field("center",center);Field("extent",extent);Field("valid",valid);Field("tag",tag);boxes.SetValue(box,i);
     }
     var input=Buffer(boxCount,32);input.SetData(boxes);
+    var boxAxes=Buffer(boxCount,48);
     cb.SetComputeMatrixParam(shader,"VP",Matrix4x4.identity);cb.SetComputeMatrixParam(shader,"RasterVP",Matrix4x4.identity);cb.SetComputeVectorParam(shader,"CameraPosition",new Vector4(0,0,-10,0));
     cb.SetComputeFloatParam(shader,"NearPlane",.01f);cb.SetComputeFloatParam(shader,"DepthBias",.00001f);cb.SetComputeFloatParam(shader,"SmallCullDistance",0);
     cb.SetComputeIntParam(shader,"DetailMode",2);cb.SetComputeVectorParam(shader,"DetailOutputSize",new Vector4(expectedW,expectedH,0,0));cb.SetComputeFloatParam(shader,"DetailMinDistance",0);cb.SetComputeFloatParam(shader,"DetailMaxDiameter",0);cb.SetComputeFloatParam(shader,"DetailMaxVisibleArea",1);
@@ -77,6 +78,8 @@ for(int reverse=0;reverse<2;reverse++)foreach(int special in new[]{0,1,2})foreac
     void Query(int kernel,ComputeBuffer compact,Texture full,bool original=false)
     {
         cb.SetComputeBufferParam(shader,kernel,"HeldMask",heldMask);cb.SetComputeIntParam(shader,"HeldMaskValid",0);cb.SetComputeFloatParam(shader,"HeldGlimpseMaxArea",0f);
+        cb.SetComputeBufferParam(shader,kernel,"BoxAxes",boxAxes);cb.SetComputeIntParam(shader,"OrientedBoxes",0);
+        cb.SetComputeFloatParam(shader,"DecalVisibleSharePercent",0);cb.SetComputeFloatParam(shader,"DecalMinimumDistanceMetres",50);
         cb.SetComputeBufferParam(shader,kernel,"Boxes",input);cb.SetComputeBufferParam(shader,kernel,"DepthInfo",info);cb.SetComputeBufferParam(shader,kernel,"Compact",compact);cb.SetComputeTextureParam(shader,kernel,"FullDepth",full);
         var levels=original?oldPyramid:pyramid;for(int level=0;level<13;level++)cb.SetComputeTextureParam(shader,kernel,"H"+level,levels[Math.Min(level,levels.Count-1)]);
     }

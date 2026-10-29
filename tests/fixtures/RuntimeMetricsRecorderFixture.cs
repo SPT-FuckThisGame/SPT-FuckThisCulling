@@ -49,6 +49,13 @@ var callback=(Func<object,bool>)Bind(metrics.GetMethod("CallbackThread",instance
 var csvRow=(Func<object,int,string>)Bind(metrics.GetMethod("CsvRow",instance),typeof(Func<object,int,string>));
 var count=(Func<object,int>)Bind(metrics.GetProperty("Count",instance).GetGetMethod(true),typeof(Func<object,int>));
 var header=(Func<string>)Bind(metrics.GetProperty("CsvHeader",statics).GetGetMethod(true),typeof(Func<string>));
+var renderType=assembly.GetType("FuckThisCulling.RenderRecorders",true);
+var renderSample=(Action<object,int>)Bind(renderType.GetMethod("Sample",instance),typeof(Action<object,int>));
+var renderHeader=(Action<object,System.IO.TextWriter>)Bind(renderType.GetMethod("WriteHeader",instance),typeof(Action<object,System.IO.TextWriter>));
+var renderRow=(Action<object,System.IO.TextWriter,int>)Bind(renderType.GetMethod("WriteRow",instance),typeof(Action<object,System.IO.TextWriter,int>));
+var renderDispose=(Action<object>)Bind(renderType.GetMethod("Dispose",instance),typeof(Action<object>));
+var renderWait=(Func<object,string>)Bind(renderType.GetProperty("WaitForPresentMarker",instance).GetGetMethod(true),typeof(Func<object,string>));
+var renderConvert=(Func<bool,int,long,bool,double>)Bind(renderType.GetMethod("ConvertRawValue",statics),typeof(Func<bool,int,long,bool,double>));
 string[] columns=header().Split(',');
 Check(columns.Distinct(StringComparer.OrdinalIgnoreCase).Count()==columns.Length,"unambiguous header");
 var indices=columns.Select((name,i)=>new{name,i}).ToDictionary(x=>x.name,x=>x.i);
@@ -77,6 +84,45 @@ try
 {
     System.Threading.Thread.CurrentThread.CurrentCulture=new System.Globalization.CultureInfo("fr-FR");
     System.Threading.Thread.CurrentThread.CurrentUICulture=new System.Globalization.CultureInfo("fr-FR");
+    // Never start native render probes in this CPU-only fixture. Default/disposed
+    // recorders exercise actual unavailable sampling/export, without source-text checks.
+    var render=Activator.CreateInstance(renderType,true);
+    try
+    {
+        Check(renderWait(render)=="unavailable","no invented wait-for-present marker before discovery");
+        using(var writer=new System.IO.StringWriter())
+        {
+            renderHeader(render,writer);
+            Check(writer.ToString()==",setPassCalls,triangles,vertices,cameraRenderMs,waitForPresentMs","render recorder column order and leading delimiter");
+        }
+        foreach(int row in new[]{0,71999})
+        {
+            renderSample(render,row);
+            using(var writer=new System.IO.StringWriter())
+            {
+                renderRow(render,writer,row);
+                Check(writer.ToString()==",-1,-1,-1,-1,-1","unavailable render probes stay -1 at fixed-storage row "+row);
+            }
+        }
+        foreach(bool nanoseconds in new[]{false,true})
+        {
+            Check(renderConvert(false,1,2500000,nanoseconds)==-1,"invalid render probe is unavailable");
+            Check(renderConvert(true,0,2500000,nanoseconds)==-1,"empty render probe is unavailable");
+            Check(renderConvert(true,-1,2500000,nanoseconds)==-1,"nonpositive sample count is unavailable");
+            Check(renderConvert(true,1,-1,nanoseconds)==-1,"negative unavailable sentinel is not rescaled");
+            Check(renderConvert(true,1,0,nanoseconds)==0,"real sampled zero is preserved");
+        }
+        Check(renderConvert(true,1,4294967297L,false)==4294967297d,"render counts are not narrowed or time-scaled");
+        Check(Near(renderConvert(true,3,1234567,true),1.234567),"summed nanoseconds convert to milliseconds without averaging sample count");
+        renderDispose(render);renderDispose(render);renderSample(render,1);
+        using(var writer=new System.IO.StringWriter())
+        {
+            renderRow(render,writer,1);
+            Check(writer.ToString()==",-1,-1,-1,-1,-1","disposed render probes stay unavailable and disposal is repeatable");
+        }
+        Check(renderWait(render)=="unavailable","unavailable metadata remains explicit after disposal");
+    }
+    finally{renderDispose(render);}
     var engineA=System.Runtime.Serialization.FormatterServices.GetUninitializedObject(engineType);
     var engineB=System.Runtime.Serialization.FormatterServices.GetUninitializedObject(engineType);
     string first=run+"/timeline.csv";
@@ -154,7 +200,7 @@ try
     Check(Value(healthyRow,"aggregationValid")==1&&Value(healthyRow,"engineEpoch")==1,"invalid thread state cannot contaminate a fresh session");
     Check(stop(null)==fourth,"healthy restart stop path");owned=null;
     Check(Hash(System.IO.File.ReadAllBytes(dll))==dllHash,"Release DLL did not change during fixture");
-    string result="RUNTIME_METRICS_RECORDER_PASS checks="+checks+"; classification=non-live; modeled recorder timeline only; initial/idle/burst conservation, epoch identity/mode, invariant CSV, unsampled tail, restart isolation, unavailable values, capture-wide thread invalidation; dll.sha256="+dllHash+"; mvid="+assembly.ManifestModule.ModuleVersionId+"; artifacts="+run+". No engine-path, GPU, live-gameplay, FPS or improvement claim.";
+    string result="RUNTIME_METRICS_RECORDER_PASS checks="+checks+"; classification=non-live; modeled recorder timeline only; initial/idle/burst conservation, epoch identity/mode, invariant CSV, unsampled tail, restart isolation, unavailable values, render-probe unavailable fixed storage and raw-unit conversion, capture-wide thread invalidation; dll.sha256="+dllHash+"; mvid="+assembly.ManifestModule.ModuleVersionId+"; artifacts="+run+". No engine-path, GPU, live-gameplay, FPS or improvement claim.";
     System.IO.File.WriteAllText(run+"/result.txt",result);return result;
 }
 finally

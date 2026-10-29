@@ -116,7 +116,7 @@ namespace FuckThisCulling
                             ScanWord(word+2,rc,StateMask,observeTiny);ScanWord(word+3,rd,StateMask,observeTiny);
                             continue;
                         }
-                        // Bit7 shortlists reasons32-36, not just tiny-hole claims.
+                        // Bit7 shortlists reasons32-63, not just tiny-hole claims.
                         // Only exact reason33/state1 starts history; other high-bit
                         // reasons must still revisit active history to reset it.
                         if(observeTiny&&((ra|rb|rc|rd)&0x80808080u)!=0)

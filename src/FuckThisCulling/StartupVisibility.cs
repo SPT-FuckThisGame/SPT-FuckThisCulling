@@ -20,7 +20,13 @@ namespace FuckThisCulling
             var e = entries[index];
             var r = e.renderer;
             bool candidate=e.startupCandidate;e.startupCandidate=false;
-            if (!candidate || e.owned || boxes[index].valid != 1 || r == null || !pc.ClaimStartupHidden(r)) return;
+            if (pc == null || e.owned || boxes[index].valid != 1 || r == null) return;
+            if (!(candidate && pc.ClaimStartupHidden(r)) && !pc.ClaimRetainedHidden(r))
+            {
+                // Eligible visible details enter ordinary Hi-Z ownership, not retained PC control.
+                pc.ReleaseRetainedVisible(r);
+                return;
+            }
             e.startupDisabled = !r.enabled;
             e.startupForced = r.forceRenderingOff;
             e.oldForce = false;
@@ -50,6 +56,7 @@ namespace FuckThisCulling
         {
             // As with ordinary HiZ ownership, only undo properties still bearing
             // our hidden value. Another writer changing a flag relinquishes it.
+            pc?.RelinquishRetainedStartupFlags(r,e.startupDisabled&&r.enabled,e.startupForced&&!r.forceRenderingOff);
             if (e.startupDisabled && !r.enabled) { r.enabled = true; StateWrites++; }
             if (e.startupForced && r.forceRenderingOff) { r.forceRenderingOff = false; StateWrites++; }
             e.startupDisabled = e.startupForced = false;

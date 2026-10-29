@@ -259,12 +259,13 @@ namespace FuckThisCulling
             SyncAuditLane(entry);
         }
 
-        void UpdateShadowBounds(int index, Bounds value)
+        void UpdateShadowBounds(int index, Bounds value, Bounds local, bool staticBatched)
         {
             var entry = entries[index];
             bool changed = preservedShadowMinDiameter > 0f &&
                 PreservedShadowSize(entry) != PreservedBoundsSize(value);
             entry.rawBounds = value;
+            entry.localBounds=local;entry.staticBatched=staticBatched;
             if (!changed) return;
             // A changed shadow policy cannot inherit proof from the previous
             // hide mode. Restore and revoke confirmation before any re-hide.

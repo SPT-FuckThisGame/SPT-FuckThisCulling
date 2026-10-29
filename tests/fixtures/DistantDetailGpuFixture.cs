@@ -40,6 +40,7 @@ Add("depthBiasPreserved",far,medium,holes:0,sky:false,special:7);
 var boxType=assembly.GetType("FuckThisCulling.VisibilityEngine").GetNestedType("Box",BindingFlags.NonPublic);
 var resources=new List<ComputeBuffer>();var textures=new List<Texture>();var targets=new List<RenderTexture>();
 var heldMask=new ComputeBuffer(1,4);heldMask.SetData(new uint[1]);resources.Add(heldMask);
+var boxAxes=new ComputeBuffer(1,48);resources.Add(boxAxes);
 var failures=new List<string>();int remaining=cases.Count*2*4*4; // Every batch full, plus compact for mode2.
 var state=new Dictionary<string,object>{{"status","pending"},{"checks",0},{"errors",0},{"callbacks",0},{"expectedCallbacks",remaining}};
 AppDomain.CurrentDomain.SetData(key,state);
@@ -53,6 +54,8 @@ void Finish()
 }
 var cb=new UnityEngine.Rendering.CommandBuffer{name="HiZ distant-detail fixture"};int token=18000;
 cb.SetComputeIntParam(shader,"HeldMaskValid",0);cb.SetComputeFloatParam(shader,"HeldGlimpseMaxArea",0f);
+cb.SetComputeIntParam(shader,"OrientedBoxes",0);
+cb.SetComputeFloatParam(shader,"DecalVisibleSharePercent",0);cb.SetComputeFloatParam(shader,"DecalMinimumDistanceMetres",50);
 var projection=GL.GetGPUProjectionMatrix(Matrix4x4.Perspective(60,1,.1f,500),false);
 for(int reverse=0;reverse<2;reverse++)foreach(var item in cases)
 {
@@ -117,7 +120,7 @@ for(int reverse=0;reverse<2;reverse++)foreach(var item in cases)
         cb.SetComputeIntParams(shader,"FullSize",size,size);cb.SetComputeIntParam(shader,"BoxCount",1);cb.SetComputeIntParam(shader,"LevelCount",pyramid.Count);cb.SetComputeIntParam(shader,"TopOrigin",0);
         foreach(string kernel in detail==2?new[]{"TestBounds","TestCompact"}:new[]{"TestBounds"})
         {
-            int k=shader.FindKernel(kernel);cb.SetComputeBufferParam(shader,k,"Boxes",input);cb.SetComputeTextureParam(shader,k,"FullDepth",fullDepth);
+            int k=shader.FindKernel(kernel);cb.SetComputeBufferParam(shader,k,"Boxes",input);cb.SetComputeBufferParam(shader,k,"BoxAxes",boxAxes);cb.SetComputeTextureParam(shader,k,"FullDepth",fullDepth);
             cb.SetComputeBufferParam(shader,k,"HeldMask",heldMask);
             for(int i=0;i<13;i++)cb.SetComputeTextureParam(shader,k,"H"+i,pyramid[Math.Min(i,pyramid.Count-1)]);
             if(kernel=="TestBounds")cb.SetComputeBufferParam(shader,k,"Results",full);

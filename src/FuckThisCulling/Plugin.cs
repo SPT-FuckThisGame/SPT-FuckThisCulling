@@ -17,8 +17,8 @@ namespace FuckThisCulling
     [BepInIncompatibility(PluginInfo.LegacyGuid)]
     public sealed partial class Plugin : BaseUnityPlugin
     {
-        internal ConfigEntry<bool> IncludePanes,KeepShadows,GpuTimers,CoverJitterCycle,FlipDepthY;
-        internal ConfigEntry<float> BoundsScale,BoundsPadding,StaticBoundsPadding,PreservedShadowMinDiameter,MotionDistance,MotionAngle,DepthBias;
+        internal ConfigEntry<bool> IncludePanes,KeepShadows,GpuTimers,CoverJitterCycle,FlipDepthY,OrientedBounds;
+        internal ConfigEntry<float> BoundsScale,BoundsPadding,StaticBoundsPadding,PreservedShadowMinDiameter,MotionDistance,MotionAngle,DepthBias,DepthBiasMaxMetres;
         internal ConfigEntry<int> MaxAge,StableQueries;
         internal ConfigEntry<int> HideBudget,StartupMaxNewHidesPerFrame,DisabledCheckBudget;
         internal ConfigEntry<float> StartupHideWarmupSeconds;
@@ -30,6 +30,7 @@ namespace FuckThisCulling
         internal ConfigEntry<float> SmallObjectDiameter,SmallObjectDistance;
         internal ConfigEntry<DistantDetailPolicy> DetailPolicy;
         internal ConfigEntry<float> DetailDistance,DetailDiameter,DetailVisibleArea,HeldGlimpseArea;
+        internal ConfigEntry<float> DecalVisibleSharePercent,DecalMinimumDistanceMetres;
         internal ConfigEntry<bool> StabilizeVisibility;
         internal ConfigEntry<bool> StabilizeTinyHoles;
         internal ConfigEntry<bool> SeedStartup;
@@ -337,6 +338,7 @@ namespace FuckThisCulling
             Report(PluginInfo.Name+" "+PluginInfo.Version+" loaded; Hi-Z culling "+(hiZSetting.Value?"enabled: registers the map while the raid loads, adds loot when it is spawned, switches on at the deployment countdown from Perfect Culling's computed visibility":"off")+". Toggle in BepInEx ConfigurationManager → "+PluginInfo.Name+" → 1. Hi-Z culling → Enable HiZ culling.");
         }
         internal void Report(string value){notice=value;Logger.LogInfo(value);nextOverlay=0;}
+        internal void ReportBenchmarkProgress(string value,bool log){notice=value;if(log)Logger.LogInfo(value);nextOverlay=0;}
         internal void Diagnostic(string value)=>Logger.LogInfo(value);
         void Update()
         {
@@ -355,7 +357,7 @@ namespace FuckThisCulling
                 }
                 // Raid/world transitions, not absorbable topology mutations, own teardown.
                 bool ended=!TryLiveRaid(out _,out var raidStatus)||(raidStatus!=GameStatus.Running&&raidStatus!=GameStatus.Started);
-                if(current!=world||dead&&preparation!=null||ended&&(engine!=null||gate.IsOff)){Reset("World/raid ended; vanilla until the next raid",false);world=current;}
+                if(current!=world||dead&&preparation!=null||ended&&(engine!=null||gate.IsOff||gate.HasCensusHandoffHistory)){Reset("World/raid ended; vanilla until the next raid",false);gate.ClearCensusHandoffHistory();world=current;}
                 if(engine!=null&&(!engine.Invalid||engine.CameraLayoutInvalid)&&TryPreparationCamera(out var gameplay)&&!engine.PreparedCameraMatches(gameplay))
                 {
                     LogStartupPhaseRestart(engine.PreparedCameraObjectMatches(gameplay)?"gameplay camera layout":"gameplay camera replacement",
@@ -415,6 +417,7 @@ namespace FuckThisCulling
             try { engine?.Dispose(); }
             finally { ReturnToVanilla(disable,message); }
             Report(message+"; "+gate.Status);
+            benchmark?.AbortMatched(message);
         }
         void ReturnToVanilla(bool disable,string reason="return to vanilla / lifecycle reset")
         {
@@ -438,12 +441,13 @@ namespace FuckThisCulling
         static bool LocationScenePath(Scene scene)=>scene.path.Replace('\\','/').IndexOf("/Locations/",StringComparison.OrdinalIgnoreCase)>=0;
         void SceneUnloaded(Scene scene)
         {
-            if(LocationScenePath(scene))Reset("Locations scene unloaded: "+scene.path,false);
+            if(LocationScenePath(scene)){Reset("Locations scene unloaded: "+scene.path,false);gate.ClearCensusHandoffHistory();}
         }
         void SceneLoaded(Scene scene,LoadSceneMode mode)
         {
             if(!LocationScenePath(scene))return;
             Reset("Locations scene loaded: "+scene.path,false);
+            gate.ClearCensusHandoffHistory();
             PcGeometryGate.TopologyChanged();
         }
         void OnDisable(){shadowExperiment?.Stop("plugin disabled");ReleaseOverlay();benchmark?.Stop();Reset("Plugin disabled; vanilla Perfect Culling",false);}

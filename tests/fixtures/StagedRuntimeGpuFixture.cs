@@ -71,7 +71,15 @@ try
     // candidate discovery, no real rendering. Only boxes enter the query shader.
     for(int i=0;i<count;i++){var go=new GameObject("Owned query entry "+i){hideFlags=HideFlags.HideAndDontSave};go.transform.SetParent(nativeRoot.transform,false);renderers[i]=go.AddComponent<MeshRenderer>();}
     void ResetCamera(){camera.transform.SetPositionAndRotation(Vector3.zero,Quaternion.identity);camera.nearClipPlane=.1f;camera.farClipPlane=100f;camera.fieldOfView=60f;camera.aspect=(float)width/height;camera.ResetWorldToCameraMatrix();camera.ResetProjectionMatrix();camera.nonJitteredProjectionMatrix=camera.projectionMatrix;}
-    ResetCamera();var originalVP=GL.GetGPUProjectionMatrix(camera.projectionMatrix,false)*camera.worldToCameraMatrix;
+    ResetCamera();var originalGpuProjection=GL.GetGPUProjectionMatrix(camera.projectionMatrix,false);var originalVP=originalGpuProjection*camera.worldToCameraMatrix;
+    var originalDepthProjection=new Vector4(-originalGpuProjection.m22,originalGpuProjection.m23,-originalGpuProjection.m32,originalGpuProjection.m33);
+    var depthTermsMethod=et.GetMethod("DepthProjectionTerms",BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic);
+    Check((Vector4)depthTermsMethod.Invoke(null,new object[]{originalGpuProjection})==originalDepthProjection,"runtime extraction retains actual GPU depth-only coefficients");
+    foreach(int component in new[]{2,6,3,7}) // m20, m21, m30, m31: clip z/w depending on view x/y.
+    {
+        var unsupported=originalGpuProjection;unsupported[component]=.25f;
+        Check((Vector4)depthTermsMethod.Invoke(null,new object[]{unsupported})==Vector4.zero,"runtime extraction disables cap for unsupported depth projection component "+component);
+    }
     float boxDepth=originalVP.MultiplyPoint(new Vector3(0,0,3)).z;var inverse=originalVP.inverse;
     Vector3 Point(float u,float v)=>inverse.MultiplyPoint(new Vector3(u*2-1,v*2-1,boxDepth));
     var extent=new Vector3(2f*3/(width*Mathf.Abs(originalVP.m00)),2f*3/(height*Mathf.Abs(originalVP.m11)),.001f);
@@ -90,6 +98,7 @@ try
     object Engine(int interval,bool changes)
     {
         var host=Empty(ht);Set(host,"<Mode>k__BackingField",Enum.Parse(assembly.GetType("FuckThisCulling.TestMode"),"D"));Set(host,"DepthBias",Config(.00001f));Set(host,"CoverJitterCycle",Config(false));Set(host,"debugSetting",Config(false));
+        Set(host,"DepthBiasMaxMetres",Config(.25f));
         var e=Empty(et);engines.Add(e);Set(e,"host",host);Set(e,"camera",camera);Set(e,"shader",shader);Set(e,"pc",Activator.CreateInstance(assembly.GetType("FuckThisCulling.PcGeometryGate"),true));
         foreach(string name in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline","siblingShadows"})
         {var f=et.GetField(name,flags);if(f!=null)f.SetValue(e,Activator.CreateInstance(f.FieldType));}
@@ -97,8 +106,10 @@ try
         Set(e,"generation",1);Set(e,"width",width);Set(e,"height",height);Set(e,"mask",camera.cullingMask);Set(e,"pendingHead",-1);Set(e,"pendingTail",-1);Set(e,"confirmationHead",-1);Set(e,"confirmationTail",-1);Set(e,"consumedCycle",-1);Set(e,"lastConsumed",-1);Set(e,"lastSubmissionFrame",-1);Set(e,"lastDecodedToken",-1);Set(e,"admissionToken",-1);
         Set(e,"sourceSize",new int[2]);Set(e,"destSize",new int[2]);Set(e,"fullSize",new int[2]);Set(e,"snapshot",Activator.CreateInstance(st,true));Set(e,"boxes",boxes);Set(e,"queryInterval",interval);Set(e,"stagedPath",interval>1);Set(e,"gpuChanges",changes);Set(e,"compactWords",compactWords);int words=compactWords+(changes?1+(packedWords+31)/32:0);Set(e,"words",words);Set(e,"dirtyMaskWords",(packedWords+31)/32);
         Set(e,"detailMode",2);Set(e,"detailOutputSize",new Vector2(width,height));Set(e,"detailDistance",0f);Set(e,"detailDiameter",0f);Set(e,"detailVisibleArea",1f);Set(e,"boxScale",1f);Set(e,"boxPadding",0f);Set(e,"staticBoxPadding",0f);Set(e,"depthMapping",false);
+        Set(e,"depthBiasMaxMetres",.25f); // Constructor-free seam explicitly supplies the startup-captured cap.
         var entries=(System.Collections.IList)Get(e,"entries");for(int i=0;i<count;i++){var entry=Activator.CreateInstance(entryType,true);Set(entry,"renderer",renderers[i]);entries.Add(entry);}
         var input=Buffer(count,32);input.SetData(boxes);Set(e,"bounds",input);var info=Buffer(4,4);info.SetData(new uint[4]);Set(e,"info",info);
+        Set(e,"orientedBounds",false);Set(e,"boxAxes",Array.CreateInstance(et.GetNestedType("BoxAxes",BindingFlags.NonPublic),count));Set(e,"axesBounds",Buffer(count,48));
         // Keep held storage absent: the real dispatch path must lazily create it,
         // even though this constructor-free seam bypasses GPU initialization.
         Check(Get(e,"heldMask")==null&&Get(e,"heldBits")==null,"held mask starts absent at reflection storage seam");
@@ -109,13 +120,16 @@ try
         for(int i=0;i<3;i++){var slot=Activator.CreateInstance(st,true);Set(slot,"buffer",Buffer(words,4));Set(slot,"data",new uint[words]);slots.SetValue(slot,i);}Set(e,"slots",slots);
         return e;
     }
-    uint[] Reference(object e,object snapshot,Texture full,Matrix4x4 query,Matrix4x4 raster,Vector3 position,float near,string label)
+    uint[] Reference(object e,object snapshot,Texture full,Matrix4x4 query,Matrix4x4 raster,Vector3 position,float near,Vector4 depthProjection,string label)
     {
         var c=Commands(label);var output=Buffer(compactWords,4);output.SetData(Enumerable.Repeat(poison,compactWords).ToArray());int k=shader.FindKernel("TestCompact");var levels=(System.Collections.IList)Get(e,"levels");
         c.SetComputeIntParam(shader,"Reversed",reversed?1:0);c.SetComputeIntParam(shader,"SourceToken",(int)Get(snapshot,"sourceCycleToken"));c.SetComputeIntParams(shader,"FullSize",width,height);c.SetComputeIntParam(shader,"BoxCount",count);c.SetComputeIntParam(shader,"LevelCount",levels.Count);c.SetComputeIntParam(shader,"TopOrigin",(bool)Get(snapshot,"flipY")?1:0);
         c.SetComputeMatrixParam(shader,"VP",query);c.SetComputeMatrixParam(shader,"RasterVP",raster);c.SetComputeVectorParam(shader,"CameraPosition",position);c.SetComputeFloatParam(shader,"NearPlane",near);c.SetComputeFloatParam(shader,"DepthBias",(float)Get(snapshot,"sourceBias"));c.SetComputeFloatParam(shader,"SmallCullDistance",0);
+        c.SetComputeFloatParam(shader,"DepthBiasMaxMetres",(float)Get(e,"depthBiasMaxMetres"));c.SetComputeVectorParam(shader,"DepthProjection",depthProjection);
         c.SetComputeIntParam(shader,"DetailMode",2);c.SetComputeVectorParam(shader,"DetailOutputSize",new Vector4(width,height,0,0));c.SetComputeFloatParam(shader,"DetailMinDistance",0);c.SetComputeFloatParam(shader,"DetailMaxDiameter",0);c.SetComputeFloatParam(shader,"DetailMaxVisibleArea",1);c.SetComputeFloatParam(shader,"DetailBoundsScale",1);c.SetComputeFloatParam(shader,"DetailBoundsPadding",0);c.SetComputeFloatParam(shader,"DetailStaticBoundsPadding",0);
         c.SetComputeBufferParam(shader,k,"HeldMask",heldMask);c.SetComputeIntParam(shader,"HeldMaskValid",0);c.SetComputeFloatParam(shader,"HeldGlimpseMaxArea",0f);
+        c.SetComputeBufferParam(shader,k,"BoxAxes",(ComputeBuffer)Get(e,"axesBounds"));c.SetComputeIntParam(shader,"OrientedBoxes",0);
+        c.SetComputeFloatParam(shader,"DecalVisibleSharePercent",0);c.SetComputeFloatParam(shader,"DecalMinimumDistanceMetres",50);
         c.SetComputeBufferParam(shader,k,"Boxes",(ComputeBuffer)Get(e,"bounds"));c.SetComputeBufferParam(shader,k,"DepthInfo",(ComputeBuffer)Get(e,"info"));c.SetComputeBufferParam(shader,k,"Compact",output);c.SetComputeTextureParam(shader,k,"FullDepth",full);
         for(int i=0;i<13;i++)c.SetComputeTextureParam(shader,k,"H"+i,(RenderTexture)levels[Math.Min(i,levels.Count-1)]);
         c.DispatchCompute(shader,k,(packedWords+63)/64,1,1);var data=Capture(c,output,label);SaveWords(label,data);return data;
@@ -139,6 +153,8 @@ try
                 Check((int)Get(slot,"sliceIndex")==slice&&(int)Get(slot,"sliceCount")==slices&&stride==slices,"actual PrepareQuerySlot range plan");
                 Check((int)Get(slot,"sourceBoxCount")==count&&(bool)Get(slot,"coverageRecorded"),"real capture source membership/coverage");
                 Check((Matrix4x4)Get(slot,"sourceQueryVP")==originalVP&&(Matrix4x4)Get(slot,"sourceRasterVP")==originalVP&&(Vector3)Get(slot,"position")==Vector3.zero&&(float)Get(slot,"sourceNear")==.1f&&(float)Get(slot,"sourceBias")==.00001f,"captured camera matrices/position/near/bias, not later camera/config");
+                Check((Vector4)Get(slot,"sourceDepthProjection")==originalDepthProjection,"captured exact GPU query depth coefficients, not later camera projection");
+                Check((float)Get(e,"depthBiasMaxMetres")==.25f,"startup-captured cap unchanged by later live config");
                 int callbackCount=0,receivedLength=0,callbackFrame=-1;uint[] received=null;Exception callbackError=null;
                 Action<UnityEngine.Rendering.AsyncGPUReadbackRequest> callback=r=>
                 {
@@ -166,17 +182,19 @@ try
                 var info=(ComputeBuffer)Get(e,"info");var inspect=Commands("source metadata "+prefix+"-slice"+slice);var sourceInfo=Capture(inspect,info,"source metadata");Check(sourceInfo.Length==4&&sourceInfo[0]==width&&sourceInfo[1]==height&&sourceInfo[2]==0&&sourceInfo[3]==(uint)sourceToken,"cached DepthInfo retains ORIGINAL SourceToken, not dispatch token");
                 if(slice==0)
                 {
-                    baseline=Reference(e,captured,initialFullDepth,(Matrix4x4)Get(captured,"sourceQueryVP"),(Matrix4x4)Get(captured,"sourceRasterVP"),(Vector3)Get(captured,"position"),(float)Get(captured,"sourceNear"),prefix+"-original-full-TestCompact");
+                    baseline=Reference(e,captured,initialFullDepth,(Matrix4x4)Get(captured,"sourceQueryVP"),(Matrix4x4)Get(captured,"sourceRasterVP"),(Vector3)Get(captured,"position"),(float)Get(captured,"sourceNear"),(Vector4)Get(captured,"sourceDepthProjection"),prefix+"-original-full-TestCompact");
                     Check(baseline[0]==width&&baseline[1]==height&&baseline[2]==0&&baseline[3]==(uint)sourceToken,"old full TestCompact SAME snapshot mip/source metadata");
                     for(int i=0;i<count;i++)Check((byte)(baseline[4+i/4]>>((i&3)*8))==canonical[i%8],"independent canonical reference lane "+i);
                     Check((baseline[baseline.Length-1]&0xffffff00u)==0,"reference global tail lanes zero");
                     // Mutate the ORIGINAL depth object and actual native camera,
                     // not a substitute texture. Later runtime cohorts must ignore both.
-                    MutateSourceAndCamera();Set(Get(e,"host"),"DepthBias",Config(.1f));
-                    var liveControl=Reference(e,captured,source,(Matrix4x4)Get(captured,"sourceQueryVP"),(Matrix4x4)Get(captured,"sourceRasterVP"),(Vector3)Get(captured,"position"),(float)Get(captured,"sourceNear"),prefix+"-mutated-FullDepth-control");
+                    MutateSourceAndCamera();Set(Get(e,"host"),"DepthBias",Config(.1f));Set(Get(e,"host"),"DepthBiasMaxMetres",Config(9f));
+                    var liveControl=Reference(e,captured,source,(Matrix4x4)Get(captured,"sourceQueryVP"),(Matrix4x4)Get(captured,"sourceRasterVP"),(Vector3)Get(captured,"position"),(float)Get(captured,"sourceNear"),(Vector4)Get(captured,"sourceDepthProjection"),prefix+"-mutated-FullDepth-control");
                     Check((liveControl[4]&255u)==0u&&(baseline[4]&255u)==133u,"FullDepth mutation is classification-sensitive (reason33 -> visible)");
-                    var currentVP=GL.GetGPUProjectionMatrix(camera.projectionMatrix,false)*camera.worldToCameraMatrix;
-                    var cameraControl=Reference(e,captured,initialFullDepth,currentVP,currentVP,camera.transform.position,camera.nearClipPlane,prefix+"-mutated-camera-control");
+                    var currentGpuProjection=GL.GetGPUProjectionMatrix(camera.projectionMatrix,false);var currentVP=currentGpuProjection*camera.worldToCameraMatrix;
+                    var currentDepthProjection=new Vector4(-currentGpuProjection.m22,currentGpuProjection.m23,-currentGpuProjection.m32,currentGpuProjection.m33);
+                    Check(currentDepthProjection!=originalDepthProjection,"native projection mutation changes depth coefficients");
+                    var cameraControl=Reference(e,captured,initialFullDepth,currentVP,currentVP,camera.transform.position,camera.nearClipPlane,currentDepthProjection,prefix+"-mutated-camera-control");
                     Check(!cameraControl.Skip(4).SequenceEqual(baseline.Skip(4)),"native camera mutation is classification-sensitive");
                 }
                 var expectedMasks=new uint[(length+31)/32];

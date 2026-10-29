@@ -313,32 +313,7 @@ namespace FuckThisCulling
     internal sealed partial class VisibilityEngine
     {
         RuntimeMetrics Metrics=>Plugin.ActiveRuntimeMeasurement;
-        internal string MeasurementAaPolicy
-        {
-            get
-            {
-                // DLSSJitter itself changes every frame; capture policy fields only.
-                var text=new StringBuilder();
-                foreach(var component in camera.GetComponents<Behaviour>())
-                {
-                    if(component==null)continue;string name=component.GetType().Name;
-                    if(name!="SSAA"&&name!="SSAAImpl"&&name!="SSAAPropagator"&&name!="PostProcessLayer")continue;
-                    text.Append(name).Append(':').Append(component.isActiveAndEnabled).Append(';');
-                    var impl=component.GetType().GetField("_impl",BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)?.GetValue(component);
-                    foreach(var value in new object[]{component,impl})
-                    {
-                        if(value==null)continue;
-                        foreach(string fieldName in new[]{"EnableDLSS","EnableFSR2","EnableFSR3","DLSSOutputFlipY","SwapDLSSUpDown","FlippedV","UseProjectionMatrix","DepthCopyMode","DLSSJitterXScale","DLSSJitterYScale","DLSSMVScale","antialiasingMode","_currentSSRatio","_SSRatio"})
-                        {
-                            var info=value.GetType().GetField(fieldName,BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic);
-                            if(info!=null)text.Append(fieldName).Append('=').Append(Convert.ToString(info.GetValue(value),CultureInfo.InvariantCulture)).Append(';');
-                        }
-                    }
-                    if(component is PostProcessLayer layer)text.Append("jitterSpread=").Append(F(layer.temporalAntialiasing.jitterSpread)).Append(';');
-                }
-                return text.ToString();
-            }
-        }
+        internal string MeasurementAaPolicy=>CensusAaPolicy(camera);
         sealed partial class Slot { internal int metricReadSession,metricReadFrame; }
         sealed partial class Entry { internal int metricSession,metricEnqueueFrame,metricProofSession,metricProofFrame; }
         void MetricQueueAge(Entry e,bool applied)

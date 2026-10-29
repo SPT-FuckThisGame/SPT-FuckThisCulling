@@ -36,12 +36,14 @@ namespace FuckThisCulling
             for(int i=0;i<materials.Length;i++)if(materials[i]==null||materials[i].shader==null)return false;
             return true;
         }
-        static byte MaterialKind(Material[] materials)
+        static byte MaterialKind(Material[] materials,out bool decal)
         {
-            bool glass=materials.Length>0,tree=false;
+            bool glass=materials.Length>0,tree=false;decal=materials.Length>0;
             for(int i=0;i<materials.Length;i++)
             {
-                var m=materials[i];if(m!=null&&m.shader!=null&&m.shader.name.Contains("SpeedTree"))tree=true;
+                var m=materials[i];var shader=m==null?null:m.shader;string name=shader==null?null:shader.name;
+                if(name!=null&&name.Contains("SpeedTree"))tree=true;
+                if(name==null||!name.StartsWith("Decal/",StringComparison.Ordinal))decal=false;
                 if(!Glass(m))glass=false;
             }
             return (byte)(tree?1:glass?2:0);
@@ -62,8 +64,8 @@ namespace FuckThisCulling
         {
             bool sky=false;
             for(int i=0;i<materials.Length;i++)if(materials[i].shader.name.StartsWith("Time of Day/",StringComparison.Ordinal)){sky=true;break;}
-            var t=renderer.transform;
-            var e=new Entry{renderer=renderer,filter=filter,mesh=filter.sharedMesh,parent=t.parent,transform=t,gameObject=renderer.gameObject,rendererId=renderer.GetInstanceID(),matrix=renderer.localToWorldMatrix,rawBounds=renderer.bounds,preparedMetadata=true,kind=MaterialKind(materials),sky=sky,loot=owners.loot,interactive=owners.interactive,window=owners.window,body=owners.body,animator=owners.animator,animation=owners.animation};
+            var t=renderer.transform;byte kind=MaterialKind(materials,out bool decal);
+            var e=new Entry{renderer=renderer,filter=filter,mesh=filter.sharedMesh,parent=t.parent,transform=t,gameObject=renderer.gameObject,rendererId=renderer.GetInstanceID(),matrix=renderer.localToWorldMatrix,rawBounds=renderer.bounds,localBounds=renderer.localBounds,staticBatched=renderer.isPartOfStaticBatch,preparedMetadata=true,kind=kind,decal=decal,sky=sky,loot=owners.loot,interactive=owners.interactive,window=owners.window,body=owners.body,animator=owners.animator,animation=owners.animation};
             ClassifyOwners(e);return e;
         }
         static bool DestroyedOwner(Component owner)=>!ReferenceEquals(owner,null)&&owner==null;
@@ -320,9 +322,9 @@ namespace FuckThisCulling
                 {
                     if(renderer!=null&&!CoverageLifecycle.PlayerOwner(renderer)&&seen.TryGetValue(renderer,out var e)&&e!=null&&e.filter!=null)
                     {
-                        ReadOwners(e);e.kind=MaterialKind(renderer.sharedMaterials);ClassifyOwners(e);
+                        ReadOwners(e);e.kind=MaterialKind(renderer.sharedMaterials,out e.decal);ClassifyOwners(e);
                         e.parent=e.transform.parent;e.mesh=e.filter.sharedMesh;
-                        e.matrix=renderer.localToWorldMatrix;e.rawBounds=renderer.bounds;hooks.RevalidatedEntries++;
+                        CaptureBounds(e);hooks.RevalidatedEntries++;
                     }
                     yield return null;
                 }
@@ -450,11 +452,12 @@ namespace FuckThisCulling
                 Phase="ReconcileSeed";
                 foreach(var ignored in Slices(staged.AbsorbPreparedMutationsSteps(hooks)))yield return null;
                 foreach(var ignored in Slices(staged.ReconcileSeedSteps(!initial)))yield return null;
-                if(initial)foreach(var ignored in Slices(gate.RestoreUnclaimedSteps()))yield return null;
                 // A finite final dirty snapshot absorbs mutations during a sliced fixture
                 // handoff. Further mutations already revoke proof and enter the active queue.
                 foreach(var ignored in Slices(staged.AbsorbPreparedMutationsSteps(hooks)))yield return null;
                 foreach(var ignored in Slices(staged.ReconcileSeedSteps(true)))yield return null;
+                // Only now can every final reconciled eligible entry have claimed its seed.
+                if(initial)foreach(var ignored in Slices(gate.RestoreUnclaimedSteps()))yield return null;
                 Phase="ShadowFinalize";
                 foreach(var ignored in Slices(staged.ShadowFinalizeSteps()))yield return null;
                 ReportMutations();
@@ -560,10 +563,9 @@ namespace FuckThisCulling
                     if(NeedsOwnerRevalidation(e))
                     {
                         if(e.renderer.GetComponentInParent<EFT.Player>(true)!=null)continue;
-                        ReadOwners(e);e.kind=MaterialKind(e.renderer.sharedMaterials);ClassifyOwners(e);
+                        ReadOwners(e);e.kind=MaterialKind(e.renderer.sharedMaterials,out e.decal);ClassifyOwners(e);
                     }
-                    e.matrix=e.renderer.localToWorldMatrix;e.parent=e.transform.parent;e.mesh=e.filter.sharedMesh;
-                    e.rawBounds=e.renderer.bounds;
+                    CaptureBounds(e);e.parent=e.transform.parent;e.mesh=e.filter.sharedMesh;
                     engine.AddPreparedCandidate(e);
                 }
                 foreach(var shadow in shadows)if(shadow!=null)engine.CollectSiblingShadowProxy(shadow);

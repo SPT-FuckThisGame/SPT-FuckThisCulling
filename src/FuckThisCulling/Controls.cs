@@ -16,7 +16,7 @@ namespace FuckThisCulling
             public bool? IsAdvanced;
             public int Order;
         }
-        enum ControlAction { None, Freeze, Csv, Trace, Census, ShadowExperiment }
+        enum ControlAction { None, Freeze, Csv, Trace, Census, ShadowExperiment, MatchedBenchmark }
         ConfigEntry<bool> hiZSetting;
         ConfigEntry<bool> debugSetting;
         bool previousDebug;
@@ -34,6 +34,7 @@ namespace FuckThisCulling
             GUILayout.BeginVertical();
             if(GUILayout.Button(engine?.Frozen==true?"Resume Hi-Z evaluation":"Freeze current Hi-Z visibility"))pendingAction=ControlAction.Freeze;
             if(GUILayout.Button(benchmark.Active?"Stop and save frame CSV":"Start frame CSV capture"))pendingAction=ControlAction.Csv;
+            if(GUILayout.Button(benchmark.MatchedActive?"Stop matched A/D benchmark":"Matched A/D benchmark"))pendingAction=ControlAction.MatchedBenchmark;
             if(GUILayout.Button(engine?.TraceActive==true?"Save renderer trace now":"Capture renderer churn (128 queries)"))pendingAction=ControlAction.Trace;
             if(GUILayout.Button("Export culling census"))pendingAction=ControlAction.Census;
             if(GUILayout.Button(shadowExperiment?.Active==true?"Stop shadow experiment and restore casters":"Shadow experiment: suppress ShadowsOnly casters"))pendingAction=ControlAction.ShadowExperiment;
@@ -68,9 +69,39 @@ namespace FuckThisCulling
             {
                 case ControlAction.Freeze:Report(engine==null?"Freeze requires Hi-Z culling enabled":DebugVisible?"Turn off KeepAllResearchGeometryVisible before freezing suppression":engine.ToggleFreeze());break;
                 case ControlAction.Csv:benchmark.Toggle();break;
+                case ControlAction.MatchedBenchmark:benchmark.ToggleMatched();break;
                 case ControlAction.Trace:Report(engine==null||engine.Frozen?"Renderer trace requires Hi-Z culling enabled and unfrozen":engine.TraceActive?engine.ExportTrace():engine.StartTrace("churn-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmss"),128));break;
-                case ControlAction.Census:Report(engine==null?"Culling census requires Hi-Z culling enabled":engine.ExportCullingCensus());break;
+                case ControlAction.Census:
+                    if(engine!=null)Report(engine.ExportCullingCensus());
+                    else Report(TryPreparationCamera(out var censusCamera)?VisibilityEngine.ExportCullingCensus(this,gate,censusCamera):"Culling census needs an active FPS camera");
+                    break;
                 case ControlAction.ShadowExperiment:ToggleShadowExperiment();break;
+            }
+        }
+        // The matched driver changes the saved checkbox, leaving preparation,
+        // handoff and restoration on the exact same path as the normal toggle.
+        internal bool BenchmarkRequestedHiZ=>hiZSetting.Value;
+        internal void RequestBenchmarkMode(bool enabled){hiZSetting.Value=enabled;}
+        internal bool BenchmarkModeActive(TestMode target)=>Mode==target&&(target==TestMode.A?engine==null:SuppressionMode&&engine!=null&&!engine.Invalid);
+        Func<bool> benchmarkMenuOpen;
+        bool benchmarkMenuResolved;
+        internal bool BenchmarkUiOpen
+        {
+            get
+            {
+                if(!benchmarkMenuResolved)
+                {
+                    benchmarkMenuResolved=true;
+                    foreach(var info in BepInEx.Bootstrap.Chainloader.PluginInfos.Values)
+                    {
+                        var menu=info.Instance;
+                        if(menu==null||menu.GetType().FullName!="ConfigurationManager.ConfigurationManager")continue;
+                        var getter=menu.GetType().GetProperty("DisplayingWindow")?.GetGetMethod();
+                        if(getter!=null&&getter.ReturnType==typeof(bool))benchmarkMenuOpen=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),menu,getter);
+                        break;
+                    }
+                }
+                return benchmarkMenuOpen!=null&&benchmarkMenuOpen();
             }
         }
         void LogConfigurationMenuState(string trigger)

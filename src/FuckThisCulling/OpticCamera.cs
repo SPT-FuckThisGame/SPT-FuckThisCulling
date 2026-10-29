@@ -21,6 +21,7 @@ namespace FuckThisCulling
         int diagnosticOpticAttachId,diagnosticOpticAttachWidth,diagnosticOpticAttachHeight,diagnosticOpticAttachLevels;
         RenderingPath diagnosticOpticAttachPath;
         Matrix4x4 opticQueryVP,opticRasterVP,opticMarginVP;
+        Vector4 opticDepthProjection;
         Vector3 opticPosition;
         Vector3 opticRingAnchor;bool opticRingAnchorValid;
         Vector4 opticOutputSize;
@@ -150,7 +151,9 @@ namespace FuckThisCulling
             if(disposed||invalid||Frozen||!host.EngineLive||!host.SuppressionMode||!EnsureOpticResources())return;
             var projection=opticCamera.projectionMatrix;var view=opticCamera.worldToCameraMatrix;
             var query=StableQueryProjection(projection,opticCamera.nonJitteredProjectionMatrix,opticWidth,opticHeight);
-            opticQueryVP=GL.GetGPUProjectionMatrix(query,false)*view;opticRasterVP=GL.GetGPUProjectionMatrix(projection,false)*view;
+            var gpuProjection=GL.GetGPUProjectionMatrix(query,false);
+            opticDepthProjection=DepthProjectionTerms(ref gpuProjection);
+            opticQueryVP=gpuProjection*view;opticRasterVP=GL.GetGPUProjectionMatrix(projection,false)*view;
             opticPosition=opticCamera.transform.position;opticNear=opticCamera.nearClipPlane;opticFov=opticCamera.fieldOfView;
             // The margin covers the optic view and lens footprint where FPS depth cannot vouch
             // for geometry. Ring results hold existing state near the scope-in position
@@ -186,18 +189,21 @@ namespace FuckThisCulling
             fullSize[0]=opticWidth;fullSize[1]=opticHeight;cb.SetComputeIntParams(shader,fullSizeId,fullSize);
             cb.SetComputeMatrixParam(shader,vpId,opticQueryVP);cb.SetComputeMatrixParam(shader,rasterVpId,opticRasterVP);cb.SetComputeMatrixParam(shader,opticMarginVpId,opticMarginVP);
             cb.SetComputeVectorParam(shader,cameraPositionId,opticPosition);cb.SetComputeFloatParam(shader,nearPlaneId,opticNear);cb.SetComputeFloatParam(shader,depthBiasId,slot.sourceBias);
+            cb.SetComputeFloatParam(shader,depthBiasMaxMetresId,depthBiasMaxMetres);cb.SetComputeVectorParam(shader,depthProjectionId,opticDepthProjection);
             cb.SetComputeIntParam(shader,boxCountId,slot.sourceBoxCount);cb.SetComputeIntParam(shader,levelCountId,opticLevels.Count);cb.SetComputeIntParam(shader,topOriginId,slot.flipY?1:0);
             cb.SetComputeFloatParam(shader,smallCullDistanceId,smallDistanceEnabled?smallDistance*Mathf.Tan(camera.fieldOfView*Mathf.Deg2Rad*.5f)/Mathf.Tan(opticFov*Mathf.Deg2Rad*.5f):0);
             cb.SetComputeIntParam(shader,detailModeId,Math.Min(detailMode,1));cb.SetComputeVectorParam(shader,detailOutputSizeId,opticOutputSize);
             cb.SetComputeFloatParam(shader,detailMinDistanceId,detailDistance);cb.SetComputeFloatParam(shader,detailMaxDiameterId,detailDiameter);cb.SetComputeFloatParam(shader,detailMaxVisibleAreaId,detailVisibleArea);
             cb.SetComputeFloatParam(shader,detailBoundsScaleId,boxScale);cb.SetComputeFloatParam(shader,detailBoundsPaddingId,boxPadding);cb.SetComputeFloatParam(shader,detailStaticBoundsPaddingId,staticBoxPadding);
             cb.SetComputeTextureParam(shader,kernel,fullDepthId,opticLevels[0]);cb.SetComputeBufferParam(shader,kernel,depthInfoId,opticInfo);cb.SetComputeBufferParam(shader,kernel,boxesId,bounds);cb.SetComputeBufferParam(shader,kernel,compactId,slot.buffer);
+            BindBoxAxes(cb,kernel);
             for(int i=0;i<13;i++)cb.SetComputeTextureParam(shader,kernel,hizIds[i],opticLevels[Math.Min(i,opticLevels.Count-1)]);
             if(slot.ranged){cb.SetComputeIntParam(shader,rangeFirstId,slot.firstWord);cb.SetComputeIntParam(shader,rangeCountId,slot.wordCount);cb.SetComputeIntParam(shader,rangeStrideId,slot.groupStride);}
             // Occlusion from an unchanged eye position is independent of view direction:
             // pre-ADS proof stays valid behind the eyepiece; farther movement falls back to reveal.
             bool ringHold=opticRingAnchorValid&&Vector3.Distance(slot.position,opticRingAnchor)<=host.MotionDistance.Value;
             cb.SetComputeIntParam(shader,opticRingHoldId,ringHold?1:0);
+            BindDecalPolicy(cb,true);
             FlushHeldMask(cb);cb.SetComputeBufferParam(shader,kernel,heldMaskId,heldMask);cb.SetComputeFloatParam(shader,heldGlimpseMaxAreaId,0);
             cb.DispatchCompute(shader,kernel,groups,1,1);slot.opticMerged=true;OpticMergedQueries++;Metrics?.Add(RuntimeMetrics.Counter.OpticMergedQueries);
             if(ringHold)OpticRingHoldMerges++;else OpticRingRevealMerges++;

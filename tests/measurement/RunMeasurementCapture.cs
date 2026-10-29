@@ -39,7 +39,8 @@ if(args.ContainsKey("metrics")&&!(bool)args["metrics"])throw new NotSupportedExc
 var type=plugin.GetType();var benchmark=type.GetField("benchmark",flags).GetValue(plugin);var bt=benchmark.GetType();
 var active=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),benchmark,bt.GetProperty("Active",flags).GetGetMethod(true));
 var toggle=(Action)Delegate.CreateDelegate(typeof(Action),benchmark,bt.GetMethod("Toggle",flags));
-var stop=(Action)Delegate.CreateDelegate(typeof(Action),benchmark,bt.GetMethod("Stop",flags));
+var stopWithReason=(Action<string>)Delegate.CreateDelegate(typeof(Action<string>),benchmark,bt.GetMethod("Stop",flags));
+Action stop=()=>stopWithReason("measurement harness stop");
 if(active()||type.GetField("ActiveRuntimeMeasurement",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public).GetValue(null)!=null)throw new InvalidOperationException("An existing Benchmark/runtime measurement is active");
 var modeMethod=type.GetMethod("SetMode",flags);var enumType=modeMethod.GetParameters()[0].ParameterType;
 var argument=System.Linq.Expressions.Expression.Parameter(typeof(int),"mode");

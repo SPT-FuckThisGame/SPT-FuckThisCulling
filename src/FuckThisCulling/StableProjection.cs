@@ -5,6 +5,14 @@ namespace FuckThisCulling
 {
     internal sealed partial class VisibilityEngine
     {
+        internal static Vector4 DepthProjectionTerms(ref Matrix4x4 gpuProjection)
+        {
+            // Scalar NDC depth only identifies view depth when z/w do not depend on view x/y.
+            // Unsupported oblique projections disable the metric cap, retaining the NDC bias.
+            if(gpuProjection.m20!=0||gpuProjection.m21!=0||gpuProjection.m30!=0||gpuProjection.m31!=0)return Vector4.zero;
+            return new Vector4(-gpuProjection.m22,gpuProjection.m23,-gpuProjection.m32,gpuProjection.m33);
+        }
+
         // The existing shader expands its raster footprint by two full-resolution
         // pixels. Use a stable footprint only when jitter is within one pixel and
         // all other projection terms match, retaining coverage of jittered depth.

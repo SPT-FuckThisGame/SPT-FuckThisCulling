@@ -37,6 +37,7 @@ namespace FuckThisCulling
         static readonly int reversedId=Shader.PropertyToID("Reversed"),sourceTokenId=Shader.PropertyToID("SourceToken"),sourceSizeId=Shader.PropertyToID("SourceSize"),destinationSizeId=Shader.PropertyToID("DestinationSize"),recordSourceId=Shader.PropertyToID("RecordSource");
         static readonly int depthInfoId=Shader.PropertyToID("DepthInfo"),sourceId=Shader.PropertyToID("Source"),destinationId=Shader.PropertyToID("Destination"),fullSizeId=Shader.PropertyToID("FullSize"),boxCountId=Shader.PropertyToID("BoxCount"),levelCountId=Shader.PropertyToID("LevelCount"),topOriginId=Shader.PropertyToID("TopOrigin");
         static readonly int vpId=Shader.PropertyToID("VP"),cameraPositionId=Shader.PropertyToID("CameraPosition"),nearPlaneId=Shader.PropertyToID("NearPlane"),depthBiasId=Shader.PropertyToID("DepthBias"),rasterVpId=Shader.PropertyToID("RasterVP");
+        static readonly int depthBiasMaxMetresId=Shader.PropertyToID("DepthBiasMaxMetres"),depthProjectionId=Shader.PropertyToID("DepthProjection");
         static readonly int detailModeId=Shader.PropertyToID("DetailMode"),detailOutputSizeId=Shader.PropertyToID("DetailOutputSize"),detailMinDistanceId=Shader.PropertyToID("DetailMinDistance"),detailMaxDiameterId=Shader.PropertyToID("DetailMaxDiameter"),detailMaxVisibleAreaId=Shader.PropertyToID("DetailMaxVisibleArea"),detailBoundsScaleId=Shader.PropertyToID("DetailBoundsScale"),detailBoundsPaddingId=Shader.PropertyToID("DetailBoundsPadding");
         static readonly int fullDepthId=Shader.PropertyToID("FullDepth"),smallCullDistanceId=Shader.PropertyToID("SmallCullDistance"),boxesId=Shader.PropertyToID("Boxes"),compactId=Shader.PropertyToID("Compact"),packedWordCountId=Shader.PropertyToID("PackedWordCount"),dirtyMaskOffsetId=Shader.PropertyToID("DirtyMaskOffset"),previousVisibilityId=Shader.PropertyToID("PreviousVisibility");
         ComputeBuffer bounds,info; Box[] boxes; int[] applyQueue; GpuTiming timing; CommandBuffer renderCommands;
@@ -134,6 +135,7 @@ namespace FuckThisCulling
         internal VisibilityEngine(Plugin plugin,Camera gameplay,ComputeShader compute,PcGeometryGate gate,bool defer)
         {
             host=plugin;camera=gameplay;shader=compute;pc=gate;depthMapping=plugin.FlipDepthY.Value;
+            pc.RetainedLog=host.Report;
             preparing=true;shadowTopologyPreparing=true;
             if(SystemInfo.graphicsDeviceType!=GraphicsDeviceType.Direct3D11||!SystemInfo.supportsComputeShaders||!SystemInfo.supportsAsyncGPUReadback)throw new InvalidOperationException("D3D11 compute and async GPU readback required");
             if(camera==null||camera.orthographic||camera.actualRenderingPath!=RenderingPath.DeferredShading)throw new InvalidOperationException("Perspective deferred FPS camera required");
@@ -169,6 +171,7 @@ namespace FuckThisCulling
             preparation?.SetPhase("Storage");
             int capacity=entries.Count+host.DynamicReserve.Value;
             boxes=new Box[capacity];yield return null;
+            boxAxes=new BoxAxes[capacity];yield return null;
             applyQueue=new int[capacity];yield return null;
             deltaCache=new VisibilityDeltaCache(capacity);yield return null;
             desired.Capacity=retry.Capacity=waiting.Capacity=owned.Capacity=capacity;
@@ -183,6 +186,7 @@ namespace FuckThisCulling
             AuditInitMs=watch.Elapsed.TotalMilliseconds-phase;phase=watch.Elapsed.TotalMilliseconds;
             preparation?.SetPhase("GPU");
             bounds=new ComputeBuffer(capacity,32);yield return null;
+            axesBounds=new ComputeBuffer(capacity,48);yield return null;
             EnsureHeldMask();yield return null;
             info=new ComputeBuffer(4,4);yield return null;
             compactWords=4+(capacity+3)/4;
@@ -380,6 +384,8 @@ namespace FuckThisCulling
         void ReconcileSeed()
         {
             var work=ReconcileSeedSteps(false);while(work.MoveNext()) { }
+            work=ReconcileSeedSteps(true);while(work.MoveNext()) { }
+            // Match the sliced path: only after late claims drain do omissions become retained.
             pc.RestoreUnclaimedStartupVisibility();
         }
         internal System.Collections.IEnumerator ReconcileSeedSteps(bool dirtyOnly)
@@ -413,6 +419,7 @@ namespace FuckThisCulling
             e.pc=pc.Owned.Contains(e.renderer);e.proxy=pc.Proxies.Contains(e.renderer);
             var matrix=e.renderer.localToWorldMatrix;
             var parent=e.transform.parent;var mesh=e.filter.sharedMesh;
+            var local=e.renderer.localBounds;bool staticBatched=e.renderer.isPartOfStaticBatch;
             bool ownersChanged=changed||NeedsOwnerRevalidation(e);
             if(ownersChanged)
             {
@@ -429,11 +436,11 @@ namespace FuckThisCulling
                 e.attachedToPlayer=e.renderer.GetComponentInParent<EFT.Player>(true)!=null;
                 AttachShadowGroups(e);SyncCoverageAudit(i);
             }
-            if(e.dynamic||ownersChanged||parent!=e.parent||matrix!=e.matrix||mesh!=e.mesh)
+            if(e.dynamic||ownersChanged||parent!=e.parent||matrix!=e.matrix||mesh!=e.mesh||orientedBounds&&(!local.Equals(e.localBounds)||staticBatched!=e.staticBatched))
             {
-                UpdateShadowBounds(i,e.renderer.bounds);e.matrix=matrix;e.parent=parent;e.mesh=mesh;
+                UpdateShadowBounds(i,e.renderer.bounds,local,staticBatched);e.matrix=matrix;e.parent=parent;e.mesh=mesh;
             }
-            e.startupCandidate=!changed&&!e.handoffSeeded&&pc.HasStartupHidden(e.renderer);
+            e.startupCandidate=pc.HasStartupHidden(e.renderer)||pc.HasRetainedHidden(e.renderer);
             boxes[i]=MakeBox(e,e.rawBounds);e.lastState=3;
             if(mesh==null)boxes[i].valid=0;
             deltaCache.Configure(i,e.kind,boxes[i].valid==1);
@@ -455,6 +462,8 @@ namespace FuckThisCulling
             depthMapping=host.FlipDepthY.Value;
             deltaCache.EnableActionFiltering();classificationCacheReady=true;deltaCache.PrimeOutside();
             bounds.SetData(boxes);
+            for(int i=0;i<entries.Count;i++)boxAxes[i]=entries[i].axes;
+            axesBounds.SetData(boxAxes);
             if(hooks!=null){coverageLifecycle=hooks;hooks.Attach(BeforeOwnerMutation,AfterOwnerMutation,Fail);}
             else if(coverageLifecycle==null)coverageLifecycle=new CoverageLifecycle(BeforeOwnerMutation,AfterOwnerMutation,Fail);
             AttachCameraCommands();
@@ -732,6 +741,7 @@ namespace FuckThisCulling
         }
         internal void SyncDepthMapping()
         {
+            if(!disposed){pc.CheckRetainedCamera(camera);pc.UpdateRetainedDetails(Time.realtimeSinceStartupAsDouble);}
             if(disposed||host.FlipDepthY.Value==depthMapping)return;
             if(host.EngineLive&&DiagnosticAvailable)ReportDiagnostic("SyncDepthMapping restore: flipY="+depthMapping+"->"+host.FlipDepthY.Value+" owned="+owned.Count);
             depthMapping=host.FlipDepthY.Value;
@@ -937,6 +947,7 @@ namespace FuckThisCulling
                     metrics?.Add(RuntimeMetrics.Counter.ConsumeInactive);RestoreAllMeasured();ApplyMs=RestoreMs;return;
                 }
                 diagnosticInactive=false;
+                SyncDecalPolicy();
                 // SSAA changes the shared native cycle for TAA/DLSS/FSR and render scale.
                 // A new jitter position set restarts proof; a repeat-count change does not.
                 // While the optic (own TAA, shared statics) is live the FPS policy is held.
@@ -1036,6 +1047,7 @@ namespace FuckThisCulling
                     }
                     invalid=true;Rejection="camera layout";ReleaseOpticResources();RestoreAll();return;
                 }
+                SyncDecalPolicy();
                 SyncQueryCadence();
                 if(!snapshotActive&&!QueryDue()){CadenceSkipped++;renderCommands?.Clear();PrepareMs=0;return;}
                 lastQuery=Time.frameCount;RefreshOwnedCoverage();if(invalid)return;Audit();FlushBounds();timing?.Drain();
@@ -1078,15 +1090,18 @@ namespace FuckThisCulling
             cb.BeginSample("FuckThisCulling.Query");fullSize[0]=width;fullSize[1]=height;cb.SetComputeIntParams(shader,fullSizeId,fullSize);
             cb.SetComputeIntParam(shader,boxCountId,slot.sourceBoxCount);cb.SetComputeIntParam(shader,levelCountId,levels.Count);cb.SetComputeIntParam(shader,topOriginId,slot.flipY?1:0);
             cb.SetComputeMatrixParam(shader,vpId,slot.sourceQueryVP);cb.SetComputeVectorParam(shader,cameraPositionId,slot.position);cb.SetComputeFloatParam(shader,nearPlaneId,slot.sourceNear);cb.SetComputeFloatParam(shader,depthBiasId,slot.sourceBias);
+            cb.SetComputeFloatParam(shader,depthBiasMaxMetresId,depthBiasMaxMetres);cb.SetComputeVectorParam(shader,depthProjectionId,slot.sourceDepthProjection);
             cb.SetComputeMatrixParam(shader,rasterVpId,slot.sourceRasterVP);
             int kernel=slot.ranged?rangeQueryKernel:queryKernel;
             if(slot.ranged){cb.SetComputeIntParam(shader,rangeFirstId,slot.firstWord);cb.SetComputeIntParam(shader,rangeCountId,slot.wordCount);cb.SetComputeIntParam(shader,rangeStrideId,slot.groupStride);}
             cb.SetComputeIntParam(shader,detailModeId,detailMode);cb.SetComputeVectorParam(shader,detailOutputSizeId,new Vector4(detailOutputSize.x,detailOutputSize.y,0,0));
             cb.SetComputeFloatParam(shader,detailMinDistanceId,detailDistance);cb.SetComputeFloatParam(shader,detailMaxDiameterId,detailDiameter);cb.SetComputeFloatParam(shader,detailMaxVisibleAreaId,detailVisibleArea);
             cb.SetComputeFloatParam(shader,detailBoundsScaleId,boxScale);cb.SetComputeFloatParam(shader,detailBoundsPaddingId,boxPadding);cb.SetComputeFloatParam(shader,detailStaticBoundsPaddingId,staticBoxPadding);
+            BindDecalPolicy(cb,false);
             cb.SetComputeTextureParam(shader,kernel,fullDepthId,slot.ranged&&detailMode>=2?new RenderTargetIdentifier(snapshotDepth):sourceDepth);
             cb.SetComputeFloatParam(shader,smallCullDistanceId,smallDistanceEnabled?smallDistance:0);
             cb.SetComputeBufferParam(shader,kernel,boxesId,bounds);cb.SetComputeBufferParam(shader,kernel,depthInfoId,info);cb.SetComputeBufferParam(shader,kernel,compactId,slot.buffer);
+            BindBoxAxes(cb,kernel);
             for(int i=0;i<13;i++)cb.SetComputeTextureParam(shader,kernel,hizIds[i],levels[Math.Min(i,levels.Count-1)]);
             FlushHeldMask(cb);cb.SetComputeBufferParam(shader,kernel,heldMaskId,heldMask);
             int groups=((slot.ranged?slot.wordCount:(slot.sourceBoxCount+3)/4)+63)/64;
@@ -1128,6 +1143,7 @@ namespace FuckThisCulling
                 if(slot.packet!=IntPtr.Zero){Marshal.FreeHGlobal(slot.packet);slot.packet=IntPtr.Zero;}
             }
             bounds?.Release();bounds=null;info?.Release();info=null;
+            axesBounds?.Release();axesBounds=null;
             heldMask?.Release();heldMask=null;heldBits=null;heldDirtyMin=int.MaxValue;heldDirtyMax=-1;
             previousVisibility?.Release();previousVisibility=null;
             if(snapshotDepth!=null){snapshotDepth.Release();UnityEngine.Object.Destroy(snapshotDepth);snapshotDepth=null;}

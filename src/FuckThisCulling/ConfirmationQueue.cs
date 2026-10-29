@@ -9,6 +9,7 @@ namespace FuckThisCulling
         {
             internal int confirmationPrevious=-1,confirmationNext=-1;
             internal long confirmationDeadline;
+            internal int censusProofStartFrame=-1;
         }
         int confirmationHead=-1,confirmationTail=-1,confirmationAdmissions;
         long confirmationClock;
@@ -20,6 +21,7 @@ namespace FuckThisCulling
             var e=entries[index];if(e.waiting||e.admitted)return;
             if(waiting.Count==0)confirmationHead=confirmationTail=-1;
             e.waiting=true;e.waitingIndex=waiting.Count;waiting.Add(index);
+            e.censusProofStartFrame=Time.frameCount;
             var metrics=Metrics;if(metrics!=null){e.metricProofSession=metrics.Id;e.metricProofFrame=metrics.CurrentFrame;}
             int required=Math.Max(1,EffectiveConfirmationQueries);
             e.confirmationDeadline=confirmationClock+required;

@@ -21,6 +21,9 @@
     <File Path="tests/fixtures/ConsumerFixture.cs" />
     <File Path="tests/fixtures/CoverageGeometryFixture.cs" />
     <File Path="tests/fixtures/CoverageHookFixture.cs" />
+    <File Path="tests/fixtures/DecalClassificationCpuFixture.cs" />
+    <File Path="tests/fixtures/DecalVisibleShareGpuFixture.cs" />
+    <File Path="tests/fixtures/DecalVisibleShareGpuStatus.cs" />
     <File Path="tests/fixtures/DetailPolicyCpuFixture.cs" />
     <File Path="tests/fixtures/DisplayPixelSpaceCpuFixture.cs" />
     <File Path="tests/fixtures/DistantDetailGpuFixture.cs" />

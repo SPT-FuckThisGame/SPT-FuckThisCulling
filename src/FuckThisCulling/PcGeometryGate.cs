@@ -14,12 +14,23 @@ using UnityEngine.Rendering;
 namespace FuckThisCulling
 {
     // Main-thread only. The caller must restore its own HiZ flags before any gate transition.
-    internal sealed class PcGeometryGate
+    internal sealed partial class PcGeometryGate
     {
         internal readonly HashSet<Renderer> Owned = new HashSet<Renderer>();
         internal readonly HashSet<Renderer> Proxies = new HashSet<Renderer>();
         internal readonly List<ShadowLodGroup> ShadowGroups = new List<ShadowLodGroup>();
         internal readonly HashSet<Renderer> ShadowLods = new HashSet<Renderer>();
+        // One bounded entry per renderer seeded at the current/last D boundary.
+        // Restore retains diagnostic history for A; scene/world end explicitly clears it.
+        readonly Dictionary<Renderer,string> handoffOutcomes=new Dictionary<Renderer,string>();
+        internal string CensusHandoffOutcome(Renderer renderer)=>renderer!=null&&handoffOutcomes.TryGetValue(renderer,out string outcome)?outcome:"none";
+        internal bool HasCensusHandoffHistory=>handoffOutcomes.Count!=0;
+        internal void ClearCensusHandoffHistory()=>handoffOutcomes.Clear();
+        void RecordHandoffOutcome(Renderer renderer,string outcome)
+        {
+            // Runtime transitions can update existing seeds only, never grow the map.
+            if(renderer!=null&&handoffOutcomes.ContainsKey(renderer))handoffOutcomes[renderer]=outcome;
+        }
 
         internal sealed class ShadowLodGroup
         {
@@ -28,7 +39,8 @@ namespace FuckThisCulling
             internal bool SwitcherChildren, Suppressed;
         }
         internal bool IsOff => snapshot != null;
-        internal string Status { get; private set; } = "PC geometry gate not discovered";
+        private string status = "PC geometry gate not discovered";
+        internal string Status { get => status + RetainedStatus; private set => status = value; }
 
         private const BindingFlags Fields = BindingFlags.Public | BindingFlags.NonPublic |
                                             BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
@@ -471,7 +483,11 @@ namespace FuckThisCulling
         }
 
         internal bool HasStartupHidden(Renderer renderer) => renderer != null && startupHidden.Contains(renderer);
-        internal bool ClaimStartupHidden(Renderer renderer) => renderer != null && startupHidden.Remove(renderer);
+        internal bool ClaimStartupHidden(Renderer renderer)
+        {
+            if(renderer==null||!startupHidden.Remove(renderer))return false;
+            RecordHandoffOutcome(renderer,"claimed");return true;
+        }
 
         internal void RestoreUnclaimedStartupVisibility()
         {
@@ -483,12 +499,20 @@ namespace FuckThisCulling
             {
                 if(renderer!=null)
                 {
-                    if(!renderer.enabled)renderer.enabled=true;
-                    if(renderer.forceRenderingOff)renderer.forceRenderingOff=false;
+                    if(useDesiredSeed)RetainDetail(renderer);
+                    else
+                    {
+                        // Applied-flags fallback has no certified native desired state:
+                        // preserve its previous fail-open unclaimed-detail policy.
+                        if(!renderer.enabled)renderer.enabled=true;
+                        if(renderer.forceRenderingOff)renderer.forceRenderingOff=false;
+                        RecordHandoffOutcome(renderer,"revealed-unclaimed");
+                    }
                 }
                 yield return null;
             }
             startupHidden.Clear();
+            PrepareRetainedSources();
         }
 
         internal void BeginHandoff()
@@ -537,10 +561,14 @@ namespace FuckThisCulling
             foreach (var writer in cameras.Cast<Behaviour>().Concat(samplers).Concat(components).Concat(switchers))
                 if (SceneObject(writer)&&!saved.Writers.ContainsKey(writer)) saved.Writers.Add(writer, writer.enabled);
             snapshot = saved;
+            ResetRetainedBoundary();
+            handoffOutcomes.Clear();
+            handoffOutcomes.EnsureCapacity(details.Count);
             activeGate=this;
             try
             {
                 PauseDrain(saved,cameras,samplers,layout);
+                RetainedLog?.Invoke("PC static cell inventory at D handoff: pc_static_cells="+CensusStaticCells());
                 dynamicGrid.Engage();
                 useDesiredSeed=desiredSeedRequested&&decodeCamera!=null&&
                     PcDynamicGridPassthrough.DesiredReady(decodeCamera.transform.position,out seedDecodeGeneration,out seedCell,out seedFallback);
@@ -580,9 +608,10 @@ namespace FuckThisCulling
         // (UpdateSwitchQueues deactivates before activating, and a group that stays visible never rewrites),
         // so from a converged state any non-visible group hides a shared renderer. Every source therefore
         // combines with AND; over-hides are corrected by Hi-Z's immediate visible/uncertain reveal.
-        private void AddDesiredMembership(Renderer renderer,bool visible,bool bakeGroup=false)
+        private void AddDesiredMembership(Renderer renderer,bool visible,bool bakeGroup=false,RetainedSource source=default)
         {
             if(renderer==null||!details.Contains(renderer))return;
+            if(buildingRetainedSources&&retainedDetails.TryGetValue(renderer,out var retained))retained.Sources.Add(source);
             if(desiredVisibility.TryGetValue(renderer,out bool previous))
             {
                 if(bakeGroup&&previous!=visible)seedSharedMixed.Add(renderer);
@@ -591,19 +620,19 @@ namespace FuckThisCulling
             desiredVisibility[renderer]=visible;
         }
 
-        private void AddDesiredGroup(PerfectCullingBakeGroup group,bool visible,bool bakeGroup=false)
+        private void AddDesiredGroup(PerfectCullingBakeGroup group,bool visible,bool bakeGroup=false,RetainedSource source=default)
         {
             // Toggle consumes the live RuntimeGroupData prefix, not spare array capacity.
             var content=group.RuntimeGroupData;
             if(content!=null)
-                for(int i=0;i<group.runtimeGroupDataSize;i++)AddDesiredMembership(content[i].Renderer,visible,bakeGroup);
-            else foreach(var renderer in group.renderers??Array.Empty<Renderer>())AddDesiredMembership(renderer,visible,bakeGroup);
+                for(int i=0;i<group.runtimeGroupDataSize;i++)AddDesiredMembership(content[i].Renderer,visible,bakeGroup,source);
+            else foreach(var renderer in group.renderers??Array.Empty<Renderer>())AddDesiredMembership(renderer,visible,bakeGroup,source);
         }
 
         private void CaptureDesiredVisibility(PerfectCullingCrossSceneGroup[] components,ScreenDistanceSwitcher[] switchers,Layout layout)
         {
             desiredVisibility.Clear();seedSharedMixed.Clear();seedGroupsVisible=seedGroupsTotal=0;
-            foreach(var component in components)
+            foreach(var component in components??Array.Empty<PerfectCullingCrossSceneGroup>())
             {
                 if(!SceneObject(component))continue;
                 lock(layout.VisibilityLock.GetValue(component))
@@ -616,12 +645,12 @@ namespace FuckThisCulling
                         if(group==null)continue;
                         bool visible=group.updateCounter==counter;
                         seedGroupsTotal++;if(visible)seedGroupsVisible++;
-                        AddDesiredGroup(group,visible,true);
+                        AddDesiredGroup(group,visible,true,new RetainedSource{Component=component,Group=group});
                     }
                 }
             }
             // Switcher and static-cell sources can hide but never reveal what bake groups hide.
-            foreach(var switcher in switchers)
+            foreach(var switcher in switchers??Array.Empty<ScreenDistanceSwitcher>())
             {
                 if(!SceneObject(switcher))continue;
                 if(ScreenDistanceSwitcher.IsRuntimeModeUpdate)
@@ -631,13 +660,13 @@ namespace FuckThisCulling
                     foreach(var item in (IBakedLODDelegate[])layout.SwitcherDelegates.GetValue(switcher)??Array.Empty<IBakedLODDelegate>())
                         if(item is PerfectCullingCrossSceneContent content&&!(content is BakedLodContent)&&content.RuntimeCullingGroup!=null)
                             foreach(var group in content._bakeGroups??Array.Empty<PerfectCullingBakeGroup>())
-                                if(group!=null)AddDesiredGroup(group,!switcher.IsAutocullVisible);
+                                if(group!=null)AddDesiredGroup(group,!switcher.IsAutocullVisible,false,new RetainedSource{Switcher=switcher});
                 }
                 else
                 {
                     // Native Show(proxyVisible) forces detail children OFF when the proxy is visible.
                     foreach(var renderer in switcher.GetComponentsInChildren<MeshRenderer>(true))
-                        AddDesiredMembership(renderer,!switcher.IsAutocullVisible);
+                        AddDesiredMembership(renderer,!switcher.IsAutocullVisible,false,new RetainedSource{Switcher=switcher});
                 }
             }
             // Content-switcher static entries carry eligibility independently of the bake-group queues.
@@ -649,7 +678,7 @@ namespace FuckThisCulling
                     foreach(var lodGroup in cell._lodGroups)
                         if(SceneObject(lodGroup))
                             foreach(var lod in lodGroup.GetLODs())
-                                foreach(var renderer in lod.renderers)AddDesiredMembership(renderer,cell.IsAutocullVisible);
+                                foreach(var renderer in lod.renderers)AddDesiredMembership(renderer,cell.IsAutocullVisible,false,new RetainedSource{Cell=cell});
         }
 
         internal void RefreshDesiredSeed()
@@ -694,6 +723,7 @@ namespace FuckThisCulling
         }
         private IEnumerator SnapshotGeometrySteps(Snapshot saved)
         {
+            var lods=CaptureLodGroupsSteps();while(lods.MoveNext())yield return null;
             foreach(var group in preparedGroups)
             {
                 if(group!=null&&!saved.Groups.ContainsKey(group))saved.Groups.Add(group,group.isGroupEnabled);
@@ -814,10 +844,14 @@ namespace FuckThisCulling
         private IEnumerator ReconcileGeometrySteps(Snapshot saved,bool keepVisibility)
         {
             restoredDetails=0;int appliedHidden=0,seedHidden=0,desiredHidden=0,desiredOnlyHidden=0;
+            if(!keepVisibility&&retainedDetails.Count>0)FailOpenRetained("PC topology reconciliation");
             foreach(var renderer in details)
             {
                 if(renderer!=null)
                 {
+                    retainedHistory.TryGetValue(renderer,out var retained);
+                    if(retained!=null&&(retained.Transferred||!retained.OwnEnabled||!retained.OwnForced||!ValidateRetainedOwnership(renderer,retained)))
+                    {yield return null;continue;}
                     var original=saved.Renderers[renderer];
                     bool applied=!original.Enabled||original.Forced;
                     if(applied)appliedHidden++;
@@ -840,13 +874,18 @@ namespace FuckThisCulling
                         else if(!renderer.forceRenderingOff)renderer.forceRenderingOff=true;
                         seedHidden++;
                         startupHidden.Add(renderer);
+                        if(!handoffOutcomes.ContainsKey(renderer))handoffOutcomes.Add(renderer,"none");
                     }
                     else
                     {
                         if(applied)restoredDetails++;
-                        if(!renderer.enabled)renderer.enabled=true;
-                        if(renderer.forceRenderingOff)renderer.forceRenderingOff=false;
+                        if(!RevealRetainedHistory(renderer))
+                        {
+                            if(!renderer.enabled)renderer.enabled=true;
+                            if(renderer.forceRenderingOff)renderer.forceRenderingOff=false;
+                        }
                     }
+                    if(retained!=null){retained.ExpectedEnabled=renderer.enabled;retained.ExpectedForced=renderer.forceRenderingOff;}
                 }
                 yield return null;
             }
@@ -855,9 +894,11 @@ namespace FuckThisCulling
                 if(renderer!=null&&renderer.enabled)renderer.enabled=false;
                 yield return null;
             }
+            var lods=EnableLodGroupsSteps();while(lods.MoveNext())yield return null;
             Status=$"PC geometry off: writers={saved.Writers.Count}, details={details.Count}, proxies={Proxies.Count}, lights={saved.LightAutocull.Count}, restoredSuppressedDetails={restoredDetails}, startupHidden={startupHidden.Count}";
             if(keepVisibility)
-                Status+=$"; seed source={(useDesiredSeed?"pc-desired":"applied-flags(fallback: "+seedFallback+")")}, groups desired-visible {seedGroupsVisible}/{seedGroupsTotal}, details hidden {seedHidden}, applied-hidden {appliedHidden}, desired-hidden {desiredHidden}, desired-only-hidden {desiredOnlyHidden}, shared-group-mixed {seedSharedMixed.Count}, decode generation {seedDecodeGeneration} cell {seedCell}, waited {seedWaited:F3} s";
+                status+=$"; seed source={(useDesiredSeed?"pc-desired":"applied-flags(fallback: "+seedFallback+")")}, groups desired-visible {seedGroupsVisible}/{seedGroupsTotal}, details hidden {seedHidden}, applied-hidden {appliedHidden}, desired-hidden {desiredHidden}, desired-only-hidden {desiredOnlyHidden}, shared-group-mixed {seedSharedMixed.Count}, decode generation {seedDecodeGeneration} cell {seedCell}, waited {seedWaited:F3} s";
+            status+=LodGroupStatus;
             seedSharedMixed.Clear();seedSharedMixed.TrimExcess();
         }
 
@@ -894,10 +935,13 @@ namespace FuckThisCulling
                     if (pair.Key == null) { destroyedRenderers++; continue; }
                     try
                     {
-                        if (pair.Key.enabled != pair.Value.Enabled) pair.Key.enabled = pair.Value.Enabled;
-                        if (pair.Key.forceRenderingOff != pair.Value.Forced) pair.Key.forceRenderingOff = pair.Value.Forced;
-                        if(pair.Value.ShadowCaptured&&pair.Key.shadowCastingMode!=pair.Value.Shadow)pair.Key.shadowCastingMode=pair.Value.Shadow;
-                        if (pair.Key.enabled != pair.Value.Enabled || pair.Key.forceRenderingOff != pair.Value.Forced) mismatches++;
+                        if(!RestoreRetainedBaseline(pair.Key))
+                        {
+                            if (pair.Key.enabled != pair.Value.Enabled) pair.Key.enabled = pair.Value.Enabled;
+                            if (pair.Key.forceRenderingOff != pair.Value.Forced) pair.Key.forceRenderingOff = pair.Value.Forced;
+                            if (pair.Key.enabled != pair.Value.Enabled || pair.Key.forceRenderingOff != pair.Value.Forced) mismatches++;
+                            if(pair.Value.ShadowCaptured&&pair.Key.shadowCastingMode!=pair.Value.Shadow)pair.Key.shadowCastingMode=pair.Value.Shadow;
+                        }
                     }
                     catch (Exception) { failures++; }
                 }
@@ -913,6 +957,7 @@ namespace FuckThisCulling
             }
             finally
             {
+                failures+=RestoreLodGroups();
                 // Scene unload may destroy snapshot objects. Never retain global freezes because of that loss.
                 if(ReferenceEquals(activeGate,this))activeGate=null;
                 if(liveGrid)
@@ -938,7 +983,8 @@ namespace FuckThisCulling
                     catch (Exception) { failures++; }
                 }
                 snapshot = null;
-                Status = $"PC restored: flags={saved.Renderers.Count}, lights={saved.LightAutocull.Count}, destroyedLights={destroyedLights}, destroyedRenderers={destroyedRenderers}, destroyedWriters={destroyedWriters}, mismatches={mismatches}, failures={failures}; global gates released, cameras restored last";
+                ClearRetainedDetails();
+                Status = $"PC restored: flags={saved.Renderers.Count}, lights={saved.LightAutocull.Count}, destroyedLights={destroyedLights}, destroyedRenderers={destroyedRenderers}, destroyedWriters={destroyedWriters}, mismatches={mismatches}, failures={failures}; global gates released, cameras restored last"+LodGroupStatus;
             }
         }
     }

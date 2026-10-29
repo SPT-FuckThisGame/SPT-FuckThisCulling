@@ -51,6 +51,7 @@ namespace FuckThisCulling
         {overlayPanel?.Dispose();overlayPanel=null;overlayHistory=null;overlaySource=null;nextOverlay=0;}
         void OnGUI()
         {
+            benchmark?.DrawProgress();
             if(!overlaySetting.Value||overlayPanel==null||Event.current.type!=EventType.Repaint)return;
             var matrix=GUI.matrix;
             var metrics=ActiveRuntimeMeasurement;long repaintStart=metrics?.Begin()??0;

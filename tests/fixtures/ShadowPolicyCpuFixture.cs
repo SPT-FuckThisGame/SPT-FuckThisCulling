@@ -222,14 +222,14 @@ try
         Call(engine,"Hide",i);Hidden(engine,i,!growing,"crossing before resize");Counts(group,1,0,growing?0:1,"crossing before resize");
         Check((bool)Get(source,"Suppressed")==growing&&lod.enabled&&lod.forceRenderingOff==growing,"crossing starts in correct LOD policy");
         var packet=Admit(engine,i);int version=(int)Get(entry,"version");long writes=(long)Get(engine,"ShadowLodWrites"),restores=(long)Get(engine,"RestoreTransitions"),invalidations=(long)Get(engine,"CoverageInvalidations"),coverageRestores=(long)Get(engine,"CoverageRestorations");
-        detail.transform.localScale=Vector3.one*(growing?1f:.25f);var resized=detail.bounds;Call(engine,"UpdateShadowBounds",i,resized);
+        detail.transform.localScale=Vector3.one*(growing?1f:.25f);var resized=detail.bounds;Call(engine,"UpdateShadowBounds",i,resized,detail.localBounds,detail.isPartOfStaticBatch);
         Check(!(bool)Get(entry,"owned")&&Drawn(detail)&&detail.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.TwoSided&&((List<int>)Get(engine,"owned")).Count==0,"threshold crossing immediately releases native ownership");
         Check((int)Get(entry,"version")==version+1&&!(bool)Get(entry,"admitted")&&!(bool)Get(entry,"desired")&&(int)Get(entry,"occludedSamples")==0&&(byte)Get(entry,"lastState")==255&&((HashSet<int>)Get(packet,"invalidatedEntries")).Contains(i),"threshold crossing revokes admission, confirmation and retained old-version proof");
         Check(((Bounds)Get(entry,"rawBounds")).Equals(resized)&&(bool)Get(entry,"shadowPreservedSize")==growing,"threshold crossing stores current raw bounds and size policy");
         Counts(group,1,1,growing?1:0,"threshold crossing restored visible count");
         Check(Drawn(lod)&&!(bool)Get(source,"Suppressed")&&(int)Get(engine,"ShadowLodsSuppressed")==0&&(long)Get(engine,"ShadowLodWrites")==writes+(growing?1:0),"threshold crossing reveals only when needed without transient LOD writes");
         Check((long)Get(engine,"RestoreTransitions")==restores+1&&(long)Get(engine,"CoverageInvalidations")==invalidations+1&&(long)Get(engine,"CoverageRestorations")==coverageRestores+1,"threshold crossing performs exactly one restore and proof invalidation");
-        writes=(long)Get(engine,"ShadowLodWrites");long allWrites=(long)Get(engine,"StateWrites");Call(engine,"UpdateShadowBounds",i,resized);
+        writes=(long)Get(engine,"ShadowLodWrites");long allWrites=(long)Get(engine,"StateWrites");Call(engine,"UpdateShadowBounds",i,resized,detail.localBounds,detail.isPartOfStaticBatch);
         Counts(group,1,1,growing?1:0,"duplicate threshold bounds");
         Check((int)Get(entry,"version")==version+1&&(long)Get(engine,"StateWrites")==allWrites&&(long)Get(engine,"ShadowLodWrites")==writes&&(long)Get(engine,"RestoreTransitions")==restores+1&&(long)Get(engine,"CoverageInvalidations")==invalidations+1,"duplicate bounds update has no restore, version change or writes");
         // Direct Hide here models the later fresh-proof transition; old admission remains revoked.
@@ -242,11 +242,11 @@ try
         var gate=Gate();var detail=Cube("zero threshold resize");detail.shadowCastingMode=UnityEngine.Rendering.ShadowCastingMode.On;var lod=Cube("zero threshold resize LOD");lod.shadowCastingMode=UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly;
         Snapshot(gate,detail,true,false);Snapshot(gate,lod,false,true);var engine=Engine(gate,true,0);int i=Register(engine,detail);var source=Group(gate,new[]{detail},lod);Call(engine,"InitializeShadowLods");var group=LinkedGroup(engine,detail);var entry=((System.Collections.IList)Get(engine,"entries"))[i];
         Call(engine,"Hide",i);var packet=Admit(engine,i);int version=(int)Get(entry,"version");long writes=(long)Get(engine,"ShadowLodWrites"),allWrites=(long)Get(engine,"StateWrites"),restores=(long)Get(engine,"RestoreTransitions"),invalidations=(long)Get(engine,"CoverageInvalidations");
-        detail.transform.localScale=Vector3.one*.1f;var resized=detail.bounds;Call(engine,"UpdateShadowBounds",i,resized);
+        detail.transform.localScale=Vector3.one*.1f;var resized=detail.bounds;Call(engine,"UpdateShadowBounds",i,resized,detail.localBounds,detail.isPartOfStaticBatch);
         Hidden(engine,i,true,"zero threshold resized owner");Counts(group,1,0,1,"zero threshold retains hidden link and preserved size");
         Check(((Bounds)Get(entry,"rawBounds")).Equals(resized)&&(int)Get(entry,"version")==version&&(bool)Get(entry,"admitted")&&(bool)Get(entry,"desired")&&(int)Get(entry,"occludedSamples")==3&&!((HashSet<int>)Get(packet,"invalidatedEntries")).Contains(i),"zero threshold bounds-only update keeps shadow admission and version");
         Check(Drawn(lod)&&!(bool)Get(source,"Suppressed")&&(int)Get(engine,"ShadowLodsSuppressed")==0&&(long)Get(engine,"ShadowLodWrites")==writes&&(long)Get(engine,"StateWrites")==allWrites&&(long)Get(engine,"RestoreTransitions")==restores&&(long)Get(engine,"CoverageInvalidations")==invalidations,"zero threshold bounds update performs no restore or native write");
-        Call(engine,"UpdateShadowBounds",i,resized);Repeat(engine,i,true,"zero threshold duplicate hide");Counts(group,1,0,1,"zero threshold duplicate bounds");
+        Call(engine,"UpdateShadowBounds",i,resized,detail.localBounds,detail.isPartOfStaticBatch);Repeat(engine,i,true,"zero threshold duplicate hide");Counts(group,1,0,1,"zero threshold duplicate bounds");
         Check((int)Get(entry,"version")==version&&(long)Get(engine,"RestoreTransitions")==restores&&(long)Get(engine,"ShadowLodWrites")==writes&&(long)Get(engine,"StateWrites")==allWrites,"zero threshold duplicate bounds remains owned without writes");
         Call(engine,"RestoreAll");Counts(group,1,1,1,"zero threshold explicit RestoreAll");Check(Drawn(detail)&&detail.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.On&&Drawn(lod),"zero threshold explicit restore recovers native modes");
         Call(gate,"Restore");Check(Drawn(detail)&&!lod.enabled&&lod.forceRenderingOff&&lod.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly,"zero threshold gate exit restores exact saved flags");

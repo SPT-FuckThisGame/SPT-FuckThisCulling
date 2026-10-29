@@ -17,6 +17,9 @@ namespace FuckThisCulling
         int queryInterval=1,nextQueryFrame,cadenceQueries,lastSubmissionFrame=-1;
         long[] phaseLastSeen;
         long phaseCoverageFloor;
+        bool decalPolicyObserved;
+        float decalVisibleSharePercent,decalMinimumDistanceMetres;
+        static readonly int decalVisibleSharePercentId=Shader.PropertyToID("DecalVisibleSharePercent"),decalMinimumDistanceMetresId=Shader.PropertyToID("DecalMinimumDistanceMetres");
         internal long CadenceSkipped,GpuMaskQueries,GpuMaskFallbacks,PhaseCoverageHolds;
         internal int CurrentQueryInterval=>queryInterval;
         internal int CurrentChangeDetection=>gpuChanges?1:0;
@@ -29,6 +32,26 @@ namespace FuckThisCulling
         internal bool PhaseCoverageReady=>!NeedsPhaseCoverage||phaseCoverageFloor>0;
 
         static int Gcd(int a,int b){while(b!=0){int r=a%b;a=b;b=r;}return Math.Max(1,a);}
+        void SyncDecalPolicy()
+        {
+            float percent=host.DecalVisibleSharePercent?.Value??0f,distance=host.DecalMinimumDistanceMetres?.Value??50f;
+            if(decalPolicyObserved&&percent.Equals(decalVisibleSharePercent)&&distance.Equals(decalMinimumDistanceMetres))return;
+            bool changed=decalPolicyObserved;
+            decalPolicyObserved=true;decalVisibleSharePercent=percent;decalMinimumDistanceMetres=distance;
+            if(!changed)return;
+            // Keep actual ownership until a fresh classification reveals it. Retire old
+            // packets/proof once, rather than restoring geometry or rebuilding preparation.
+            DiscardPacketGeneration(true);
+            ClearPendingHides();ResetPhaseCoverage();
+            deltaCache?.ResetTinyHoleHistory(false);tinyViewValid=false;
+            holdNewOcclusion=true;nextQueryFrame=Time.frameCount;
+            Rejection="decal visible-share policy changed; awaiting fresh result";
+        }
+        void BindDecalPolicy(UnityEngine.Rendering.CommandBuffer cb,bool optic)
+        {
+            cb.SetComputeFloatParam(shader,decalVisibleSharePercentId,!optic&&host.Mode==TestMode.D?host.DecalVisibleSharePercent?.Value??0f:0f);
+            cb.SetComputeFloatParam(shader,decalMinimumDistanceMetresId,host.DecalMinimumDistanceMetres?.Value??50f);
+        }
         void SyncQueryCadence()
         {
             int interval=Math.Max(1,Math.Min(4,(int)(host.Cadence?.Value??QueryCadence.EveryFrame)));

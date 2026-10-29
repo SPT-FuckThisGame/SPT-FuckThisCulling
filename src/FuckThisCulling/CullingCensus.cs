@@ -5,6 +5,8 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using System.Security.Cryptography;
+using UnityEngine.Rendering.PostProcessing;
 using EFT.Interactive;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -21,18 +23,52 @@ namespace FuckThisCulling
     {
         static readonly int detailStaticBoundsPaddingId=Shader.PropertyToID("DetailStaticBoundsPadding");
         // Include every configuration value, plus AA policy; exclude changing jitter offsets.
-        string CensusPolicy()
+        internal static string CensusPolicy(Plugin host)=>CensusPolicyText(host,false);
+        static string CensusPolicyText(Plugin host,bool comparable)
         {
             var b=new StringBuilder();
             foreach(var field in typeof(Plugin).GetFields(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic).OrderBy(f=>f.Name,StringComparer.Ordinal))
             {
                 if(!field.FieldType.IsGenericType||field.FieldType.GetGenericTypeDefinition()!=typeof(BepInEx.Configuration.ConfigEntry<>))continue;
+                // Mode and UI-only entries are provenance, not matched rendering policy.
+                if(comparable&&(field.Name=="hiZSetting"||field.Name=="Mode"||field.Name=="Status"||field.Name=="Actions"))continue;
                 var config=field.GetValue(host);var value=config==null?null:field.FieldType.GetProperty("Value").GetValue(config,null);
                 b.Append(field.Name).Append('=').Append(Convert.ToString(value,CultureInfo.InvariantCulture)).Append(';');
             }
-            b.Append("cycle=").Append(host.NativeJitterCycleFrames).Append(";confirm=").Append(host.RequiredConfirmation).Append(';').Append(MeasurementAaPolicy);
+            Camera gameplay;
+            if(!host.TryPreparationCamera(out gameplay))gameplay=host.MeasurementCamera;
+            b.Append("cycle=").Append(host.NativeJitterCycleFrames).Append(";confirm=").Append(host.RequiredConfirmation).Append(';').Append(CensusAaPolicy(gameplay));
             return b.ToString();
         }
+        internal static string CensusConfigSha256(Plugin host)
+        {
+            using(var hash=SHA256.Create())return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(CensusPolicyText(host,true)))).Replace("-","").ToLowerInvariant();
+        }
+        // Reuse the same native camera policy in A and D; an absent engine is not an AA policy.
+        internal static string CensusAaPolicy(Camera camera)
+        {
+            if(camera==null)return "camera unavailable";
+            var text=new StringBuilder();
+            foreach(var component in camera.GetComponents<Behaviour>())
+            {
+                if(component==null)continue;string name=component.GetType().Name;
+                if(name!="SSAA"&&name!="SSAAImpl"&&name!="SSAAPropagator"&&name!="PostProcessLayer")continue;
+                text.Append(name).Append(':').Append(component.isActiveAndEnabled).Append(';');
+                var impl=component.GetType().GetField("_impl",BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)?.GetValue(component);
+                foreach(var value in new object[]{component,impl})
+                {
+                    if(value==null)continue;
+                    foreach(string fieldName in new[]{"EnableDLSS","EnableFSR2","EnableFSR3","DLSSOutputFlipY","SwapDLSSUpDown","FlippedV","UseProjectionMatrix","DepthCopyMode","DLSSJitterXScale","DLSSJitterYScale","DLSSMVScale","antialiasingMode","_currentSSRatio","_SSRatio"})
+                    {
+                        var info=value.GetType().GetField(fieldName,BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic);
+                        if(info!=null)text.Append(fieldName).Append('=').Append(Convert.ToString(info.GetValue(value),CultureInfo.InvariantCulture)).Append(';');
+                    }
+                }
+                if(component is PostProcessLayer layer)text.Append("jitterSpread=").Append(F(layer.temporalAntialiasing.jitterSpread)).Append(';');
+            }
+            return text.ToString();
+        }
+        static readonly string censusSessionId=Guid.NewGuid().ToString("N");
         static string CensusHierarchyPath(Transform t)
         {
             var names=new List<string>();for(;t!=null;t=t.parent)names.Add(t.name);names.Reverse();return string.Join("/",names);
@@ -48,7 +84,9 @@ namespace FuckThisCulling
             // Save the exact GPU clip-space matrix already needed by the query.
             // Frozen mode discards 'retained', but leaves its slot and packet alive.
             slot.censusBoxCount=entries.Count;
-            return slot.censusQueryVP=GL.GetGPUProjectionMatrix(slot.queryProjection,false)*view;
+            var gpuProjection=GL.GetGPUProjectionMatrix(slot.queryProjection,false);
+            slot.sourceDepthProjection=DepthProjectionTerms(ref gpuProjection);
+            return slot.censusQueryVP=gpuProjection*view;
         }
         static Vector4[] CensusPlanes(Matrix4x4 vp)
         {
@@ -78,7 +116,7 @@ namespace FuckThisCulling
                 body=renderer.GetComponentInParent<Rigidbody>(true),animator=renderer.GetComponentInParent<Animator>(true),animation=renderer.GetComponentInParent<Animation>(true)};
             e.mesh=e.filter==null?null:e.filter.sharedMesh;
             e.sky=materials.Any(m=>m!=null&&m.shader!=null&&m.shader.name.StartsWith("Time of Day/",StringComparison.Ordinal));
-            e.kind=(byte)(e.window!=null?2:materials.Any(m=>m!=null&&m.shader!=null&&m.shader.name.Contains("SpeedTree"))?1:materials.Length>0&&materials.All(Glass)?2:0);
+            e.kind=MaterialKind(materials,out e.decal);if(e.window!=null)e.kind=2;
             e.dynamic=e.loot!=null||e.interactive!=null||e.window!=null||e.body!=null||e.animator!=null||e.animation!=null;
             e.attachedToPlayer=renderer.GetComponentInParent<EFT.Player>(true)!=null;
             return e;
@@ -118,19 +156,19 @@ namespace FuckThisCulling
             }
             return string.Join("; ",reasons);
         }
-        string CensusPcRole(Renderer renderer,HashSet<Renderer> switcherChildren)
+        static string CensusPcRole(Renderer renderer,HashSet<Renderer> switcherChildren,PcGeometryGate pc,VisibilityEngine engine)
         {
             if(pc.Proxies.Contains(renderer))return "proxy";
             if(pc.ShadowLods.Contains(renderer))return "shadow LOD";
             if(switcherChildren.Contains(renderer))return "switcher child";
             if(pc.Owned.Contains(renderer))return "owned detail";
-            if(renderer is MeshRenderer mesh&&siblingShadowProxies!=null&&siblingShadowProxies.ContainsKey(mesh))return "sibling shadow proxy";
+            if(renderer is MeshRenderer mesh&&engine?.siblingShadowProxies!=null&&engine.siblingShadowProxies.ContainsKey(mesh))return "sibling shadow proxy";
             return "none";
         }
         // Diagnostic estimate of Unity's LODGroup selection for the retained query pose, using the
         // LODGroupGUI relative-height formula with global lodBias/maximumLODLevel. Cross-fade overlap,
         // per-frame bias changes by other code and LODGroups disabled by native owners are not modelled.
-        Dictionary<Renderer,string> CensusLodStates(Slot query)
+        static Dictionary<Renderer,string> CensusLodStates(Slot query,Dictionary<Renderer,Tuple<LODGroup,int>> memberships)
         {
             var states=new Dictionary<Renderer,string>();
             float m11=query.queryProjection.m11,tanHalf=m11>0?1f/m11:float.NaN,bias=QualitySettings.lodBias;
@@ -156,6 +194,7 @@ namespace FuckThisCulling
                     {
                         if(renderer==null)continue;
                         string state=fixedState??(i==active?"lod-active":active<0?"lod-culled":"lod-inactive");
+                        if(!memberships.ContainsKey(renderer)||state=="lod-active"&&states[renderer]!="lod-active")memberships[renderer]=Tuple.Create(group,i);
                         // A renderer shared by several levels/groups draws if any membership selects it.
                         if(!states.TryGetValue(renderer,out string prior)||state=="lod-active"||state=="lodgroup-disabled"&&prior!="lod-active")states[renderer]=state;
                     }
@@ -171,6 +210,20 @@ namespace FuckThisCulling
             Slot query=null;
             foreach(var slot in slots)if(slot!=null&&slot.token==token&&token>0){query=slot;break;}
             if(query==null)return "Culling census needs a consumed Hi-Z query; enable Hi-Z culling and let it evaluate first";
+            return ExportCullingCensusCore(host,pc,camera,this,query);
+        }
+        internal static string ExportCullingCensus(Plugin host,PcGeometryGate pc,Camera camera)
+        {
+            if(camera==null)return "Culling census needs an active FPS camera";
+            var projection=camera.nonJitteredProjectionMatrix;
+            var query=new Slot{position=camera.transform.position,rotation=camera.transform.rotation,queryProjection=projection,
+                censusQueryVP=GL.GetGPUProjectionMatrix(projection,false)*camera.worldToCameraMatrix,frame=Time.frameCount};
+            return ExportCullingCensusCore(host,pc,camera,null,query);
+        }
+        static string ExportCullingCensusCore(Plugin host,PcGeometryGate pc,Camera camera,VisibilityEngine engine,Slot query)
+        {
+            bool hasEngine=engine!=null;
+            string mode=hasEngine?"D":"A";
             try
             {
                 string directory=Path.Combine(host.Directory,"captures","census-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff",CultureInfo.InvariantCulture)+"-"+Guid.NewGuid().ToString("N").Substring(0,8));
@@ -179,38 +232,51 @@ namespace FuckThisCulling
                 foreach(var group in pc.ShadowGroups)if(group.SwitcherChildren){switcherChildren.UnionWith(group.Details);switcherChildren.UnionWith(group.Shadows);}
                 var counts=new SortedDictionary<string,int>(StringComparer.Ordinal);
                 var drawCounts=new SortedDictionary<string,long[]>(StringComparer.Ordinal);
+                var shaderCounts=new SortedDictionary<string,long[]>(StringComparer.Ordinal);
+                var instanceGroups=new Dictionary<Tuple<int,int,int>,HashSet<int>>();
+                var drawnInstanceMembers=new HashSet<int>();
+                var memberships=new Dictionary<Renderer,Tuple<LODGroup,int>>();
+                var cellVisibility=new Dictionary<LODGroup,bool>();
+                string staticCells=PcGeometryGate.CensusStaticCells(cellVisibility);
                 var planes=CensusPlanes(query.censusQueryVP);
-                var lodStates=CensusLodStates(query);
-                int total=0,rawAvailable=0;long estimatedDraws=0;
+                var lodStates=CensusLodStates(query,memberships);
+                int total=0,rawAvailable=0,orientedCount=0,fallbackCount=0,decalCount=0,decalVisibleShareToleranceCount=0;long estimatedDraws=0;
                 using(var writer=new StreamWriter(Path.Combine(directory,"renderers.csv"),false,Encoding.UTF8))
                 {
-                    writer.WriteLine("renderer_id,scene,path,type,layer,layer_name,active_self,active_in_hierarchy,enabled,force_rendering_off,shadow_casting_mode,is_visible,center_x,center_y,center_z,extent_x,extent_y,extent_z,unpadded_diameter_m,distance_to_query_camera_m,in_query_frustum,pc_role,entry_index,kind,dynamic,unregistered_or_ineligible_reason,raw,state,reason,desired,waiting,admitted,pending,owned,applied_shadow,tiny_hole_held,drawn_colour_state,casts_shadow_state,category,material_slots,static_batched,lod_state,live_particles,estimated_query_colour_draws");
+                    writer.WriteLine("renderer_id,scene,path,type,layer,layer_name,active_self,active_in_hierarchy,enabled,force_rendering_off,shadow_casting_mode,is_visible,center_x,center_y,center_z,extent_x,extent_y,extent_z,unpadded_diameter_m,distance_to_query_camera_m,in_query_frustum,pc_role,entry_index,kind,dynamic,unregistered_or_ineligible_reason,raw,state,reason,desired,waiting,admitted,pending,owned,applied_shadow,tiny_hole_held,drawn_colour_state,casts_shadow_state,category,material_slots,static_batched,lod_state,live_particles,estimated_query_colour_draws,mode,shader_bucket,shaders,material_instancing,render_queue_min,lod_group_id,lod_index,lod_group_enabled,pc_cell_visible,padded_extent_x,padded_extent_y,padded_extent_z,padded_diameter_m,box_valid,box_tag,handoff_seed,proof_remaining_snapshots,proof_age_frames,oriented_box,decal");
                     foreach(var renderer in Resources.FindObjectsOfTypeAll<Renderer>())
                     {
                         if(!PcGeometryGate.SceneObject(renderer))continue;
                         var meshRenderer=renderer as MeshRenderer;
                         int index=-1;
-                        if(meshRenderer!=null&&rendererIndex.TryGetValue(meshRenderer,out int found))index=found;
-                        var e=index>=0?entries[index]:meshRenderer==null?null:CensusEntry(meshRenderer);
+                        if(hasEngine&&meshRenderer!=null&&engine.rendererIndex.TryGetValue(meshRenderer,out int found))index=found;
+                        var e=index>=0?engine.entries[index]:!hasEngine||meshRenderer==null?null:engine.CensusEntry(meshRenderer);
                         bool registered=index>=0;
                         var b=renderer.bounds;
                         // Re-evaluate native membership/material predicates without
                         // altering the registered entry or its cached ownership flags.
-                        var assessed=registered?CensusEntry(meshRenderer):e;
+                        var assessed=registered?engine.CensusEntry(meshRenderer):e;
                         if(registered)assessed.dynamic|=e.dynamic; // Late slots remain incarnation-guarded.
-                        string frustum=CensusFrustum(planes,b),role=CensusPcRole(renderer,switcherChildren),eligibility=CensusEligibility(renderer,assessed,registered);
+                        string frustum=CensusFrustum(planes,b),role=CensusPcRole(renderer,switcherChildren,pc,engine),
+                            eligibility=hasEngine?engine.CensusEligibility(renderer,assessed,registered):"engine unavailable (mode A)";
                         int raw=-1;
                         bool sameVersion=registered&&!e.retired&&index<query.censusBoxCount&&(query.coverageRecorded?!query.invalidatedEntries.Contains(index):!e.dynamic||query.entryVersions!=null&&index<query.entryVersions.Length&&query.entryVersions[index]==e.version);
                         if(sameVersion&&query.data!=null&&TryPacketRaw(query,index,out int packetRaw))raw=packetRaw;
                         int state=raw<0?-1:raw&3,reason=raw<0?-1:raw>>2;
                         if(raw>=0)rawAvailable++;
+                        if(reason==39)decalVisibleShareToleranceCount++;
                         bool active=renderer.gameObject.activeInHierarchy&&renderer.enabled&&!renderer.forceRenderingOff;
                         bool colour=active&&renderer.shadowCastingMode!=ShadowCastingMode.ShadowsOnly;
                         bool shadow=active&&renderer.shadowCastingMode!=ShadowCastingMode.Off;
-                        string category=role=="sibling shadow proxy"?"sibling shadow proxy "+(renderer.forceRenderingOff?"suppressed":"drawn"):role=="proxy"?"PC proxy":role=="shadow LOD"&&shadow?"PC shadow LOD drawn":!registered?"unregistered-by-reason("+eligibility+")":e.owned&&renderer.shadowCastingMode==ShadowCastingMode.ShadowsOnly?"registered-shadows-only":!colour?"registered-suppressed-colour-off":e.waiting||e.pending?"waiting/pending":"registered-visible-by-reason("+state+","+reason+")";
+                        string category=!hasEngine?"native-A":role=="sibling shadow proxy"?"sibling shadow proxy "+(renderer.forceRenderingOff?"suppressed":"drawn"):role=="proxy"?"PC proxy":role=="shadow LOD"&&shadow?"PC shadow LOD drawn":!registered?"unregistered-by-reason("+eligibility+")":e.owned&&renderer.shadowCastingMode==ShadowCastingMode.ShadowsOnly?"registered-shadows-only":!colour?"registered-suppressed-colour-off":e.waiting||e.pending?"waiting/pending":"registered-visible-by-reason("+state+","+reason+")";
                         string key=string.Join(",",Csv(frustum),Csv(category),colour?1:0,shadow?1:0);
                         counts.TryGetValue(key,out int count);counts[key]=count+1;total++;
-                        int materialSlots=renderer.sharedMaterials.Length;
+                        var materials=renderer.sharedMaterials;
+                        int materialSlots=materials.Length;
+                        string shaderBucket=materials.Length>0&&materials[0]!=null&&materials[0].shader!=null?materials[0].shader.name:"";
+                        string shaders=string.Join("|",materials.Where(m=>m!=null&&m.shader!=null).Select(m=>m.shader.name).Distinct().OrderBy(n=>n,StringComparer.Ordinal));
+                        bool instanced=materials.Any(m=>m!=null&&m.enableInstancing);
+                        int renderQueue=materials.Where(m=>m!=null).Select(m=>m.renderQueue).DefaultIfEmpty(-1).Min();
                         if(!lodStates.TryGetValue(renderer,out string lod))lod="no-lodgroup";
                         // Particle renderers submit nothing without live particles; -1 = not a particle renderer.
                         var particles=renderer is ParticleSystemRenderer?renderer.GetComponent<ParticleSystem>():null;
@@ -223,20 +289,68 @@ namespace FuckThisCulling
                             if(!drawCounts.TryGetValue(drawKey,out var sums))drawCounts[drawKey]=sums=new long[2];
                             sums[0]++;sums[1]+=draws;
                         }
-                        writer.WriteLine(string.Join(",",renderer.GetInstanceID(),Csv(renderer.gameObject.scene.path.Length>0?renderer.gameObject.scene.path:renderer.gameObject.scene.name),Csv(CensusHierarchyPath(renderer.transform)),Csv(renderer.GetType().FullName),renderer.gameObject.layer,Csv(LayerMask.LayerToName(renderer.gameObject.layer)),renderer.gameObject.activeSelf?1:0,renderer.gameObject.activeInHierarchy?1:0,renderer.enabled?1:0,renderer.forceRenderingOff?1:0,Csv(renderer.shadowCastingMode.ToString()),renderer.isVisible?1:0,F(b.center.x),F(b.center.y),F(b.center.z),F(b.extents.x),F(b.extents.y),F(b.extents.z),F(b.extents.magnitude*2),F(Vector3.Distance(query.position,b.center)),Csv(frustum),Csv(role),index,e==null?-1:e.kind,e==null?-1:e.dynamic?1:0,Csv(eligibility),raw,state,reason,registered?(e.desired?1:0):-1,registered?(e.waiting?1:0):-1,registered?(e.admitted?1:0):-1,registered?(e.pending?1:0):-1,registered?(e.owned?1:0):-1,Csv(registered?e.appliedShadow.ToString():"unavailable"),registered&&deltaCache!=null?(deltaCache.CensusTinyHoleHeld(index)?1:0):-1,colour?1:0,shadow?1:0,Csv(category),materialSlots,renderer.isPartOfStaticBatch?1:0,Csv(lod),liveParticles,draws));
+                        string shaderKey=string.Join(",",mode,Csv(shaderBucket),Csv(category),Csv(lod),renderer.isPartOfStaticBatch?1:0,instanced?1:0);
+                        if(!shaderCounts.TryGetValue(shaderKey,out var shaderSums))shaderCounts[shaderKey]=shaderSums=new long[3];
+                        shaderSums[0]++;if(colour)shaderSums[1]++;shaderSums[2]+=draws;
+                        if(instanced&&meshRenderer!=null)
+                        {
+                            var filter=meshRenderer.GetComponent<MeshFilter>();var mesh=filter==null?null:filter.sharedMesh;
+                            if(mesh!=null)for(int slot=0;slot<materials.Length;slot++)
+                            {
+                                var material=materials[slot];if(material==null)continue;
+                                var groupKey=Tuple.Create(mesh.GetInstanceID(),material.GetInstanceID(),slot);
+                                if(!instanceGroups.TryGetValue(groupKey,out var members))instanceGroups[groupKey]=members=new HashSet<int>();
+                                members.Add(renderer.GetInstanceID());if(draws>0)drawnInstanceMembers.Add(renderer.GetInstanceID());
+                            }
+                        }
+                        bool hasBox=registered&&engine.boxes!=null&&index<engine.boxes.Length;
+                        var box=hasBox?engine.boxes[index]:default(Box);
+                        int oriented=!hasEngine?-1:hasBox&&engine.orientedBounds&&e.orientedBox?1:0;
+                        if(hasBox){if(oriented==1)orientedCount++;else fallbackCount++;}
+                        int decal=!hasBox?-1:(box.tag&1024u)!=0?1:0;
+                        if(decal==1)decalCount++;
+                        memberships.TryGetValue(renderer,out var membership);
+                        var lodGroup=membership?.Item1;
+                        int cellVisible=lodGroup!=null&&cellVisibility.TryGetValue(lodGroup,out bool visible)?visible?1:0:-1;
+                        writer.WriteLine(string.Join(",",renderer.GetInstanceID(),Csv(renderer.gameObject.scene.path.Length>0?renderer.gameObject.scene.path:renderer.gameObject.scene.name),Csv(CensusHierarchyPath(renderer.transform)),Csv(renderer.GetType().FullName),renderer.gameObject.layer,Csv(LayerMask.LayerToName(renderer.gameObject.layer)),renderer.gameObject.activeSelf?1:0,renderer.gameObject.activeInHierarchy?1:0,renderer.enabled?1:0,renderer.forceRenderingOff?1:0,Csv(renderer.shadowCastingMode.ToString()),renderer.isVisible?1:0,F(b.center.x),F(b.center.y),F(b.center.z),F(b.extents.x),F(b.extents.y),F(b.extents.z),F(b.extents.magnitude*2),F(Vector3.Distance(query.position,b.center)),Csv(frustum),Csv(role),index,e==null?-1:e.kind,e==null?-1:e.dynamic?1:0,Csv(eligibility),raw,state,reason,registered?(e.desired?1:0):-1,registered?(e.waiting?1:0):-1,registered?(e.admitted?1:0):-1,registered?(e.pending?1:0):-1,registered?(e.owned?1:0):-1,Csv(registered?e.appliedShadow.ToString():hasEngine?"unavailable":"-1"),registered&&engine.deltaCache!=null?(engine.deltaCache.CensusTinyHoleHeld(index)?1:0):-1,colour?1:0,shadow?1:0,Csv(category),materialSlots,renderer.isPartOfStaticBatch?1:0,Csv(lod),liveParticles,draws,mode,Csv(shaderBucket),Csv(shaders),instanced?1:0,renderQueue,lodGroup==null?-1:lodGroup.GetInstanceID(),membership==null?-1:membership.Item2,lodGroup==null?-1:lodGroup.enabled?1:0,cellVisible,hasBox?F(box.extent.x):"-1",hasBox?F(box.extent.y):"-1",hasBox?F(box.extent.z):"-1",hasBox?F(box.extent.magnitude*2):"-1",hasBox?(long)box.valid:-1,hasBox?(long)box.tag:-1,Csv(pc.CensusHandoffOutcome(renderer)),registered&&e.waiting?e.confirmationDeadline-engine.confirmationClock:-1,registered&&(e.waiting||e.admitted||e.pending)&&e.censusProofStartFrame>=0?Time.frameCount-e.censusProofStartFrame:-1,oriented,decal));
                     }
                 }
+                using(var writer=new StreamWriter(Path.Combine(directory,"shader_summary.csv"),false,Encoding.UTF8))
+                {
+                    writer.WriteLine("mode,shader_bucket,category,lod_state,static_batched,material_instancing,renderers,drawn_colour,estimated_query_colour_draws");
+                    foreach(var sums in shaderCounts)writer.WriteLine(sums.Key+","+string.Join(",",sums.Value));
+                }
                 var summary=new StringBuilder("CULLING CENSUS: renderer-state evidence, NOT GPU draw counts. No renderer state is modified.\n");
-                summary.AppendLine("Policy="+CensusPolicy());
-                summary.AppendLine("Captured bounds policy: scale="+F(boxScale)+" generalPadding="+F(boxPadding)+" staticMeshPadding="+F(staticBoxPadding));
-                summary.AppendLine("Mode="+host.Mode+" frozen="+Frozen+" queryToken="+query.token+" queryFrame="+query.frame+" queryAgeFrames="+(Time.frameCount-query.frame)+" captureFrame="+Time.frameCount+" renderers="+total);
+                summary.AppendLine("Policy="+CensusPolicy(host));
+                summary.AppendLine("Captured bounds policy: scale="+(hasEngine?F(engine.boxScale):"-1")+" generalPadding="+(hasEngine?F(engine.boxPadding):"-1")+" staticMeshPadding="+(hasEngine?F(engine.staticBoxPadding):"-1")+" depthBiasMaxMetres="+(hasEngine?F(engine.depthBiasMaxMetres):"-1"));
+                summary.AppendLine("oriented_boxes=enabled:"+(hasEngine&&engine.orientedBounds?1:0)+",oriented:"+orientedCount+",fallback:"+fallbackCount);
+                summary.AppendLine("decal_entries="+(hasEngine?decalCount:-1));
+                summary.AppendLine("Mode="+mode+" frozen="+(engine?.Frozen??false)+" queryToken="+query.token+" queryFrame="+query.frame+" queryAgeFrames="+(Time.frameCount-query.frame)+" captureFrame="+Time.frameCount+" renderers="+total);
+                summary.AppendLine("mode="+mode);
+                summary.AppendLine("session_id="+censusSessionId);
+                summary.AppendLine("query_interval="+(hasEngine?engine.queryInterval:-1));
+                summary.AppendLine("slice_index="+(hasEngine?query.sliceIndex:-1));
+                summary.AppendLine("slice_count="+(hasEngine?Math.Max(1,query.sliceCount):-1));
+                summary.AppendLine("optic_merged="+(hasEngine?(query.opticMerged?1:0):-1));
+                summary.AppendLine("camera_position="+F(query.position.x)+","+F(query.position.y)+","+F(query.position.z));
+                summary.AppendLine("camera_rotation="+F(query.rotation.x)+","+F(query.rotation.y)+","+F(query.rotation.z)+","+F(query.rotation.w));
+                summary.AppendLine("camera_fov="+(camera==null?"-1":F(2*Mathf.Atan(1/query.queryProjection.m11)*Mathf.Rad2Deg)));
+                summary.AppendLine("camera_pixels="+(camera==null?"-1x-1":camera.pixelWidth+"x"+camera.pixelHeight));
+                summary.AppendLine("config_sha256="+CensusConfigSha256(host));
+                summary.AppendLine("pc_static_cells="+staticCells);
+                summary.AppendLine("instanced_groups=groups:"+instanceGroups.Count+",last_member_groups:"+instanceGroups.Values.Count(members=>members.Count(drawnInstanceMembers.Contains)==1));
                 summary.AppendLine("RawClassificationAvailable="+rawAvailable+"; raw values require matching source version and packet coverage. Staged N>1 packets cover one interleaved slice; other raw states are unavailable (-1), not visible. Native renderer-state census remains complete; use EveryFrame for a full raw-query census.");
-                summary.AppendLine("SiblingShadowGroups="+SiblingShadowGroups+" SiblingShadowProxies="+SiblingShadowProxies+" SiblingShadowSuppressed="+SiblingShadowSuppressed);
+                summary.AppendLine("DecalVisibleShareToleranceReason39="+decalVisibleShareToleranceCount+"; decal visible-share tolerance; matching consumed raw reason=39.");
+                summary.AppendLine("SiblingShadowGroups="+(engine?.SiblingShadowGroups??-1)+" SiblingShadowProxies="+(engine?.SiblingShadowProxies??-1)+" SiblingShadowSuppressed="+(engine?.SiblingShadowSuppressed??-1));
                 summary.AppendLine("QueryPosition="+query.position.ToString("R",CultureInfo.InvariantCulture)+" QueryRotation="+query.rotation.ToString("R",CultureInfo.InvariantCulture));
                 summary.AppendLine("QueryVP="+CensusMatrix(query.censusQueryVP));
-                summary.AppendLine("Frustum uses CURRENT unpadded world AABBs against the retained query's exact D3D clip planes (x/y=-w..w, z=0..w). Outside is deliberately not newly hidden by Hi-Z; freecam visibility outside the frozen frustum is not an occlusion failure.");
+                summary.AppendLine("Frustum uses CURRENT unpadded world AABBs against the retained D query's exact D3D clip planes, or the active FPS camera non-jittered pose in A (x/y=-w..w, z=0..w). Outside is deliberately not newly hidden by Hi-Z; freecam visibility outside the frozen frustum is not an occlusion failure.");
                 summary.AppendLine("Colour/shadow columns mean active + enabled + !forceRenderingOff + compatible shadow mode, not a draw submission. isVisible is Unity's last-camera visibility signal; materials, other cameras, distance/LOD and GPU state may further restrict actual drawing.");
                 summary.AppendLine("raw/state/reason=-1 means no matching consumed lane (including dynamic version changes); state=raw&3, reason=raw>>2. Entry flags and renderer state are current; raw is from the query packet. tiny_hole_held is current memory, not a GPU reason. applied_shadow is meaningful only while owned=1. Diameter is twice the magnitude of the current UNPADDED world bounds extents; distance is camera-to-center.");
+                summary.AppendLine("oriented_box is current registered box construction: 1 = oriented, 0 = AABB fallback or no registered box, -1 = no engine. oriented_boxes counts registered boxes only. A per-view invalid/near-plane oriented projection still falls back to AABB on the GPU; this column is not per-query shader evidence.");
+                summary.AppendLine("decal is current registered box classification: 1 = nonempty shared materials whose shaders all start with Decal/ (ordinal), 0 = registered box without the decal tag, -1 = no registered entry/box (including mode A). decal_entries counts registered boxes carrying bit 1024, independently of kind.");
+                summary.AppendLine("Mode A has no engine: entry/query/box/proof columns are -1. handoff_seed preserves the last D session's recorded seed outcome until the next handoff or scene/world end. shader_bucket is slot zero's shader; shaders lists sorted unique slot shaders. pc_cell_visible ANDs shared static-cell memberships. instanced_groups keys mesh/material/slot; last_member_groups counts exactly one estimated drawn member, not actual instanced submissions. proof_age_frames starts on proof admission and is unavailable for entries not in a proof/admitted/pending state.");
+                summary.AppendLine("config_sha256 hashes CensusPolicy with mode/UI state excluded (hiZSetting/Mode/Status/Actions); visible-share percent and minimum distance remain matched rendering policy. Full Policy above retains all configuration provenance.");
                 summary.AppendLine("Categories are exclusive: PC proxy; drawn PC shadow LOD; sibling shadow proxy drawn/suppressed; unregistered by eligibility; registered owned ShadowsOnly; registered colour off; waiting/pending; registered visible by raw state/reason. All per-entry flags remain available in CSV. Unregistered capacity denotes observed capacity, not proof that discovery attempted this renderer.");
                 summary.AppendLine("in_query_frustum,category,drawn_colour_state,casts_shadow_state,count");
                 foreach(var count in counts)summary.AppendLine(count.Key+","+count.Value);
