@@ -4,7 +4,7 @@
 
 - FuckThisCulling is an experimental, fan-made SPT mod, not an official product.
 - It replaces Perfect Culling map-geometry visibility with runtime GPU Hi-Z tests.
-- It does not replace player/bot culling, native light distance/frustum/fade/switch policy, Unity LODs or gameplay physics; PC-baked light eligibility follows completed desired decode in D.
+- It does not replace player/bot culling, native light distance/frustum/fade/switch policy, Unity LOD selection or gameplay physics; PC-baked light eligibility follows completed desired decode in D.
 - Target: Windows x64, SPT 4.1, EFT Unity 2022.3.43f1, BepInEx 5, D3D11.
 - Compute shaders, async GPU readback and a perspective deferred FPS camera are required.
 - Read `docs/architecture.md` before runtime edits and `docs/known-issues.md` before diagnosing old reports.
@@ -28,7 +28,7 @@
 - `assets/Visibility.compute`: authoritative HLSL; `assets/fuckthisculling`: packaged compute bundle.
 - `native/GpuTiming.cpp`: x64 D3D11 timing; `unity/Editor/BuildAssets.cs`: asset builder only.
 - `scripts/`: portable build/package/bridge/fixture commands.
-- `tests/fixtures/`: regressions; `tests/perf/`: synthetic component probes.
+- `tests/fixtures/`: regressions; `tests/perf/`: synthetic component probes; `tests/unit/`: standalone console tests over Unity-free linked sources (`TinyHoleCache.cs`, delta cache, `StepCostHistogram.cs`); keep those files free of UnityEngine.
 - `tests/measurement/`: explicit owned Editor measurement lifecycle, not automatic deployment.
 - `tests/analysis/`, `tests/tools/`: capture analysis and synthetic overlay preview.
 - `artifacts/` is gitignored output, not a source dependency or public evidence promise.

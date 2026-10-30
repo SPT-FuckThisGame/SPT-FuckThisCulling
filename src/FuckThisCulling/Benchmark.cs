@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using Comfort.Common;
@@ -48,7 +49,8 @@ namespace FuckThisCulling
         readonly RenderRecorders render=new RenderRecorders();
         readonly ThreadCpuRecorders cpu=new ThreadCpuRecorders();
         BenchmarkCaptureClock captureClock;
-        double captureStarted,nextProgress,progressExpires;
+        double captureStarted,anchorRealtime,nextProgress,progressExpires;
+        DateTime anchorUtc;
         string progressText="",progressPhase="";
         GUIStyle progressStyle;
         MatchedArmSchedule matched;
@@ -83,8 +85,8 @@ namespace FuckThisCulling
         }
         void Start()
         {
-            count=0;lastMode=-1;start=DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fffffff",CultureInfo.InvariantCulture);
-            captureStarted=Time.realtimeSinceStartupAsDouble;captureClock=new BenchmarkCaptureClock();nextProgress=0;progressPhase="";progressExpires=0;
+            count=0;lastMode=-1;anchorRealtime=Time.realtimeSinceStartupAsDouble;anchorUtc=DateTime.UtcNow;start=anchorUtc.ToString("yyyyMMdd-HHmmss-fffffff",CultureInfo.InvariantCulture);
+            captureStarted=anchorRealtime;captureClock=new BenchmarkCaptureClock();nextProgress=0;progressPhase="";progressExpires=0;
             outputFile=Path.Combine(host.Directory,"captures","runtime-"+start+".csv");
             metrics=Plugin.StartRuntimeMeasurement(outputFile+".metrics.csv","Benchmark; classification="+(Application.isEditor?"editor-actual-plugin":"normal-client")+"; LateUpdate sample; legacy last-call columns retained",host);
             try
@@ -139,6 +141,7 @@ namespace FuckThisCulling
                 writer.WriteLine("matched_warmup_seconds="+(matched==null?"0":matched.WarmupSeconds.ToString(CultureInfo.InvariantCulture)));
                 writer.WriteLine("matched_repeats="+(matched==null?"0":matched.Repeats.ToString(CultureInfo.InvariantCulture)));
                 writer.WriteLine("arm_schedule="+(matched?.Schedule??""));
+                writer.WriteLine("arms_sidecar="+(matched==null?"":Path.GetFileName(outputFile+".arms.csv")));
                 writer.WriteLine("wait_for_present_marker="+render.WaitForPresentMarker);
                 cpu.WriteMetadata(writer);
                 writer.WriteLine("arm_clock=unscaled realtime; starts only when target mode is active; transition/preparation frames omitted");
@@ -211,16 +214,24 @@ namespace FuckThisCulling
         }
         internal void Stop(string reason="user stop")
         {
-            if(!Active)return;Active=false;cpu.Dispose();draws.Dispose();batches.Dispose();shadows.Dispose();render.Dispose();
+            if(!Active)return;Active=false;double now=Time.realtimeSinceStartupAsDouble;cpu.Dispose();draws.Dispose();batches.Dispose();shadows.Dispose();render.Dispose();
             bool restore=matched!=null,complete=reason=="matched schedule complete"||(!restore&&reason=="user stop");
             if(matched?.Running==true)host.Diagnostic("Benchmark arm "+matched.Label+" ended: "+reason+".");
-            matched=null;
+            matched?.Close(now);var arms=matched;matched=null;
             if(restore)host.RequestBenchmarkMode(originalHiZ);
             Plugin.StopRuntimeMeasurement(host);
             string file=outputFile;
             try
             {
             using(var writer=new StreamWriter(file+".benchmark-meta.txt",true))cpu.WriteNotes(writer);
+            if(arms!=null)
+            {
+                using(var writer=new StreamWriter(file+".arms.csv"))
+                {
+                    writer.WriteLine("label,completed,paused,startUtc,warmupEndUtc,endUtc");
+                    foreach(var window in arms.Windows)writer.WriteLine(string.Join(",",window.Label,window.Completed?1:0,window.Paused?1:0,ArmUtc(window.Start),ArmUtc(window.WarmupEnd),ArmUtc(window.End)));
+                }
+            }
             using(var writer=new StreamWriter(file))
             {
                 writer.Write("frame,mode,modeAgeFrames,frameMs,cpuMainMs,cpuRenderMs,gpuFrameMs,drawCalls,batches,prepMs,consumeMs,callbackMs,hizMs,queryMs,readbackAge,treesSuppressed,meshesSuppressed,panesSuppressed,accepted,rejected,busyDrops,readbackErrors,debugVisible,overlay,decodeMs,applyMs,applyOperations,stateWrites,gameplayCallbacks,otherCallbacks,otherRestorations,otherRestoredRenderers,lastOtherRestoreMs,frozen,newHides,newRestores,hideTransitions,restoreTransitions,changedRenderers,decodedWords,externalRetries,pendingAdmissions,nativeJitterCycle,effectiveConfirmation,depthFlipY,pendingHides,externalDisabledChecks,dynamicRenderers,coverageSafetyMs,coverageInvalidations,dynamicCapacityDrops,coverageRestorations,coverageAuditChecks,distantDetailPolicy,distantDetailMinDistance,distantDetailMaxDiameterPixels,distantDetailMaxVisibleAreaPixels,detailDisplayWidth,detailDisplayHeight,stabilityActive,stabilizedVisible,stabilityLocks,stabilityViewResets,rejectionReason,sourceTranslationMetres,sourceRotationDegrees,sourceProjectionDelta,classificationResets,incrementalPoseResults,staleExpiryRestores,confirmationVisits,startupSuppressed,decodeSetupMs,packedScanMs,classificationMs,confirmationMs,diagnosticDecodeMs,restoreMs,hideApplyMs,actionableRenderers,scannedWords,scanPath,scanForcedWords,scanIgnoredWords,queryInterval,sourceJitterPhase,sourceJitterPhases,cadenceSkipped,gpuMaskQueries,gpuMaskFallbacks,phaseCoverageHolds,querySubmitted,phaseCoverageReady,changeDetectionMode,scanRepairWords,tinyHoleHeldVisible,tinyHoleViewResets,"+RuntimeMetrics.CsvHeader+",stagedSnapshotPath,snapshotSourceToken,snapshotSliceIndex,snapshotSliceCount,snapshotDepthBytes,stagedHideBudget");
@@ -269,14 +280,26 @@ namespace FuckThisCulling
             try{GUI.Box(new Rect((Screen.width-width)*.5f,12,width,52),progressText,progressStyle);}
             finally{GUI.depth=depth;}
         }
+        string ArmUtc(double time)=>double.IsNaN(time)?"":anchorUtc.AddSeconds(time-anchorRealtime).ToString("O",CultureInfo.InvariantCulture);
         static string N(double n)=>n.ToString("R",CultureInfo.InvariantCulture);
     }
     // Pure clock/state model: labels are allocated once, never by the frame sampler.
     internal sealed class MatchedArmSchedule
     {
+        internal readonly struct ArmWindow
+        {
+            internal readonly string Label;
+            internal readonly double Start,WarmupEnd,End;
+            internal readonly bool Completed,Paused;
+            internal ArmWindow(string label,double start,double warmupEnd,double end,bool completed,bool paused)
+            {Label=label;Start=start;WarmupEnd=warmupEnd;End=end;Completed=completed;Paused=paused;}
+        }
+        internal readonly List<ArmWindow> Windows;
         readonly string[] labels;
         int index;
         double startedAt,pausedAt=double.NaN;
+        double openStart,openWarmupEnd=double.NaN;
+        bool openPaused;
         internal int ArmSeconds { get; }
         internal int WarmupSeconds { get; }
         internal int Repeats { get; }
@@ -292,6 +315,7 @@ namespace FuckThisCulling
         {
             ArmSeconds=Math.Max(10,Math.Min(600,armSeconds));WarmupSeconds=Math.Max(0,Math.Min(ArmSeconds,Math.Min(120,warmupSeconds)));Repeats=Math.Max(1,Math.Min(10,repeats));
             labels=new string[Repeats*4];
+            Windows=new List<ArmWindow>(labels.Length*2);
             for(int i=0;i<labels.Length;i++)labels[i]=(i%4==0||i%4==3?"A":"D")+(i/4*2+(i%4==0||i%4==1?1:2)).ToString(CultureInfo.InvariantCulture);
             Schedule=string.Join(",",labels);
         }
@@ -301,16 +325,26 @@ namespace FuckThisCulling
         internal bool Tick(double now,bool targetActive,bool paused)
         {
             if(Complete)return false;
-            if(!targetActive){Running=false;pausedAt=double.NaN;return false;}
+            if(!targetActive){Close(now);return false;}
             if(!Running)
             {
                 if(paused)return false;
-                startedAt=now;Running=true;pausedAt=double.NaN;return false;
+                startedAt=now;Running=true;pausedAt=double.NaN;openStart=now;openWarmupEnd=double.NaN;openPaused=false;
             }
-            if(paused){if(double.IsNaN(pausedAt))pausedAt=now;return false;}
+            if(paused){openPaused=true;if(double.IsNaN(pausedAt))pausedAt=now;return false;}
             if(!double.IsNaN(pausedAt)){startedAt+=now-pausedAt;pausedAt=double.NaN;}
+            if(double.IsNaN(openWarmupEnd)&&Elapsed(now)>=WarmupSeconds)openWarmupEnd=now;
             if(Elapsed(now)<ArmSeconds)return false;
-            index++;Running=false;return true;
+            EndWindow(now,true);index++;return true;
+        }
+        internal void Close(double now)
+        {
+            if(Running)EndWindow(now,false);
+        }
+        void EndWindow(double now,bool completed)
+        {
+            Windows.Add(new ArmWindow(Label,openStart,openWarmupEnd,now,completed,openPaused));
+            Running=false;pausedAt=double.NaN;
         }
     }
     // Menu and capture clocks deliberately use unscaled realtime rather than frame count.

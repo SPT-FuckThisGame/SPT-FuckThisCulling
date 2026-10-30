@@ -143,6 +143,10 @@ These ordinary engine rules are distinct from the gate's one-time PC handoff/rol
 
 `PreserveShadows` defaults to **false**, so hidden geometry may lose its shadows entirely. Enabling `PreserveShadows=true` normally keeps shadows while hiding colour, but `PreservedShadowMinDiameterMetres` (default **3 m**) can fully hide casters smaller than the captured threshold. Diameter is unpadded; zero preserves all sizes when shadow preservation is enabled. Dynamic size/policy dependency changes revoke proof. Proxy paths use `forceRenderingOff`, not `enabled`, and restore it on mode exit. Shadow cost may remain substantial even when colour occlusion is tight; disabling shadows is a visual tradeoff, not a correctness fix.
 
+### Forced LOD skip (removed)
+
+The experimental forced LOD skip was implemented and removed on **2026-10-30** after a same-session on/off benchmark showed **no measured frame-time benefit**, despite a profiled approximately **0.24 ms/frame reduction in LOD selection**. See [history](history.md#forced-lod-skip-experiment-2026-10-30-removed) for the findings and [the removal archive](removed/README.md) for the implementation if revisiting the experiment.
+
 ### Native lights
 
 `PcGeometryGate` collects only PC-baked exact `CullingLightObject`/`CullingAdvancedLightObject` references. Handoff snapshots all original `IsAutocullVisible` values **before** setters with side effects and drains existing native component-switch workers, but keeps applied eligibility rather than releasing it to true.

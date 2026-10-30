@@ -1,0 +1,16 @@
+[
+  "*ForceRenderingOff*",
+  "*ShadowCastingMode*",
+  "*Renderer*IsVisible*",
+  "*IsVisibleInScene*",
+  "*LODGroupManager*",
+  "*CalculateLODMask*",
+  "*LODGroup*ForceLOD*",
+  "*SceneAfterCullingOutputReady*",
+  "*CullScene*",
+  "*PrepareSceneCullingParameters*",
+  "*SceneCulling*",
+  "*Light*Culling*",
+  "*LightManager*",
+  "*ShadowCulling*"
+]

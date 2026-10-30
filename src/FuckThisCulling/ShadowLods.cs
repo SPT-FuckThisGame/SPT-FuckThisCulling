@@ -373,7 +373,9 @@ namespace FuckThisCulling
             {
                 if(state.sibling&&state.renderer!=null&&
                     (state.handoffBaselineCaptured?!state.handoffEligible:!state.renderer.enabled||state.renderer.forceRenderingOff))
+                {
                     state.renderer=null;
+                }
                 WriteShadowLod(state);
                 yield return null;
             }

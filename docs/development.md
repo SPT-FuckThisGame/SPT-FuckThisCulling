@@ -13,7 +13,9 @@
 | `unity/Editor/BuildAssets.cs` | Unity-only asset builder; never compiled into the runtime assembly. |
 | `scripts/` | Managed/native packaging, asset building, bridge invocation, serialized fixture runner. |
 | `tests/fixtures/` | Portable reflected CPU/native/GPU regressions and paired completion readers. |
+| `tests/unit/` | Standalone `net10.0` console tests for linked Unity-free production code. |
 | `tests/perf/`, `tests/measurement/`, `tests/tools/`, `tests/analysis/` | Optional microbenchmarks, explicit Editor measurement lifecycle, overlay previews and capture analyzers. |
+| `docs/removed/` | Archived patches of removed experiments (see README there). |
 | `artifacts/` | Gitignored packages, receipts, installation backups and test/capture output. |
 
 ## Prerequisites and reference resolution
@@ -89,6 +91,21 @@ Assembly, native library, bundle file/internal asset key and fixture reflection 
 
 **Never install into the user's game without explicit authorization.** Close EFT before installation; the script refuses while `EscapeFromTarkov` is running and never closes it. Remove the legacy `BepInEx/plugins/TarkovHiZCulling/` directory yourself before `-Install`; the installer refuses that conflict and does not delete it. Search for stray legacy DLL copies if BepInEx reports incompatibility. Do not replace a loaded native helper in the game or Editor. Build/package and fixture execution are separate from permission to deploy/start a raid.
 
+## Standalone unit tests
+
+`tests/unit/UnitTests.csproj` is a plain `net10.0` console run, independent of Unity and the SPT install (`FtcStandaloneTest=true` skips the SPT reference check and `PluginInfo` generation):
+
+```powershell
+dotnet run --project tests/unit/UnitTests.csproj -c Release
+```
+
+It links the Unity-free production sources `VisibilityDeltaCache.cs`, `GpuChangeScan.cs`, `RangedChangeScan.cs`, `TinyHoleCache.cs` and `StepCostHistogram.cs`, plus `tests/analysis/NativeProfile/ProfileAggregation.cs`. `Stubs.cs` replaces only the cache's runtime-metrics hook. The delta-cache groups compare linear, GPU-mask (with the production predecessor-token gate), range and strided-cohort decoding against an independent scalar reference over seeded random sequences. A negative control checks that a gate-less mask consumer diverges. Failures print the seed, step, count and differing index. Success prints `UNIT_TESTS_PASS`. Keep these files free of `UnityEngine`. The tests add to the Editor fixtures and don't replace them. Linear `Update` under tiny-hole filtering is excluded by design (`StagedRangeCpuFixture` documents that legacy divergence).
+
+## Native layout and profile tools
+
+- `python tests/analysis/UnityPlayerLayout.py [--spt <install>] [--function <exact name>]` checks the UnityPlayer RSDS identity, downloads Unity's public PDB and writes symbols and `dumpbin` disassembly to gitignored `artifacts/native-layout/`. Recorded verdicts live in [unityplayer-layout.md](unityplayer-layout.md).
+- `tests/analysis/NativeProfile` (not part of the solution build; it restores the TraceProcessor NuGet package) attributes WPR CPU samples to named UnityPlayer functions per matched-benchmark arm. It uses the `<capture>.csv.arms.csv` sidecar that matched benchmarks write (`label,completed,paused,startUtc,warmupEndUtc,endUtc`). Usage and evidence gates are in [performance-correctness-handoff.md](performance-correctness-handoff.md).
+
 ## Regression fixtures
 
 These are bridge snippets, not `dotnet test` projects. Most construct isolated production-shaped objects through reflection, sometimes real Unity renderers/Harmony, not a real raid. A CPU-only label means no rendering/compute dispatch, not necessarily no native Unity calls.
@@ -110,7 +127,7 @@ These are bridge snippets, not `dotnet test` projects. Most construct isolated p
 
 | Group | Count | State/prerequisites |
 | --- | ---: | --- |
-| `safe` | 45 | Already-paused Edit mode, current Release DLL, exclusive Editor/GPU lane, D3D11 compute/readback, no competing loaded bundle/capture. Includes GPU/native tests; “safe” does not mean CPU-only. |
+| `safe` | 46 | Already-paused Edit mode, current Release DLL, exclusive Editor/GPU lane, D3D11 compute/readback, no competing loaded bundle/capture. Includes GPU/native tests; “safe” does not mean CPU-only. |
 | `asset` | 5 | Already-paused Edit mode **and authorization to import/save/delete isolated Unity Assets folders/scenes**. Includes real `/Locations/` collector and source-compute tests. |
 | `playmode` | 4 | **Already-paused Play mode**; never entered by the runner. PC light tests additionally need native `CullingManager` and no active optic override. No timed capture or competing plugin may own the state. |
 
@@ -118,7 +135,7 @@ The runner submits strictly serially. For an asynchronous GPU submission its sta
 
 ### Complete static fixture inventory
 
-Names are `.cs` files in `tests/fixtures/`. The registry contains **54 fixture submissions** (45 safe, 5 asset, 4 playmode) and **8 paired status readers**, for **62 fixture source files**. This table describes the runner contract, **not executed PASS results**. Paired status readers are part of their parent fixture, not additional independent regressions.
+Names are `.cs` files in `tests/fixtures/`. The registry contains **55 fixture submissions** (46 safe, 5 asset, 4 playmode) and **9 paired status readers**, for **64 fixture source files**. This table describes the runner contract, **not executed PASS results**. Paired status readers are part of their parent fixture, not additional independent regressions.
 
 | Fixture | Group | Required success marker / companion |
 | --- | --- | --- |
@@ -149,6 +166,7 @@ Names are `.cs` files in `tests/fixtures/`. The registry contains **54 fixture s
 | NativeCullingManagerFixture | safe | `NATIVE_CULLING_MANAGER_PASS` (80-frame isolated camera-free native `Update` oracle vs native `Step` and both state-mirror validation modes; external mutations, registration/destruction, counter relinquish/rebuild, follower/light/shadow equivalence, direct-setter mismatch detection and skipped calls; refuses an existing manager) |
 | NativeTimingFixture | safe | `NATIVE_TIMING_FIXTURE_PASS` |
 | OpticCameraCpuFixture | safe | `OPTIC_CAMERA_CPU_PASS` |
+| OpticDepthProbeGpuFixture | safe | `status=PASS` via `OpticDepthProbeGpuStatus` |
 | OrientedBoundsCpuFixture | safe | `ORIENTED_BOUNDS_CPU_PASS` |
 | OrientedBoundsGpuFixture | safe | `status=PASS` via `OrientedBoundsGpuStatus` |
 | OverlayHistoryFixture | safe | `OVERLAY_HISTORY_PASS` |
@@ -182,6 +200,8 @@ Port-specific changes beyond identities/paths retain behavior assertions: census
 `ExactRefinementGpuFixture` exercises the packaged `TestCompact`/`TestBounds` kernels for exact fine-level occlusion reason 36, held-glimpse reason 37 with budget/held-mask/policy/distance gates, expanded detail-hole refinement reason 33, held tiny-detail hysteresis reason 37 with a visible guard ring, held-bit/non-larger-budget rejection and base-budget reason 33 preservation, and `MergeOptic` margin-ring hold/reveal under both Z conventions; `ExactRefinementGpuStatus` fences asynchronous completion and requires `status=PASS` with 200 checks and 46 callbacks. `ClassificationActionsCpuFixture` checks held-mask bits through desired proof, owned suppression and visible restoration, including dirty-word bounds; its CPU-only engine does not exercise GPU upload or dirty-range reset after upload.
 
 `DepthBiasCpuFixture` is a synchronous CPU reference for the `DepthBiasMaxMetres` NDC conversion and strict depth comparison. It checks synthetic forward/reversed finite/infinite-far and optic-like GPU projection matrices against an independent double-precision direct projection-difference oracle; the default `1E-05` bias versus a 0.5 m cap at about 250 m (0.6 m behind hides only with the cap; 0.3 m stays visible); near-2 m unchanged bias/visibility; disabled-cap bit-identical bias and packed depth-only results; and invalid/nonfinite/inversion/overflow fallback. It does not load the runtime DLL, execute HLSL, verify uniform binding or packaged assets, or establish GPU/FMA, in-game visual or performance acceptance.
+
+`OpticDepthProbeGpuFixture` calls the production probe through reflection with the packaged `ProbeOrientation` kernel and 64×48 RFloat `Texture2D` sources bound as `RenderTargetIdentifier`. It checks matching/mismatching planes, asymmetric row orientation, five-point inconclusive results, and physics reference depths from an isolated 3 m `BoxCollider` in front of a disabled camera, under both Z conventions. `OpticDepthProbeGpuStatus` fences completion and requires exactly 67 checks / 8 callbacks before the next GPU fixture. This does not establish that the live optic's resolved-depth source is correct, or provide in-game visual or performance acceptance.
 
 `OrientedBoundsCpuFixture` checks the production axis-construction helper, including transformed centers, rotated/scaled half-axes, full per-axis metre padding, disabled/static-batch/nonfinite/degenerate/shear fallback, and scaled unpadded local/world-envelope agreement. `OrientedBoundsGpuFixture` uses the packaged compute shader to compare a 45-degree thin wall behind an occluder covering its oriented screen footprint with the larger visible AABB control, nonrotated parity, disabled byte-identical controls, and FPS/optic full/ranged evaluation under both depth conventions. Its `OrientedBoundsGpuStatus` companion fences completion and requires 594 checks / 150 callbacks before the next GPU fixture. These are synthetic regressions, not in-game visual or performance acceptance; rebuilding the packaged compute assets is required before execution.
 

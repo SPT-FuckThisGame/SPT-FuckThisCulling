@@ -1,0 +1,7 @@
+[
+  { "name": "Culling", "pattern": "(^|::)(CullScene|CullDynamicScene)$" },
+  { "name": "LOD", "pattern": "(^|::)LODGroupManager::" },
+  { "name": "SceneVisibility", "pattern": "(^|::)RendererScene::SceneAfterCullingOutputReady$" },
+  { "name": "LightSetup", "pattern": "(^|::)CullLights$" },
+  { "name": "RendererSetters", "pattern": "(^|::)Renderer_Set_Custom_Prop(ForceRenderingOff|ShadowCastingMode)$" }
+]

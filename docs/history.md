@@ -128,3 +128,94 @@ The original repository **SPT-FuckTheseFX** is retained read-only history. Sourc
 - Legacy-plugin `Research/TarkovHiZCulling/artifacts/static-oscillation/Findings.md`, `outdoor-analysis/Findings.md`, `stationary-churn/Findings.md`: earlier jitter/feedback/churn controls with their own evidence limits.
 
 These are historical references, not checkout dependencies. Raw captures, old binaries, private profiles/configs and machine-local receipts were not promoted into runtime source. Only the matching documented final series is evidence; a build/install hash receipt proves payload identity, not visual acceptance. The portable migrated fixture inventory and historical baseline boundary are documented in [development](development.md#regression-fixtures).
+
+## Forced LOD skip experiment (2026-10-30, removed)
+
+Removed after a same-session benchmark showed **no measurable frame-time benefit** at the tested Streets pose. The implementation and its integration hunks are preserved in [the removal patch](removed/forced-lod-skip.patch); [the archive notes](removed/README.md) explain its scope and restoration. This is a historical design record, not an active setting or a performance recommendation.
+
+### Mechanism and ownership
+
+The experiment used only public `LODGroup.ForceLOD(7)` and `ForceLOD(-1)`, never native memory writes. Level 7 selects the unused eighth mask bit (`0x80`), so the tested groups have no renderer level to draw; `-1` restores automatic selection. The [UnityPlayer P3 evidence](unityplayer-layout.md#claim-verdicts) is specific to Unity 2022.3.43f1, PDB ID `BD9605D7A8BC4F21AF766D4707334ADC1`:
+
+| Confirmed layout / code | Meaning |
+| --- | --- |
+| Manager global RVA `0x1CF96A0`; slot array `+0x8`, count `+0x18`, stride `0x68`; group back-pointer `+0x58`, group slot index `+0x70` | Native layout evidence only; no native mutation was implemented. Slot 0 is reserved. |
+| Forced byte at slot `+0x60`; `LODGroup_CUSTOM_ForceLOD` clamps nonnegative levels to 7 and stores `1 << level`; a negative level stores zero | Public setter and per-group reader agree on the forced mask. |
+| `LODGroupManager::CalculateLODMask` reads `+0x60`, returns the nonzero forced mask with zero fade before distance/transition work | Skips per-group LOD calculation, not the parent traversal. `CalculateLODMasks` still visits forced slots. |
+
+A recorded 2026-10-30 caller scan found no other `ForceLOD` callers in EFT's `Assembly-CSharp`, `Assembly-CSharp-firstpass` or installed BepInEx plugins: decompiler usage lookup across loaded `Assembly-CSharp`/`UnityEngine.CoreModule` returned zero usages, and a `ForceLOD` byte-string scan of the installed SPT 4.1 Managed game assemblies and `BepInEx/plugins` found no matches. This is installed-build evidence, not a guarantee about future plugins.
+
+| Design point | Removed behavior |
+| --- | --- |
+| Configuration | Persisted `[Experiments] ForceHiddenLodGroups`, bool, default **false**; captured by the `VisibilityEngine` constructor when Hi-Z starts, not live-polled. |
+| Lazy membership | On first owned hide, `ForcedLodOwned` resolves `GetComponentInParent<LODGroup>(true)`, calls `GetLODs`, and deduplicates all non-null renderers across all levels. The resolving entry must itself occur in the group. |
+| Eligible colour members | Registered `MeshRenderer` entries hidden while plugin-owned. Actual hiding is rechecked (`!enabled`, `forceRenderingOff` or `ShadowsOnly`), not inferred solely from the hidden count. |
+| Eligible shadow members | `ShadowsOnly` proxies already managed by `ShadowLods.cs` (sibling or PC shadow LOD), with suppressed shadow state and actual hidden flags; normal suppression sets `forceRenderingOff`. The helper also accepts a disabled renderer or inactive proxy object. Shared/visible shadow owners keep their proxy drawn and prevent forcing. Other unregistered/non-mesh members are ineligible. |
+| Apply queue and budget | Last colour/proxy hide queues a group. At the end of `PumpSuppressionOnly`, `ApplyForcedLods(hideBudget)` uses a separate frame-stamped attempts counter with the same staged hide budget; repeat calls cannot renew it. Debug/keep-visible, hold-new-occlusion, frozen, disposed and invalid guards prevent apply. Enabled/active group state, ownership, registry identity, proxy hide flags and exact `GetLODs` membership are revalidated. Journal insertion precedes the setter for failure cleanup. |
+| Immediate release | Unbudgeted `ForceLOD(-1)` only for this plugin's journaled groups: before `Restore` reveals a colour member; through `SetShadowGroupSuppressed` before `WriteShadowLod` reveals a proxy; at `RestoreAll`/`Dispose`; on retirement, slot reuse, owner/parent changes, player-ancestry rejection and shadow-topology reset. Changed membership invalidates eligibility rather than silently reusing a stale group. |
+| External reveals | `AuditForcedLods` round-robins at most **64 active groups/frame**, once per allowed apply frame, checking actual member flags and group state. An externally revealed member can remain invisible for up to `ceil(forced/64)` audit frames; plugin-driven reveals do not wait for this audit. |
+| Diagnostics | Interval counters `ForcedLodApplied`, `ForcedLodReleased`, `ForcedLodAuditReleased`; enabled-experiment status `forcedLods=a/b ineligible=c` means currently forced/tracked groups and ineligible count. |
+
+### Implementation map
+
+Paths below identify the complete removed feature surface, not unrelated LOD/census code in the same files. Runtime filenames are relative to `src/FuckThisCulling/`.
+
+| File | Symbols / hooks and purpose |
+| --- | --- |
+| `ForcedLods.cs` (whole file) | `ForcedLodGroup`, partial `Entry` membership/back-links, queues/active list/counters and `ForcedLodStatus`; `ForcedLodOwned`, `ForcedLodShadowState`, `ForcedLodShadowChanged`, `RequeueForcedLods` resolve and count membership; `ForcedLodMemberHidden`, `ForcedLodShadowMemberHidden`, `ValidateForcedLodMembers` revalidate; `ApplyForcedLods`, `AuditForcedLods` force/audit; `ReleaseForcedLod`, `ReleaseAllForcedLods`, `InvalidateForcedLod`, `InvalidateForcedLodShadow`, `ResetForcedLodShadowStates`, `DetachForcedLod` restore/invalidate. |
+| `VisibilityEngine.cs` | Constructor captures setting; `Hide` calls `ForcedLodOwned(index,true)`; `Restore` calls it with false before native reveal; `PumpSuppressionOnly` applies at its end; `RestoreAll` and `Dispose` release all first; `RefreshPcMembershipSteps` resets shadow memberships; `ReportDiagnostic` appends status. |
+| `StartupVisibility.cs` | `SeedStartupVisibility` calls `ForcedLodOwned(index,true)` after claiming startup/retained hidden ownership. |
+| `CoverageRegistry.cs` | `AddPreparedCandidate` detaches old slot before reuse; `RebindOwners`, `RetireEntry`, `RefreshDynamicEntryCore` owner/parent-change path and `RejectPlayerAncestry` detach/invalidate old membership. |
+| `ShadowLods.cs` | `ShadowLodState.lodGroup` back-link; `PrepareShadowLods` resets forced shadow state; `SetShadowGroupSuppressed` calls `ForcedLodShadowChanged` before `WriteShadowLod`; `FinalizePreparedShadowSteps` invalidates rejected sibling proxies and requeues complete groups after final writes (also on the empty-state path). |
+| `Plugin.cs` | `ForceHiddenLodGroups` config field; `FinishStartupHandoff` appends `engine.ForcedLodStatus` to activation report. |
+| `Settings.cs` | `BindSettings` binds the default-off key and documents restart-time capture and shadow loss. |
+| `RuntimeMetrics.cs` | `Counter` appends `ForcedLodApplied`, `ForcedLodReleased`, `ForcedLodAuditReleased`. |
+| `tests/fixtures/ForcedLodCpuFixture.cs` (whole file) | Paused-Edit-mode production-path regression fixture, marker `FORCED_LOD_CPU_PASS`, output `forced-lod-cpu.txt`; cases below. |
+| `scripts/Run-Fixtures.ps1` | Registers `ForcedLodCpuFixture` as `safe` with the pass marker. |
+| `FuckThisCulling.slnx` | Adds the fixture as a solution file. |
+| `AGENTS.md` | Scope exception, source-map entry and ownership/shadow-loss invariants. |
+| `docs/architecture.md` | Former “Experimental forced LOD skip” subsection and setting-lifetimes row documented mechanism, eligibility, release, budgets, audit and measurements. |
+| `docs/development.md` | Fixture registry row, inventory counts and CPU-only coverage/evidence boundary. |
+| `docs/performance-correctness-handoff.md` | Perf 3 evidence-gate row and “Forced LOD skip result” measured record; retained historical evidence, not runtime code. |
+
+The recorded safe-run receipt (`artifacts/test-output/forced-lod-cpu.txt`, 2026-10-30) reports **`FORCED_LOD_CPU_PASS checks=69`**. The fixture exercises real two-level `LODGroup`s and registered renderers through production `Hide`, `Restore`, `PumpSuppressionOnly`, `ApplyForcedLods`, `RestoreAll`, actual `Dispose`, detach, actual retirement, startup seeding and shadow ownership paths. Cases cover setting off; partial/full hides; same-/next-frame budget sharing; exact membership and unregistered/skinned/disabled/mutated rejection; immediate/idempotent restores and zero-active counters; external colour reveal rejection at apply and audit release; 64-group audit progression across 65 active groups; managed sibling proxy membership/suppression/forcing; colour restore revealing its proxy; visible linked detail keeping a shared proxy drawn; external proxy reveal; unmanaged proxy rejection; and direct proxy unsuppression releasing before its native write. Unity has no managed forced-level getter: journal/counters and native renderer/group state are the oracle, **not rendered pixels, GPU behavior, gameplay correctness or performance acceptance**.
+
+### Measurements and verdict
+
+Source: [handoff, “Forced LOD skip result”](performance-correctness-handoff.md#forced-lod-skip-result-perf-3) and its Perf 3 gate. The gate required confirmed P3 claims and an LOD bucket at least 3% of D main-thread samples; the experiment explicitly waived the usual Unity-LOD ownership rule and PreserveShadows reconciliation.
+
+Three plugin 0.2.0 Streets profiles used nearly the same pose (within about 1.6 m and a few degrees yaw) in **separate sessions**. Run 1: built-in `CPU` profile, two repeats, forcing off. Runs 2/3: `cpu-sampling.wprp`, `MatchedRepeats=1`, forcing on; run 2 registry-only, run 3 additionally accepting managed suppressed shadow proxies. Main-thread **ms/frame**:
+
+| Function | Run 1 A | Run 1 D (off) | Run 2 A | Run 2 D (39k forced) | Run 3 A | Run 3 D (117k forced) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `LODGroupManager::CalculateLODMask` | 0.388 | 0.384 | 0.389 | 0.306 | 0.370 | 0.141 |
+| `LODGroupManager::CalculateLODMasks` own | 0.339 | 0.361 | 0.352 | 0.466 | 0.367 | 0.357 |
+| `LODGroupManager::CalculateLODMasks` inclusive | 0.727 | 0.746 | 0.741 | 0.772 | 0.737 | 0.498 |
+| `Camera::PrepareLODCullingData` inclusive | 0.784 | 0.798 | 0.777 | 0.798 | 0.773 | 0.528 |
+
+| Observation | Recorded evidence |
+| --- | --- |
+| Eligibility census (2026-10-29) | **93,706 of 145,313** groups blocked only by already-managed `ShadowsOnly` proxies; **86,252** of those had every colour member and proxy hidden. |
+| Run 2 | About 39,200 forced at D1 entry; about 88,000 of 125,000 tracked ineligible; about 160 applies/releases per arm, no audit releases. Per-group saving was offset by increased loop own time. |
+| Run 3 | About 116,700 forced at D1 entry; about 8,500 ineligible; about 550 applies/releases per arm, no audit releases. Inclusive LOD selection fell about **0.24 ms/frame**, with loop own time at baseline. |
+| Cross-session limitation | Similar A-arm costs do not make cross-session D frame-time deltas causal. Run 2's loop rise did not recur in run 3 and remains unexplained. |
+
+The decisive **same-session, same-pose** comparison used `runtime-20261030-122217` (off) and `runtime-20261030-122409` (on), within millimetres: 15 s arms, 5 s warm-up, one repeat, about 2,600 measured D frames and 1,700 A frames per run. About 116,000 groups were forced in on-D and released at A transitions.
+
+| Metric (ms unless stated) | Off | On |
+| --- | --- | --- |
+| D frame p50 / mean | 7.562 / 7.712 | 7.574 / 7.681 |
+| D main-thread busy p50 | 7.110 | 6.972 |
+| D render-thread p50 | 3.748 | 3.790 |
+| D draw calls / `waitForPresentMs` p50 | about 2,650 / 0 | about 2,650 / 0 |
+| A frame p50 | 11.432 | 11.360 |
+| A main-thread busy p50 | 8.845 | 8.702 |
+
+**Verdict:** no measurable forcing-specific main-thread or frame-time benefit at this pose. D's roughly −0.14 ms main-thread change matched A's −0.14 ms drift. **[INFERENCE, unmeasured]** the main thread may wait on jobs/render-thread work, absorbing the LOD saving elsewhere; zero `waitForPresentMs` alone does not establish or exclude those waits.
+
+### Caveats and revisit conditions
+
+- Forcing drops **all group shadows even with `PreserveShadows=true`**, including `ShadowsOnly` members. This was an accepted experimental policy, not shadow preservation.
+- The budgeted warm-up burst of roughly **116,700 `ForceLOD` calls** was not measured for frame-time cost. Run 2's loop-own-time rise remains unexplained.
+- Revisit only with new evidence: for example, a map/pose demonstrably main-thread-LOD-bound without compensating job/render-thread waits, and a same-session on/off whole-frame win; or a separately designed native **loop-level** skip in `CalculateLODMasks` that avoids visiting slots rather than merely early-returning within `CalculateLODMask`. Native lifetime, relocation, ownership, shadow policy and correctness would still require a fresh design; the recorded offsets are not permission to write memory.
+- Restore from [the isolated patch](removed/forced-lod-skip.patch) using [its notes](removed/README.md), not a whole working-tree diff: the original session contained unrelated uncommitted work. Revalidate the installed engine/caller scan and rerun CPU, visual and matched performance acceptance before reconsidering a default.

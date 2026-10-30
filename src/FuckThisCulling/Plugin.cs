@@ -17,7 +17,7 @@ namespace FuckThisCulling
     [BepInIncompatibility(PluginInfo.LegacyGuid)]
     public sealed partial class Plugin : BaseUnityPlugin
     {
-        internal ConfigEntry<bool> IncludePanes,KeepShadows,GpuTimers,CoverJitterCycle,FlipDepthY,OrientedBounds;
+        internal ConfigEntry<bool> IncludePanes,KeepShadows,GpuTimers,OpticDepthProbe,CoverJitterCycle,FlipDepthY,OrientedBounds;
         internal ConfigEntry<float> BoundsScale,BoundsPadding,StaticBoundsPadding,PreservedShadowMinDiameter,MotionDistance,MotionAngle,DepthBias,DepthBiasMaxMetres;
         internal ConfigEntry<int> MaxAge,StableQueries;
         internal ConfigEntry<int> HideBudget,StartupMaxNewHidesPerFrame,DisabledCheckBudget;
@@ -225,6 +225,7 @@ namespace FuckThisCulling
             string countdown=double.IsNaN(startupCountdown)?"not seen yet":"seen at "+StartupOffset(startupCountdown)+" s";
             string started=double.IsNaN(startupStarted)?"not yet":"at "+StartupOffset(startupStarted)+" s";
             Report($"Hi-Z startup: preparation complete at {StartupOffset(startupPrepComplete)} s after Running ({StartupNumber(startupPrepComplete-startupPrepStart)} s wall, {StartupNumber(preparation.TotalMs)} ms CPU, {preparation.Frames} frames, avg {StartupNumber(preparation.TotalMs/Math.Max(1,preparation.Frames))} ms/frame); phases [{preparation.PhaseTimeline}]; countdown {countdown}; started {started}");
+            Logger.LogInfo($"Hi-Z startup step costs: [{preparation.StepCostSummary}]");
         }
         void LogStartupActive(VisibilityEngine.StartupPreparation pending)
         {

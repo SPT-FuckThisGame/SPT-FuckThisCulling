@@ -1,11 +1,19 @@
 <Solution>
   <Project Path="src/FuckThisCulling/FuckThisCulling.csproj" />
+  <Project Path="tests/unit/UnitTests.csproj" />
   <Folder Name="/tests/" />
   <Folder Name="/tests/analysis/">
     <File Path="tests/analysis/AnalyzeAuditPopulation.py" />
     <File Path="tests/analysis/AnalyzeRuntimeMetrics.py" />
     <File Path="tests/analysis/AuditIncrementalCsv.mjs" />
     <File Path="tests/analysis/TestAnalyzeAuditPopulation.py" />
+    <File Path="tests/analysis/UnityPlayerLayout.py" />
+    <File Path="tests/analysis/unityplayer-symbols.json" />
+    <File Path="tests/analysis/NativeProfile/NativeProfile.csproj" />
+    <File Path="tests/analysis/NativeProfile/Program.cs" />
+    <File Path="tests/analysis/NativeProfile/ProfileAggregation.cs" />
+    <File Path="tests/analysis/NativeProfile/buckets.json" />
+    <File Path="tests/analysis/NativeProfile/cpu-sampling.wprp" />
   </Folder>
   <Folder Name="/tests/fixtures/">
     <File Path="tests/fixtures/AuditPopulationFixture.cs" />
@@ -35,6 +43,8 @@
     <File Path="tests/fixtures/IncrementalMotionCpuFixture.cs" />
     <File Path="tests/fixtures/MotionPacketCpuFixture.cs" />
     <File Path="tests/fixtures/NativeTimingFixture.cs" />
+    <File Path="tests/fixtures/OpticDepthProbeGpuFixture.cs" />
+    <File Path="tests/fixtures/OpticDepthProbeGpuStatus.cs" />
     <File Path="tests/fixtures/OverlayHistoryFixture.cs" />
     <File Path="tests/fixtures/OwnershipFixture.cs" />
     <File Path="tests/fixtures/PcDesiredSeedFixture.cs" />
@@ -97,6 +107,10 @@
     <File Path="docs/history.md" />
     <File Path="docs/known-issues.md" />
     <File Path="docs/migration.md" />
+    <File Path="docs/performance-correctness-handoff.md" />
+    <File Path="docs/unityplayer-layout.md" />
+    <File Path="docs/removed/README.md" />
+    <File Path="docs/removed/forced-lod-skip.patch" />
   </Folder>
   <Folder Name="/Solution Items/">
     <File Path="README.md" />

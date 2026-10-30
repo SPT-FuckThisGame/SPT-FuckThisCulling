@@ -15,7 +15,9 @@ try
     void Check(bool okay,string why){checks++;if(!okay)throw new Exception("Matched benchmark fixture: "+why);}
     var tickMethod=scheduleType.GetMethod("Tick",flags,null,new[]{typeof(double),typeof(bool)},null);
     var warmupMethod=scheduleType.GetMethod("Warmup",flags,null,new[]{typeof(double)},null);
-    Check(tickMethod!=null&&warmupMethod!=null,"synthetic-clock Tick and Warmup methods exist");
+    var closeMethod=scheduleType.GetMethod("Close",flags,null,new[]{typeof(double)},null);
+    var windowsField=scheduleType.GetField("Windows",flags);
+    Check(tickMethod!=null&&warmupMethod!=null&&closeMethod!=null&&windowsField!=null,"synthetic-clock Tick, Warmup, Close and Windows members exist");
     object New(int seconds,int warmup,int repeats)=>Activator.CreateInstance(scheduleType,flags,null,new object[]{seconds,warmup,repeats},null);
     object Property(object schedule,string name)=>schedule.GetType().GetProperty(name,flags).GetValue(schedule);
     string Label(object schedule)=>(string)Property(schedule,"Label");
@@ -23,6 +25,9 @@ try
     bool Complete(object schedule)=>(bool)Property(schedule,"Complete");
     bool Tick(object schedule,double now,bool active)=>(bool)tickMethod.Invoke(schedule,new object[]{now,active});
     bool Warmup(object schedule,double now)=>(bool)warmupMethod.Invoke(schedule,new object[]{now});
+    System.Collections.IList Windows(object schedule)=>(System.Collections.IList)windowsField.GetValue(schedule);
+    object WindowField(object window,string name)=>window.GetType().GetField(name,flags).GetValue(window);
+    void Close(object schedule,double now)=>closeMethod.Invoke(schedule,new object[]{now});
     void State(object schedule,string label,bool running,bool complete,string why)
     {
         Check(Label(schedule)==label,why+": label="+label);
@@ -56,6 +61,12 @@ try
             Check(!Tick(schedule,now+9.999,true),arm+": duration excludes time just below boundary");
             State(schedule,expected[i],true,false,arm+" before end");
             Check(Tick(schedule,now+10,true),arm+": exact duration changes arm");
+            Check(Windows(schedule).Count==i+1,arm+": completion appends exactly one window");
+            var window=Windows(schedule)[i];
+            Check((string)WindowField(window,"Label")==expected[i]&&(bool)WindowField(window,"Completed"),arm+": completed window retains exact arm label");
+            Check(!(bool)WindowField(window,"Paused"),arm+": unpaused window is eligible for profiling");
+            Check((double)WindowField(window,"Start")==now&&(double)WindowField(window,"End")==now+10,arm+": window retains wall-clock boundaries");
+            Check((double)WindowField(window,"WarmupEnd")-(double)WindowField(window,"Start")==(int)Property(schedule,"WarmupSeconds"),arm+": window warmup ends at exact unpaused boundary");
             transitions++;
             string next=i+1<expected.Length?expected[i+1]:"";
             State(schedule,next,false,i+1==expected.Length,arm+" ended");
@@ -66,6 +77,7 @@ try
         Check(transitions==4*repeats,description+": exactly four completed arms per repeat");
         Check((string)Property(schedule,"Schedule")==string.Join(",",expected),description+": declared schedule remains stable after completion");
         Check(!Tick(schedule,now,true)&&!Tick(schedule,now+10000,false)&&!Tick(schedule,now+20000,true),description+": completed schedule cannot restart or advance");
+        Check(Windows(schedule).Count==expected.Length,description+": terminal ticks cannot append windows");
         State(schedule,"",false,true,description+" terminal");
         Check(!Warmup(schedule,now+20000),description+": complete schedule is not warmup");
     }
@@ -95,14 +107,22 @@ try
     Check(!Tick(interrupted,10,true)&&!Tick(interrupted,12,true),"active loss: start and retain A1");
     Check(Warmup(interrupted,12),"active loss: initial warmup running");
     Check(!Tick(interrupted,1000,false),"active loss cannot finish arm even after duration elapsed");
+    Check(Windows(interrupted).Count==1,"active loss appends exactly one interrupted window");
+    var lostWindow=Windows(interrupted)[0];
+    Check((string)WindowField(lostWindow,"Label")=="A1"&&!(bool)WindowField(lostWindow,"Completed")&&!(bool)WindowField(lostWindow,"Paused"),"active loss records incomplete, unpaused A1");
+    Check((double)WindowField(lostWindow,"Start")==10&&(double)WindowField(lostWindow,"End")==1000&&double.IsNaN((double)WindowField(lostWindow,"WarmupEnd")),"active loss retains observed wall-clock boundaries without inventing warmup end");
     State(interrupted,"A1",false,false,"active loss resets clock without changing arm");
     Check(!Warmup(interrupted,1000),"active loss clears warmup");
     Check(!Tick(interrupted,1500,false),"inactive arm continues waiting");
     Check(!Tick(interrupted,2000,true),"reactivation starts fresh rather than finishing interrupted arm");
     State(interrupted,"A1",true,false,"reactivation");
+    Check(Windows(interrupted).Count==1,"reactivation opens a new window without completing it early");
     Check(Warmup(interrupted,2000)&&Warmup(interrupted,2002.999)&&!Warmup(interrupted,2003),"reactivation restarts exact warmup window");
     Check(!Tick(interrupted,2009.999,true)&&Tick(interrupted,2010,true),"reactivation receives full arm duration");
     State(interrupted,"D1",false,false,"reactivated A1 end");
+    Check(Windows(interrupted).Count==2,"reactivated arm appends a second window");
+    var restartedWindow=Windows(interrupted)[1];
+    Check((string)WindowField(restartedWindow,"Label")=="A1"&&(bool)WindowField(restartedWindow,"Completed")&&(double)WindowField(restartedWindow,"Start")==2000&&(double)WindowField(restartedWindow,"End")==2010,"reactivation records same label with fresh start and completed end");
 
     foreach(int configuredWarmup in new[]{0,10,20})
     {
@@ -309,12 +329,25 @@ try
     Check(!PauseTick(pausedArm,508.999,true,false)&&PauseTick(pausedArm,509,true,false),"paused arm still receives full duration excluding menu time");
     State(pausedArm,"D1",false,false,"menu pause leaves next arm pending");
     Check((int)Property(pausedArm,"Ordinal")==2,"arm ordinal advances exactly once after paused duration completes");
+    Check(Windows(pausedArm).Count==1,"paused completion appends exactly one window");
+    var pausedWindow=Windows(pausedArm)[0];
+    Check((bool)WindowField(pausedWindow,"Completed")&&(bool)WindowField(pausedWindow,"Paused"),"pause permanently marks completed arm ineligible for profiling");
+    Check((double)WindowField(pausedWindow,"Start")==100&&(double)WindowField(pausedWindow,"WarmupEnd")==501&&(double)WindowField(pausedWindow,"End")==509,"pause shifts warmup end and arm end by the 399-second pause without shifting wall-clock start");
     Check(!PauseTick(pausedArm,600,true,true)&&!Running(pausedArm)&&ArmElapsed(pausedArm,600)==0,"paused pending arm cannot start or consume warmup");
     Check(!PauseTick(pausedArm,700,true,false)&&Warmup(pausedArm,700),"unpaused pending arm starts its own warmup");
     Check(!PauseTick(pausedArm,701,true,true)&&!PauseTick(pausedArm,800,false,true),"target loss while menu-paused resets arm clock");
     State(pausedArm,"D1",false,false,"target loss during menu pause");
     Check(!PauseTick(pausedArm,900,true,false)&&ArmElapsed(pausedArm,900)==0&&Warmup(pausedArm,900),"target reacquisition still starts fresh after paused target loss");
-    result="MATCHED_BENCHMARK_PASS fixture=MatchedBenchmarkFixture checks="+checks+"; repeated ABBA schedules, activation/warmup/overshoot/terminal boundaries, injected CPU-cycle deltas and drops, exact CSV tail, progress formatting, countdown/menu pauses and UI-tail boundaries. CPU-only synthetic clocks/readers; no native probe, GPU or raid.";
+    var closed=New(10,2,1);
+    Check(!Tick(closed,10,true),"explicit close starts a synthetic arm");
+    Close(closed,11);
+    Check(!Running(closed)&&Label(closed)=="A1"&&Windows(closed).Count==1,"Close ends running window once without advancing its label");
+    var closedWindow=Windows(closed)[0];
+    Check((string)WindowField(closedWindow,"Label")=="A1"&&!(bool)WindowField(closedWindow,"Completed")&&!(bool)WindowField(closedWindow,"Paused"),"Close records an incomplete, unpaused arm");
+    Check((double)WindowField(closedWindow,"Start")==10&&double.IsNaN((double)WindowField(closedWindow,"WarmupEnd"))&&(double)WindowField(closedWindow,"End")==11,"Close retains start/end and missing warmup boundary");
+    Close(closed,12);
+    Check(Windows(closed).Count==1,"repeated Close cannot append a duplicate window");
+    result="MATCHED_BENCHMARK_PASS fixture=MatchedBenchmarkFixture checks="+checks+"; repeated ABBA schedules, completed/paused/interrupted/closed wall-clock arm windows, activation/warmup/overshoot/terminal boundaries, injected CPU-cycle deltas and drops, exact CSV tail, progress formatting, countdown/menu pauses and UI-tail boundaries. CPU-only synthetic clocks/readers; no native probe, GPU or raid.";
 }
 catch(Exception error)
 {

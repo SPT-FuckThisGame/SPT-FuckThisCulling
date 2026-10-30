@@ -181,6 +181,23 @@ namespace FuckThisCulling
                     return text.ToString();
                 }
             }
+            readonly Dictionary<string,StepCostHistogram> stepCosts=new Dictionary<string,StepCostHistogram>();
+            readonly List<string> stepCostOrder=new List<string>();
+            internal string StepCostSummary
+            {
+                get
+                {
+                    var text=new System.Text.StringBuilder();
+                    foreach(string phase in stepCostOrder)
+                    {
+                        var cost=stepCosts[phase];if(text.Length>0)text.Append("; ");
+                        text.Append(phase).Append("=n:").Append(cost.Count).Append(" total:").Append(cost.TotalMs.ToString("F1"))
+                            .Append(" p50:").Append(cost.PercentileMs(.5d).ToString("F3")).Append(" p95:").Append(cost.PercentileMs(.95d).ToString("F3"))
+                            .Append(" p99:").Append(cost.PercentileMs(.99d).ToString("F3")).Append(" max:").Append(cost.MaxMs.ToString("F3"));
+                    }
+                    return text.ToString();
+                }
+            }
             internal StartupPreparation() { }
             internal void ObserveMutations()=>ReportMutations();
             internal StartupPreparation(Plugin plugin,PcGeometryGate geometry) { host=plugin;gate=geometry; }
@@ -219,12 +236,21 @@ namespace FuckThisCulling
                 do
                 {
                     // Phase transitions split CPU accounting even when a cursor crosses several phases.
-                    if(host==null){if(lootWork!=null)AdvanceLootStep();else Step();}
+                    long stepStart;
+                    if(host==null)
+                    {
+                        if(lootWork!=null){stepStart=Stopwatch.GetTimestamp();AdvanceLootStep();}
+                        else{stepStart=Stopwatch.GetTimestamp();Step();}
+                    }
                     else
                     {
                         if(runtimeWork==null)runtimeWork=RuntimeSteps();
-                        if(!runtimeWork.MoveNext())runtimeDone=true;
+                        stepStart=Stopwatch.GetTimestamp();if(!runtimeWork.MoveNext())runtimeDone=true;
                     }
+                    double stepMs=(Stopwatch.GetTimestamp()-stepStart)*1000d/Stopwatch.Frequency;
+                    if(!stepCosts.TryGetValue(Phase,out var cost))
+                    { cost=new StepCostHistogram();stepCosts.Add(Phase,cost);stepCostOrder.Add(Phase); }
+                    cost.Add(stepMs);
                     AccountPhaseCpu();
                     if(Phase=="WaitLoot"||Phase=="WaitCamera")break;
                     if(runtimeDone)break;
