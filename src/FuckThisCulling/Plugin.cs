@@ -33,7 +33,6 @@ namespace FuckThisCulling
         internal ConfigEntry<float> DecalVisibleSharePercent,DecalMinimumDistanceMetres;
         internal ConfigEntry<bool> StabilizeVisibility;
         internal ConfigEntry<bool> StabilizeTinyHoles;
-        internal ConfigEntry<bool> SeedStartup;
         internal ConfigEntry<ChangeDetectionMode> ChangeDetection;
         internal ConfigEntry<QueryCadence> Cadence;
         ConfigEntry<bool> overlaySetting;

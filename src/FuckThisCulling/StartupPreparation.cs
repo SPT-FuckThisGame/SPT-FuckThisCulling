@@ -447,7 +447,7 @@ namespace FuckThisCulling
                     foreach(var ignored in Slices(gate.LightSteps()))yield return null;
                     Phase="ReconcileSeed";
                     gate.RefreshDesiredSeed();
-                    foreach(var ignored in Slices(gate.ReconcileSteps(host.SeedStartup.Value)))yield return null;
+                    foreach(var ignored in Slices(gate.ReconcileSteps(true)))yield return null;
                 }
                 Phase="ReconcileSeed";
                 foreach(var ignored in Slices(staged.AbsorbPreparedMutationsSteps(hooks)))yield return null;
