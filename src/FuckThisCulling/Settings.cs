@@ -11,6 +11,7 @@ namespace FuckThisCulling
         const string AccuracyCategory="4. Accuracy and stability";
         const string PerformanceCategory="5. Performance";
         const string DebugCategory="6. Debug";
+        const string NativeCullingCategory="7. Native CullingManager";
 
         internal ConfigEntry<ShadowExperimentScope> ShadowScope;
         internal ConfigEntry<int> MatchedArmSeconds,MatchedWarmupSeconds,MatchedRepeats;
@@ -84,6 +85,15 @@ namespace FuckThisCulling
             MatchedArmSeconds=Config.Bind("Instrumentation","MatchedArmSeconds",30,SettingDescription(DebugCategory,"Matched arm seconds",69,"Duration of each A/D benchmark arm after its target mode becomes active. Captured when the matched run starts.",new AcceptableValueRange<int>(10,600),advanced:true));
             MatchedWarmupSeconds=Config.Bind("Instrumentation","MatchedWarmupSeconds",5,SettingDescription(DebugCategory,"Matched warm-up seconds",68,"Flag the first seconds of each matched arm as warm-up (clamped to the arm duration). Captured when the matched run starts.",new AcceptableValueRange<int>(0,120),advanced:true));
             MatchedRepeats=Config.Bind("Instrumentation","MatchedRepeats",2,SettingDescription(DebugCategory,"Matched repeats",67,"Number of A,D,D,A blocks in a matched benchmark. Captured when the matched run starts.",new AcceptableValueRange<int>(1,10),advanced:true));
+
+            var nativeMeasure=Config.Bind("NativeCullingManager","MeasureUpdateTimings",false,SettingDescription(NativeCullingCategory,"Measure Update timings",100,"Observe CPU timings of the native EFT distance/frustum light and object CullingManager.Update in both A and D, independently of Hi-Z ownership. These are observed Update costs, not frame savings. Applies live; no restart. Logging also enables measurement."));
+            var nativeLog=Config.Bind("NativeCullingManager","LogUpdateTimingsEverySecond",false,SettingDescription(NativeCullingCategory,"Log Update timings every second",90,"Log observed CPU timings of the native EFT distance/frustum light and object CullingManager.Update once per second in both A and D. Logging implies measuring, even when Measure Update timings is off; timings are not frame savings. Applies live; no restart."));
+            var nativeMirror=Config.Bind("NativeCullingManager","StateMirrorLoop",false,SettingDescription(NativeCullingCategory,"Skip untouched objects (state mirror)",80,"Use a state-mirror loop for the native EFT distance/frustum light and object CullingManager.Update in both A and D, preserving native visibility policy. Skip unchanged visibility calls for verified exact types and keep light counters virtual between native firing ticks; unknown types stay native. Applies live; no restart."));
+            var nativeValidate=Config.Bind("NativeCullingManager","ValidateStateMirrorEveryFrame",false,SettingDescription(NativeCullingCategory,"Validate state mirror every frame (debug)",70,"While the state-mirror loop is enabled, validate every mirrored slot each frame instead of the normal 32-slot round-robin check. Count and resynchronize mismatches; validation detects but does not prevent direct property writes that bypass hooks. Applies live; no restart.",advanced:true));
+            Config.Bind("NativeCullingManager","UpdateTimings","",SettingDescription(NativeCullingCategory,"Update timings",60,"Live native CullingManager status in A and D; observed CPU Update timings are plugin measurements, not frame savings. Logging implies measuring. All options apply live without restarting Hi-Z.",drawer:_=>UnityEngine.GUILayout.Label(NativeCullingManager.Status)));
+            EventHandler configureNativeCulling=(_,__)=>NativeCullingManager.Configure(nativeMeasure.Value,nativeLog.Value,nativeMirror.Value,nativeValidate.Value);
+            configureNativeCulling(null,EventArgs.Empty);
+            foreach(var setting in new[]{nativeMeasure,nativeLog,nativeMirror,nativeValidate})setting.SettingChanged+=configureNativeCulling;
         }
     }
 }

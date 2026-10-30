@@ -110,7 +110,7 @@ These are bridge snippets, not `dotnet test` projects. Most construct isolated p
 
 | Group | Count | State/prerequisites |
 | --- | ---: | --- |
-| `safe` | 44 | Already-paused Edit mode, current Release DLL, exclusive Editor/GPU lane, D3D11 compute/readback, no competing loaded bundle/capture. Includes GPU/native tests; “safe” does not mean CPU-only. |
+| `safe` | 45 | Already-paused Edit mode, current Release DLL, exclusive Editor/GPU lane, D3D11 compute/readback, no competing loaded bundle/capture. Includes GPU/native tests; “safe” does not mean CPU-only. |
 | `asset` | 5 | Already-paused Edit mode **and authorization to import/save/delete isolated Unity Assets folders/scenes**. Includes real `/Locations/` collector and source-compute tests. |
 | `playmode` | 4 | **Already-paused Play mode**; never entered by the runner. PC light tests additionally need native `CullingManager` and no active optic override. No timed capture or competing plugin may own the state. |
 
@@ -118,7 +118,7 @@ The runner submits strictly serially. For an asynchronous GPU submission its sta
 
 ### Complete static fixture inventory
 
-Names are `.cs` files in `tests/fixtures/`. The registry contains **53 fixture submissions** (44 safe, 5 asset, 4 playmode) and **8 paired status readers**, for **61 fixture source files**. This table describes the runner contract, **not executed PASS results**. Paired status readers are part of their parent fixture, not additional independent regressions.
+Names are `.cs` files in `tests/fixtures/`. The registry contains **54 fixture submissions** (45 safe, 5 asset, 4 playmode) and **8 paired status readers**, for **62 fixture source files**. This table describes the runner contract, **not executed PASS results**. Paired status readers are part of their parent fixture, not additional independent regressions.
 
 | Fixture | Group | Required success marker / companion |
 | --- | --- | --- |
@@ -146,6 +146,7 @@ Names are `.cs` files in `tests/fixtures/`. The registry contains **53 fixture s
 | GpuWordChangesFixture | asset | `status=PASS` via `GpuWordChangesStatus` |
 | IncrementalMotionCpuFixture | safe | `INCREMENTAL_MOTION_CPU_PASS` |
 | MotionPacketCpuFixture | safe | `MOTION_PACKET_CPU_PASS` |
+| NativeCullingManagerFixture | safe | `NATIVE_CULLING_MANAGER_PASS` (80-frame isolated camera-free native `Update` oracle vs native `Step` and both state-mirror validation modes; external mutations, registration/destruction, counter relinquish/rebuild, follower/light/shadow equivalence, direct-setter mismatch detection and skipped calls; refuses an existing manager) |
 | NativeTimingFixture | safe | `NATIVE_TIMING_FIXTURE_PASS` |
 | OpticCameraCpuFixture | safe | `OPTIC_CAMERA_CPU_PASS` |
 | OrientedBoundsCpuFixture | safe | `ORIENTED_BOUNDS_CPU_PASS` |
@@ -154,8 +155,8 @@ Names are `.cs` files in `tests/fixtures/`. The registry contains **53 fixture s
 | OwnershipFixture | safe | `OWNERSHIP_FIXTURE_PASS` |
 | PcDesiredSeedFixture | playmode | `PC_DESIRED_SEED_PASS` |
 | PcDynamicGridFixture | playmode | `PC_DYNAMIC_GRID_PASS` |
-| PcLightChunkedFixture | playmode | `PC_LIGHT_CHUNKED_NATIVE_PASS` |
-| PcLightHandoffFixture | playmode | `PC_LIGHT_HANDOFF_NATIVE_PASS` |
+| PcLightChunkedFixture | playmode | `PC_LIGHT_CHUNKED_NATIVE_PASS` (synchronous/chunked handoff preserves applied PC light eligibility; native worker continuation/cancellation/replacement settlement, desired-counter follower, external-owner relinquish, fail-open and exact owned restore) |
+| PcLightHandoffFixture | playmode | `PC_LIGHT_HANDOFF_NATIVE_PASS` (unchanged initially-hidden/eligible handoff, native lamp/distance/frustum policy and worker draining; shared-group OR follower, fixed frame budget/decode consistency, external-owner relinquish, readiness/camera/topology/exception fail-open and exact owned restore) |
 | PcLodGroupOwnershipFixture | safe | `PC_LOD_GROUP_OWNERSHIP_PASS` |
 | PcRetainedDetailsFixture | safe | `PC_RETAINED_DETAILS_FIXTURE_PASS` |
 | QueryCadenceCpuFixture | safe | `QUERY_CADENCE_CPU_PASS` |

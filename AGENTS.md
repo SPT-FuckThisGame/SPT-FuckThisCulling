@@ -4,7 +4,7 @@
 
 - FuckThisCulling is an experimental, fan-made SPT mod, not an official product.
 - It replaces Perfect Culling map-geometry visibility with runtime GPU Hi-Z tests.
-- It does not replace player/bot culling, light policy, Unity LODs or gameplay physics.
+- It does not replace player/bot culling, native light distance/frustum/fade/switch policy, Unity LODs or gameplay physics; PC-baked light eligibility follows completed desired decode in D.
 - Target: Windows x64, SPT 4.1, EFT Unity 2022.3.43f1, BepInEx 5, D3D11.
 - Compute shaders, async GPU readback and a perspective deferred FPS camera are required.
 - Read `docs/architecture.md` before runtime edits and `docs/known-issues.md` before diagnosing old reports.
@@ -23,6 +23,7 @@
 - `ConfirmationQueue.cs`, `JitterConfirmation.cs`, stability partials: proof scheduling and temporal policy.
 - `CoverageRegistry.cs`, `CoverageLifecycle.cs`, `ColdRecovery.cs`: membership, mutation and bounded recovery.
 - `ShadowLods.cs`: linked PC/sibling shadow state; `ShadowExperiment.cs`: manual A-only probe.
+- `NativeCullingManager.cs`: optional live interception/measurement of EFT's native `CullingManager.Update` with a validated state-mirror loop and native counter restoration.
 - `RuntimeMetrics.cs`, `Benchmark.cs`, overlay/census/trace partials: diagnostics and provenance.
 - `assets/Visibility.compute`: authoritative HLSL; `assets/fuckthisculling`: packaged compute bundle.
 - `native/GpuTiming.cpp`: x64 D3D11 timing; `unity/Editor/BuildAssets.cs`: asset builder only.
@@ -68,8 +69,8 @@
 - PreserveShadows and the unpadded small-caster threshold are explicit visual policies, not free optimizations.
 - Shadow proxies inherit conservatively from all linked details; shared/visible/unlinked owners keep them drawn.
 - Reparent/retire/refresh shadow dependencies and restore original proxy force state.
-- Native light handoff releases only PC-baked eligibility, retaining native distance/frustum/fade/switch policy.
-- Drain displaced light workers before losing references; restore flags before PC writers resume.
+- Native light handoff captures originals and drains existing workers without releasing PC-baked eligibility; exact baked light types retain applied `IsAutocullVisible` until the 512-membership-step/frame follower applies conservative OR across bake groups from completed desired decode.
+- Preserve retained-detail decode generation semantics and normal native light workers; call native setters only on changes, relinquish external ownership, fail open to eligible and stop/log on readiness failure/timeout, camera loss, topology change or exception, and restore exact owned originals before PC writers resume.
 - EFT's recognized optic camera shares one combined FPS+optic Hi-Z packet: hide only if neither view reports visible/uncertain and at least one reports occluded; optic margin-ring boxes hold their existing state near the scope-in position and fall back to reveal after moving beyond MotionDistance; ring results never reveal boxes outside the FPS frustum.
 - On optic activation hold existing hidden state and allow only optic-merged packets to create new hides; never restore on optic transitions. Other overlapping Game cameras retain conditional full restore.
 - Unsupported backends/layouts, invalid readback and partial ownership failures must fail open.

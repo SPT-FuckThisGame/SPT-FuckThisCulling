@@ -741,7 +741,12 @@ namespace FuckThisCulling
         }
         internal void SyncDepthMapping()
         {
-            if(!disposed){pc.CheckRetainedCamera(camera);pc.UpdateRetainedDetails(Time.realtimeSinceStartupAsDouble);}
+            if(!disposed)
+            {
+                double now=Time.realtimeSinceStartupAsDouble;
+                pc.CheckRetainedCamera(camera);pc.UpdateRetainedDetails(now);
+                pc.CheckLightCamera(camera);pc.UpdateLightEligibility(now);
+            }
             if(disposed||host.FlipDepthY.Value==depthMapping)return;
             if(host.EngineLive&&DiagnosticAvailable)ReportDiagnostic("SyncDepthMapping restore: flipY="+depthMapping+"->"+host.FlipDepthY.Value+" owned="+owned.Count);
             depthMapping=host.FlipDepthY.Value;

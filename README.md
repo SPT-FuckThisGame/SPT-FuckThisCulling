@@ -71,7 +71,7 @@ Research observed tight colour-geometry suppression at particular wall views, id
 - Late loot and other supported lifecycle changes can be registered, but discovery is not universal. Unknown physics/animation drivers and capacity-overflow objects stay visible. The tuned reserve of 2086 may be too small for some raids.
 - **Players, bots and their held/worn equipment are never culled by Hi-Z.** They still use the game's Perfect Culling dynamic-grid path. That integration and the newest startup seed require live-raid validation.
 - Procedural glass stays with its native system; transparent panes are not reliable occluders. Secondary cameras restore geometry rather than sharing the FPS camera's occlusion decisions.
-- Native light eligibility is handed back to native light culling, not culled by Hi-Z. Shadow, optic, lighting and lifecycle edge cases remain experimental.
+- PC-baked light eligibility follows completed bake-group visibility conservatively in D, not Hi-Z; native distance/frustum/fade/switch policy remains in control. Shadow, optic, lighting and lifecycle edge cases remain experimental.
 
 See [known issues and validation gaps](docs/known-issues.md) before relying on the mod.
 

@@ -16,6 +16,7 @@ Library/
 Temp/
 Logs/
 *.zip
+research/
 native/**/*.dll
 native/**/*.exp
 native/**/*.lib

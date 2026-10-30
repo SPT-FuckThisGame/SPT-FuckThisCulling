@@ -64,11 +64,12 @@ CullingObject Native(string name,bool advanced)
 Array Typed(Type element,params object[] values){var a=Array.CreateInstance(element,values.Length);for(int i=0;i<values.Length;i++)a.SetValue(values[i],i);return a;}
 object Group(CullingObject[] lights,Renderer[] renderers,bool enabled)
 {
-    var g=Activator.CreateInstance(groupType,true);Set(g,"cullingLightObjects",lights);Set(g,"renderers",renderers);Set(g,"isGroupEnabled",enabled);return g;
+    var g=Activator.CreateInstance(groupType,true);Set(g,"cullingLightObjects",lights);Set(g,"renderers",renderers);Set(g,"isGroupEnabled",enabled);Set(g,"updateCounter",enabled?17:16);return g;
 }
 Component Owner(params object[] groups)
 {
-    var c=NewObject("bake owner").AddComponent(componentType);((Behaviour)c).enabled=false;Set(c,"bakeGroups",Typed(groupType,groups));return c;
+    var c=NewObject("bake owner").AddComponent(componentType);((Behaviour)c).enabled=false;Set(c,"bakeGroups",Typed(groupType,groups));
+    Set(c,"AllowAdaptiveGridMapping",false);((FieldInfo)Get(layout,"GroupCounter")).SetValue(c,17);((FieldInfo)Get(layout,"VisibilityLock")).SetValue(c,new object());return c;
 }
 (CullingObject[] lights,Renderer[] renderers,Renderer[] details,Renderer[] nativeOnly,object[] groups,Behaviour[] writers,Array components) Fixture()
 {
@@ -92,14 +93,15 @@ Component Owner(params object[] groups)
     var writerOff=NewObject(id+" disabled writer").AddComponent<Light>();writerOff.enabled=false;
     return(lights,all.ToArray(),details,nativeOnly,groups,new Behaviour[]{(Behaviour)owner,writerOn,writerOff},Typed(componentType,owner,owner,null));
 }
-void HideLightComponents(CullingObject light){foreach(var r in light._componentsToTurnOff.OfType<Renderer>())r.enabled=false;}
-void SuspendEnable(CullingObject light)
+void SuspendVisibility(CullingObject light,bool eligible)
 {
-    // Native yields count CHANGED flags, not visited components. Four false flags
+    // Native yields count CHANGED flags, not visited components. Four opposite flags
     // leave three real continuations after StartCoroutine's first synchronous step.
-    HideLightComponents(light);light.SetAutocullVisibility(true);
-    Check(NativeWorker(light)!=null,"controlled enable retains a native continuation");
+    foreach(var r in light._componentsToTurnOff.OfType<Renderer>())r.enabled=!eligible;
+    light.SetAutocullVisibility(eligible);
+    Check(NativeWorker(light)!=null,"controlled eligibility retains a native continuation");
 }
+void SuspendEnable(CullingObject light)=>SuspendVisibility(light,true);
 bool Written(object gate,CullingObject light)=>((System.Collections.IEnumerable)Get(Get(gate,"snapshot"),"WrittenLights")).Cast<CullingObject>().Contains(light);
 (Renderer renderer,bool enabled,bool forced,UnityEngine.Rendering.ShadowCastingMode shadow)[] RendererState(Renderer[] renderers)=>renderers.Select(r=>(renderer:r,enabled:r.enabled,forced:r.forceRenderingOff,shadow:r.shadowCastingMode)).ToArray();
 void CheckRenderers((Renderer renderer,bool enabled,bool forced,UnityEngine.Rendering.ShadowCastingMode shadow)[] expected,string why)
@@ -111,6 +113,8 @@ object Gate(Array components,Behaviour[] writers)
     var gate=Activator.CreateInstance(gt,true);var saved=Activator.CreateInstance(snapshotType,true);
     Set(saved,"WorkerDisabled",WorkerFlag());Set(saved,"SwitchersAllowed",SwitcherFlag());Set(gate,"snapshot",saved);gates.Add(gate);
     collect.Invoke(gate,new object[]{components,Array.CreateInstance(switcherType,0),layout});
+    Set(gate,"preparedComponents",components);Set(gate,"preparedSwitchers",Array.CreateInstance(switcherType,0));Set(gate,"preparedLayout",layout);
+    Set(gate,"preparedGeneration",gt.GetProperty("TopologyGeneration",staticFlags).GetValue(null,null));
     // Reproduce only fixture-owned static writers and the screen-switch gate. Dynamic workers stay live.
     // Do NOT invoke PauseDrain here: it also visits live PC jobs; PcDynamicGridFixture covers that boundary.
     var savedWriters=(System.Collections.IDictionary)Get(saved,"Writers");
@@ -185,7 +189,7 @@ try
         {
             var actual=LightState(chunked.lights[i]);var expected=oldLightResult[i];
             Check(actual.eligible==expected.eligible&&actual.visible==expected.visible&&actual.enabled==expected.enabled&&Mathf.Approximately(actual.intensity,expected.intensity)&&Mathf.Approximately(actual.multiplier,expected.multiplier),"legacy/chunked final basic/advanced eligibility, visibility and lamp policy "+i);
-            Check(actual.eligible&&NativeWorker(chunked.lights[i])==null,"completed chunked light is eligible with no scheduled writer");
+            Check(actual.eligible==newLights[i]&&NativeWorker(chunked.lights[i])==null,"completed chunked handoff preserves original hidden/eligible bit with no scheduled writer");
             if(chunked.lights[i] is CullingLightObject basic)Check(!basic.IsLightEnabled,"chunked handoff preserves switched-off basic lamp policy");
             else{var advanced=(CullingAdvancedLightObject)chunked.lights[i];Check(advanced._isControlledByLampController&&advanced._maxLightIntensity==.75f,"chunked handoff preserves advanced lamp-controller policy");}
         }
@@ -201,7 +205,7 @@ try
         {
             EnableLamp(light,.6f);
             foreach(var sample in new[]{(distance:2f,frustum:true),(distance:100f,frustum:true),(distance:2f,frustum:true),(distance:2f,frustum:false),(distance:2f,frustum:true)})
-            {Dispatch(light,sample.distance,sample.frustum);var state=LightState(light);nativeTrace.Add(state);Check(state.visible==(sample.distance==2f&&sample.frustum),"legacy native visibility responds to distance/frustum");Check((state.intensity>0)==state.visible,"legacy native intensity responds to distance/frustum");}
+            {Dispatch(light,sample.distance,sample.frustum);var state=LightState(light);nativeTrace.Add(state);Check(state.visible==(light.IsAutocullVisible&&sample.distance==2f&&sample.frustum),"legacy native visibility obeys unchanged PC eligibility and distance/frustum");Check((state.intensity>0)==state.visible,"legacy native intensity obeys PC eligibility and distance/frustum");}
             EnableLamp(light,0);Dispatch(light,2);nativeTrace.Add(LightState(light));Check(Mathf.Approximately(LightState(light).intensity,0),"legacy zero multiplier remains dark");
         }
         Call(oldGate,"Restore");newGate=Gate(chunked.components,chunked.writers);Snapshot(newGate,chunked.renderers);Exhaust(Cursor(newGate,"LightSteps"));Reconcile(newGate,keep);
@@ -216,6 +220,30 @@ try
             }
         }
         Call(newGate,"Restore");
+    }
+    // The chunked handoff must initialize the same live follower as synchronous handoff.
+    foreach(bool keep in new[]{false,true})
+    {
+        var f=Fixture();var originals=f.lights.Select(x=>x.IsAutocullVisible).ToArray();var originalRenderers=RendererState(f.renderers);
+        var originalGroups=f.groups.Select(x=>(bool)Get(x,"isGroupEnabled")).ToArray();var originalWriters=f.writers.Select(x=>x.enabled).ToArray();
+        var gate=Gate(f.components,f.writers);Snapshot(gate,f.renderers);Exhaust(Cursor(gate,"LightSteps"));Reconcile(gate,keep);
+        var follower=Get(gate,"lightRefresh");
+        foreach(int i in new[]{0,2,3})Set(f.groups[i],"updateCounter",17);Set(f.groups[1],"updateCounter",16);
+        void Refresh()
+        {
+            Method(follower.GetType(),"Reset",flags,Type.EmptyTypes).Invoke(follower,null);
+            int budget=(int)gt.GetField("LightStepsPerFrame",staticFlags).GetRawConstantValue(),steps=0;
+            while((bool)Method(follower.GetType(),"MoveNext",flags,Type.EmptyTypes).Invoke(follower,null))
+                if(++steps>budget)throw new Exception("Four-light follower exceeded its production frame budget.");
+        }
+        Refresh();
+        Check(f.lights[0].IsAutocullVisible&&!f.lights[1].IsAutocullVisible&&f.lights[2].IsAutocullVisible&&f.lights[3].IsAutocullVisible,"chunked follower converges both native families to live desired counters");
+        f.lights[3].SetAutocullVisibility(false);Refresh();
+        Check(!f.lights[3].IsAutocullVisible&&!Written(gate,f.lights[3]),"chunked follower relinquishes external owner and its restoration journal");
+        Method(gt,"FailOpenLights",flags,typeof(string)).Invoke(gate,new object[]{"controlled chunked follower failure"});
+        Check(f.lights.Take(3).All(x=>x.IsAutocullVisible&&NativeWorker(x)==null)&&!f.lights[3].IsAutocullVisible,"chunked follower fails open and settles owned lights without overwriting external owner");
+        var restored=(bool[])originals.Clone();restored[3]=false;
+        CheckRestored(gate,f.lights,restored,originalRenderers,f.groups,originalGroups,f.writers,originalWriters,"chunked live follower rollback keep="+keep);
     }
     // A real pending native worker already exists before Lights; capture and retain its exact identity.
     foreach(bool keep in new[]{false,true})
@@ -247,8 +275,8 @@ try
         var gate=Gate(f.components,f.writers);Snapshot(gate,f.renderers);var work=Cursor(gate,"LightSteps");bool more=true;
         for(int step=0;step<cutoff;step++){more=work.MoveNext();Check(more||step==cursorCount,"only final cursor returns false");}
         sawBeforeFirst|=cutoff==0&&!Written(gate,f.lights[0]);
-        sawBasicFamily|=Written(gate,f.lights[0])&&!Written(gate,f.lights[1])&&f.lights[0].IsAutocullVisible&&NativeWorker(f.lights[0])==null;
-        sawAdvancedFamily|=Written(gate,f.lights[2])&&!Written(gate,f.lights[3])&&f.lights[2].IsAutocullVisible&&NativeWorker(f.lights[2])==null;
+        sawBasicFamily|=Written(gate,f.lights[0])&&!Written(gate,f.lights[1])&&f.lights[0].IsAutocullVisible==originalLights[0]&&NativeWorker(f.lights[0])==null;
+        sawAdvancedFamily|=Written(gate,f.lights[2])&&!Written(gate,f.lights[3])&&f.lights[2].IsAutocullVisible==originalLights[2]&&NativeWorker(f.lights[2])==null;
         int enabled=f.lights[0]._componentsToTurnOff.OfType<Renderer>().Count(r=>r.enabled);
         // First synchronous native setter step enabled exactly one component;
         // 2..3 proves LightSteps stopped BETWEEN real native continuation steps.
@@ -279,21 +307,16 @@ try
         Exhaust(Cursor(gate,"LightSteps"));Reconcile(gate,true);
         CheckRestored(gate,f.lights,originalLights,originalRenderers,f.groups,originalGroups,f.writers,originalWriters,"Snapshot/Lights mutation restores PRE-handoff renderer baseline");
     }
-    // Replace a suspended native worker, both preserving and flipping the eligibility bit, at a real light yield.
-    foreach(bool preexisting in new[]{false,true})foreach(bool cancel in new[]{true,false})foreach(bool replacementVisibility in new[]{true,false})
+    // Handoff creates no native worker: replace an EXISTING enable/disable worker
+    // at a real light yield. Drain both identities without reasserting an eligibility bit.
+    foreach(bool pendingVisibility in new[]{false,true})foreach(bool cancel in new[]{true,false})foreach(bool replacementVisibility in new[]{true,false})
     {
-        var f=Fixture();var originalLights=f.lights.Select(x=>x.IsAutocullVisible).ToArray();var originalRenderers=RendererState(f.renderers);var originalGroups=f.groups.Select(x=>(bool)Get(x,"isGroupEnabled")).ToArray();var originalWriters=f.writers.Select(x=>x.enabled).ToArray();
-        HideLightComponents(f.lights[0]);
-        if(preexisting)SuspendEnable(f.lights[0]);
-        originalLights=f.lights.Select(x=>x.IsAutocullVisible).ToArray();
-        // Capture the controlled baseline before LightSteps changes it.
-        originalRenderers=RendererState(f.renderers);
-        var gate=Gate(f.components,f.writers);Snapshot(gate,f.renderers);var work=Cursor(gate,"LightSteps");Check(work.MoveNext(),"release suspends at first light setter");
+        var f=Fixture();SuspendVisibility(f.lights[0],pendingVisibility);
+        var originalLights=f.lights.Select(x=>x.IsAutocullVisible).ToArray();var originalRenderers=RendererState(f.renderers);var originalGroups=f.groups.Select(x=>(bool)Get(x,"isGroupEnabled")).ToArray();var originalWriters=f.writers.Select(x=>x.enabled).ToArray();
+        var gate=Gate(f.components,f.writers);Snapshot(gate,f.renderers);var work=Cursor(gate,"LightSteps");Check(work.MoveNext(),"handoff suspends while draining existing native worker");
         var light=f.lights[0];var retained=NativeWorker(light);Check(retained!=null,"replacement starts with suspended real native worker");
-        if(!preexisting)Check(work.MoveNext()&&ReferenceEquals(NativeWorker(light),retained),"post-setter replacement occurs inside a retained budgeted continuation");
-        else Check(ReferenceEquals(NativeWorker(light),retained),"pre-setter replacement occurs inside a retained budgeted continuation");
-        light.SetAutocullVisibility(replacementVisibility);var replacement=NativeWorker(light);Check(replacement!=null&&!ReferenceEquals(replacement,retained),"native setter installs a distinct replacement worker");
-        Check(!((Renderer)light._componentsToTurnOff[3]).enabled,"displaced iterator has an UNVISITED renderer write at replacement");
+        SuspendVisibility(light,replacementVisibility);var replacement=NativeWorker(light);Check(!ReferenceEquals(replacement,retained),"native setter installs a distinct replacement worker");
+        Check(((Renderer)light._componentsToTurnOff[3]).enabled!=replacementVisibility,"replacement leaves an UNVISITED renderer write");
         if(cancel)
         {
             DisposeCursor(work);
@@ -303,28 +326,29 @@ try
         else
         {
             Exhaust(work);
-            foreach(var survivor in f.lights)Check(survivor.IsAutocullVisible&&NativeWorker(survivor)==null,"LightSteps completion itself settles all workers and releases final eligibility");
-            if(!preexisting&&!replacementVisibility)Check(light.IsAutocullVisible&&NativeWorker(light)==null,"POST-setter opposite-bit replacement is reasserted true BEFORE reconcile");
+            for(int i=0;i<f.lights.Length;i++)Check(f.lights[i].IsAutocullVisible==(i==0?replacementVisibility:originalLights[i])&&NativeWorker(f.lights[i])==null,"LightSteps settles workers without replacing original/external eligibility");
             Reconcile(gate,true);
             var reconciled=RendererState(f.renderers);
             Check(!retained.MoveNext(),"displaced retained iterator is exhausted BEFORE reconcile can be overwritten");CheckRenderers(reconciled,"displaced retained iterator cannot overwrite post-reconcile flags");
             Check(!replacement.MoveNext(),"replacement iterator is exhausted BEFORE reconcile can be overwritten");CheckRenderers(reconciled,"replacement iterator cannot overwrite post-reconcile flags");
         }
-        CheckRestored(gate,f.lights,originalLights,originalRenderers,f.groups,originalGroups,f.writers,originalWriters,"worker replacement preexisting="+preexisting+" cancel="+cancel+" bit="+replacementVisibility);
+        // Opposite-bit replacement belongs to another owner, even if no live follower pass ran.
+        var restoredLights=(bool[])originalLights.Clone();restoredLights[0]=replacementVisibility;
+        CheckRestored(gate,f.lights,restoredLights,originalRenderers,f.groups,originalGroups,f.writers,originalWriters,"worker replacement pending="+pendingVisibility+" cancel="+cancel+" bit="+replacementVisibility);
         Check(!retained.MoveNext(),"replacement rollback exhausts the displaced retained identity");CheckRenderers(originalRenderers,"displaced iterator cannot overwrite final restored flags");
         Check(!replacement.MoveNext(),"replacement rollback exhausts the replacement identity");CheckRenderers(originalRenderers,"replacement iterator cannot overwrite final restored flags");
     }
     foreach(bool cancel in new[]{true,false})
     {
-        var f=Fixture();var originalLights=f.lights.Select(x=>x.IsAutocullVisible).ToArray();var originalRenderers=RendererState(f.renderers);var originalGroups=f.groups.Select(x=>(bool)Get(x,"isGroupEnabled")).ToArray();var originalWriters=f.writers.Select(x=>x.enabled).ToArray();
-        var gate=Gate(f.components,f.writers);Snapshot(gate,f.renderers);var work=Cursor(gate,"LightSteps");Check(work.MoveNext()&&NativeWorker(f.lights[0])!=null,"destroyed owner starts with suspended native worker");
+        var f=Fixture();SuspendEnable(f.lights[0]);var originalLights=f.lights.Select(x=>x.IsAutocullVisible).ToArray();var originalRenderers=RendererState(f.renderers);var originalGroups=f.groups.Select(x=>(bool)Get(x,"isGroupEnabled")).ToArray();var originalWriters=f.writers.Select(x=>x.enabled).ToArray();
+        var gate=Gate(f.components,f.writers);Snapshot(gate,f.renderers);var work=Cursor(gate,"LightSteps");Check(work.MoveNext()&&NativeWorker(f.lights[0])!=null,"destroyed owner starts with preexisting suspended native worker");
         Check(work.MoveNext()&&NativeWorker(f.lights[0])!=null,"destroy owner inside an active retained continuation");
         var doomed=f.lights[0];int index=doomed.Index;manager.FinishCullingJob();Object.DestroyImmediate(doomed.gameObject);Check(!ReferenceEquals(data[index].CullingObject,doomed),"destroyed worker owner unregisters only its owned slot");
-        if(cancel)DisposeCursor(work);else{Exhaust(work);Reconcile(gate,true);foreach(var survivor in f.lights)if(survivor!=null)Check(survivor.IsAutocullVisible&&NativeWorker(survivor)==null,"destroyed owner does not prevent surviving completion");}
+        if(cancel)DisposeCursor(work);else{Exhaust(work);Reconcile(gate,true);for(int i=0;i<f.lights.Length;i++)if(f.lights[i]!=null)Check(f.lights[i].IsAutocullVisible==originalLights[i]&&NativeWorker(f.lights[i])==null,"destroyed owner does not prevent surviving unchanged-eligibility completion");}
         CheckRestored(gate,f.lights,originalLights,originalRenderers,f.groups,originalGroups,f.writers,originalWriters,"destroyed worker owner cancel="+cancel);
         Check(((string)gt.GetProperty("Status",flags).GetValue(gate,null)).Contains("destroyedLights=1"),"destroyed pending owner is reported without exception");
     }
-    string result="PC_LIGHT_CHUNKED_NATIVE_PASS checks="+checks+"; one-MoveNext light/continuation budget; legacy parity basic/advanced keep/reveal, native distance/frustum/intensity trace, retained worker identity/exhaustion, cancel every light cursor ("+cursorCount+" yielded slices; observed before-first, BOTH mid-family, mid-native-continuation, terminal), renderer/group/global/writer exact restore, pre/post-setter same/opposite-bit worker replacement and post-drain eligibility reassertion, destroyed pending owner, Snapshot-before-Lights baseline ordering. Fixture-isolated post-PauseDrain stages and owned native slots only; no global PC drain/native job/scene step/render/GPU/performance acceptance.";
+    string result="PC_LIGHT_CHUNKED_NATIVE_PASS checks="+checks+"; one-MoveNext light/continuation budget; synchronous/chunked unchanged hidden/eligible parity basic/advanced keep/reveal, PC-gated native distance/frustum/intensity trace, live desired-counter follower in both geometry variants, external-owner relinquish and fail-open release with exact owned exit restore; retained worker identity/exhaustion, cancel every light cursor ("+cursorCount+" yielded slices; observed before-first, BOTH mid-family, mid-native-continuation, terminal), renderer/group/global/writer exact restore, pending enable/disable same/opposite-bit worker replacement with external eligibility relinquish, destroyed pending owner, Snapshot-before-Lights baseline ordering. Fixture-isolated post-PauseDrain stages and owned native slots only; no global PC drain/native job/scene step/render/GPU/performance acceptance.";
     string evidence="@@OUT@@/pc-light-chunked-native-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff")+".txt";System.IO.File.WriteAllText(evidence,result);return result+";artifact="+evidence;
 }
 finally

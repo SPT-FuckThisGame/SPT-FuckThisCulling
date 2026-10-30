@@ -326,6 +326,12 @@ namespace FuckThisCulling
             catch(Exception error){Logger.LogWarning("Legacy configuration import failed; continuing with defaults: "+error.Message);}
             Directory=Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
             BindSettings();
+            try { NativeCullingManager.Install(value=>Logger.LogInfo(value),value=>Logger.LogError(value)); }
+            catch(Exception error)
+            {
+                NativeCullingManager.SetUnsupported(error.Message);
+                Logger.LogWarning("Native CullingManager interception unavailable; leaving native Update untouched: "+error.Message);
+            }
             ChangeDetection.SettingChanged+=(_,__)=>coveragePolicyChanged=true;
             benchmark=new Benchmark(this);
             shadowExperiment=new ShadowExperiment(this);
@@ -454,6 +460,8 @@ namespace FuckThisCulling
         void OnDestroy()
         {
             if(shuttingDown)return;shuttingDown=true;shadowExperiment?.Stop("plugin destroyed");ReleaseOverlay();
+            try { NativeCullingManager.Uninstall(); }
+            catch(Exception error){Logger.LogWarning("Native CullingManager unpatch failed: "+error.Message);}
             SceneManager.sceneUnloaded-=SceneUnloaded;SceneManager.sceneLoaded-=SceneLoaded;
             benchmark?.Stop();Reset("Plugin destroyed; vanilla Perfect Culling",false);
             if(bundle!=null)bundle.Unload(true);

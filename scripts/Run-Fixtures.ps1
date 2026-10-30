@@ -2,7 +2,7 @@
 .SYNOPSIS
 Runs the portable regression snippets strictly serially through an existing Editor bridge.
 .DESCRIPTION
-Default: all 44 safe fixtures in paused Edit mode (including the repaired
+Default: all 45 safe fixtures in paused Edit mode (including the repaired
 StagedRuntimeGpu identity guard and CPU-only optic camera regression). Use an exclusive Editor/GPU lane with
 D3D11, compute/async-readback support, no competing bundle/capture, and a current Release DLL.
 -Include safe,asset,playmode selects groups; the two Include*Fixtures switches add groups.
@@ -56,6 +56,7 @@ GpuChangeChainCpuFixture|safe|GPU_CHANGE_CHAIN_CPU_PASS|
 GpuWordChangesFixture|asset|status=PASS|GpuWordChangesStatus
 IncrementalMotionCpuFixture|safe|INCREMENTAL_MOTION_CPU_PASS|
 MotionPacketCpuFixture|safe|MOTION_PACKET_CPU_PASS|
+NativeCullingManagerFixture|safe|NATIVE_CULLING_MANAGER_PASS|
 NativeTimingFixture|safe|NATIVE_TIMING_FIXTURE_PASS|
 OpticCameraCpuFixture|safe|OPTIC_CAMERA_CPU_PASS|
 OrientedBoundsCpuFixture|safe|ORIENTED_BOUNDS_CPU_PASS|

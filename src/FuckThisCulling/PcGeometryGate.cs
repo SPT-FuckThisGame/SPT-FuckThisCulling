@@ -40,7 +40,7 @@ namespace FuckThisCulling
         }
         internal bool IsOff => snapshot != null;
         private string status = "PC geometry gate not discovered";
-        internal string Status { get => status + RetainedStatus; private set => status = value; }
+        internal string Status { get => status + RetainedStatus + LightStatus; private set => status = value; }
 
         private const BindingFlags Fields = BindingFlags.Public | BindingFlags.NonPublic |
                                             BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
@@ -341,6 +341,7 @@ namespace FuckThisCulling
         internal IEnumerator PrepareTopology()
         {
             // During handoff retain the original snapshot; only membership/writer cursors change.
+            if(snapshot!=null)FailOpenLights("PC topology changed");
             var previousOwned=snapshot!=null?new HashSet<Renderer>(Owned):null;
             preparedGeneration=-1;
             int generation=TopologyGeneration;
@@ -403,14 +404,15 @@ namespace FuckThisCulling
             }
         }
 
-        private static void ReleaseLightAutocull(Snapshot saved)
+        private static void DrainLightAutocull(Snapshot saved)
         {
-            // PC stops writing this eligibility bit. Native distance/frustum culling and lamp policy keep running.
-            foreach (var pair in saved.LightAutocull)
-                if (pair.Key != null)
+            // Eligibility already reflects PC's applied state. Finish pending component work
+            // without replacing that state; the live follower takes over desired eligibility.
+            foreach(var pair in saved.LightAutocull)
+                if(pair.Key!=null)
                 {
                     saved.WrittenLights.Add(pair.Key);
-                    SettleLightAutocull(pair.Key, true);
+                    DrainNativeLightWorker(pair.Key,NativeLightLayout.Worker);
                 }
         }
 
@@ -562,6 +564,7 @@ namespace FuckThisCulling
                 if (SceneObject(writer)&&!saved.Writers.ContainsKey(writer)) saved.Writers.Add(writer, writer.enabled);
             snapshot = saved;
             ResetRetainedBoundary();
+            ResetLightEligibility();
             handoffOutcomes.Clear();
             handoffOutcomes.EnsureCapacity(details.Count);
             activeGate=this;
@@ -701,6 +704,7 @@ namespace FuckThisCulling
             var clock=System.Diagnostics.Stopwatch.StartNew();
             SnapshotGeometry(saved);
             SnapshotMs=clock.Elapsed.TotalMilliseconds;clock.Restart();
+            PrepareLightEligibility(components,layout,saved);
             Lights(saved);
             LightsMs=clock.Elapsed.TotalMilliseconds;clock.Restart();
             ReconcileGeometry(saved,keepVisibility);
@@ -750,29 +754,18 @@ namespace FuckThisCulling
         internal IEnumerator LightSteps()
         {
             var saved=snapshot;
+            PrepareLightEligibility(preparedComponents,preparedLayout,saved);
             foreach(var pair in saved.LightAutocull)
             {
                 var light=pair.Key;
                 if(light==null){yield return null;continue;}
                 saved.WrittenLights.Add(light);
-                // Settle any existing native continuation before a setter can replace it.
+                // Drain existing/replacement native continuations, but never release eligibility.
                 var work=DrainNativeLightWorkerSteps(light,NativeLightLayout.Worker);
                 try { while(work.MoveNext())yield return null; }
                 finally { (work as IDisposable)?.Dispose(); }
-                for(int attempt=0;light!=null;attempt++)
-                {
-                    if(attempt>=64)throw new NotSupportedException("Native light eligibility replacement did not settle.");
-                    if(!light.IsAutocullVisible)light.SetAutocullVisibility(true);
-                    var scheduled=(IEnumerator)NativeLightLayout.Worker.GetValue(light);
-                    if(scheduled!=null&&light.gameObject.activeInHierarchy)light.StopCoroutine(scheduled);
-                    yield return null;
-                    work=DrainNativeLightWorkerSteps(light,NativeLightLayout.Worker);
-                    try { while(work.MoveNext())yield return null; }
-                    finally { (work as IDisposable)?.Dispose(); }
-                    // A replacement installed during the drain may release a false
-                    // worker. Reassert and settle eligibility before completing this light.
-                    if(light==null||light.IsAutocullVisible)break;
-                }
+                if(lightHistory.TryGetValue(light,out var state))ValidateLightOwnership(light,state,saved);
+                yield return null;
             }
         }
         private static IEnumerator DrainNativeLightWorkerSteps(CullingObject light,FieldInfo field)
@@ -834,7 +827,11 @@ namespace FuckThisCulling
             }
         }
         internal IEnumerator ReconcileSteps(bool keepVisibility)=>ReconcileGeometrySteps(snapshot,keepVisibility);
-        private static void Lights(Snapshot saved) { ReleaseLightAutocull(saved); }
+        private void Lights(Snapshot saved)
+        {
+            DrainLightAutocull(saved);
+            foreach(var pair in lightHistory)ValidateLightOwnership(pair.Key,pair.Value,saved);
+        }
         private int ReconcileGeometry(Snapshot saved,bool keepVisibility)
         {
             var work=ReconcileGeometrySteps(saved,keepVisibility);while(work.MoveNext()) { }
@@ -922,9 +919,14 @@ namespace FuckThisCulling
                 foreach (var pair in saved.LightAutocull)
                 {
                     if (pair.Key == null) { destroyedLights++; continue; }
-                    if(!saved.WrittenLights.Contains(pair.Key))continue;
+                    if(!NeedsLightDrain(pair.Key,saved))continue;
                     try
                     {
+                        // Even a relinquished light can retain a displaced/replacement worker.
+                        // Finish its native component writes without changing external eligibility
+                        // before restoring final renderer baselines.
+                        DrainNativeLightWorker(pair.Key,NativeLightLayout.Worker);
+                        if(!saved.WrittenLights.Contains(pair.Key)||!CanRestoreLight(pair.Key,saved))continue;
                         SettleLightAutocull(pair.Key, pair.Value);
                         if (pair.Key.IsAutocullVisible != pair.Value) mismatches++;
                     }
@@ -984,6 +986,7 @@ namespace FuckThisCulling
                 }
                 snapshot = null;
                 ClearRetainedDetails();
+                ClearLightEligibility();
                 Status = $"PC restored: flags={saved.Renderers.Count}, lights={saved.LightAutocull.Count}, destroyedLights={destroyedLights}, destroyedRenderers={destroyedRenderers}, destroyedWriters={destroyedWriters}, mismatches={mismatches}, failures={failures}; global gates released, cameras restored last"+LodGroupStatus;
             }
         }
