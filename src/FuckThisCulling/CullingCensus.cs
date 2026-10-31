@@ -141,7 +141,7 @@ namespace FuckThisCulling
             {
                 if(e.loot==null&&e.interactive==null&&e.window==null&&(e.body!=null||e.animator!=null||e.animation!=null))reasons.Add("ineligible physics/animation driver");
                 if(e.kind==2&&nativeGlassActive)reasons.Add("native glass active");
-                if(e.window!=null&&(!host.CullWindows.Value||e.window.IsDamaged||e.window.BrakeByDefault||e.window.Renderer!=e.renderer))reasons.Add("window policy/native state");
+                if(e.window!=null&&(!host.CullWindows.Value||e.window.IsDamaged||e.window.BrakeByDefault))reasons.Add("window policy/native state");
                 if(e.loot!=null&&(!host.CullLoot.Value||e.loot.IsPhysicsOn||e.loot.RigidBody!=null||e.loot.Platform!=null||e.loot.GetType().Name=="Corpse"))reasons.Add("loot policy/native state");
                 if(e.dynamic&&e.loot==null&&e.window==null&&!host.CullMovables.Value)reasons.Add("movables policy");
             }
@@ -268,7 +268,7 @@ namespace FuckThisCulling
                         bool active=renderer.gameObject.activeInHierarchy&&renderer.enabled&&!renderer.forceRenderingOff;
                         bool colour=active&&renderer.shadowCastingMode!=ShadowCastingMode.ShadowsOnly;
                         bool shadow=active&&renderer.shadowCastingMode!=ShadowCastingMode.Off;
-                        string category=!hasEngine?"native-A":role=="sibling shadow proxy"?"sibling shadow proxy "+(renderer.forceRenderingOff?"suppressed":"drawn"):role=="proxy"?"PC proxy":role=="shadow LOD"&&shadow?"PC shadow LOD drawn":!registered?"unregistered-by-reason("+eligibility+")":e.owned&&renderer.shadowCastingMode==ShadowCastingMode.ShadowsOnly?"registered-shadows-only":!colour?"registered-suppressed-colour-off":e.waiting||e.pending?"waiting/pending":"registered-visible-by-reason("+state+","+reason+")";
+                        string category=!hasEngine?"native-A":role=="sibling shadow proxy"?"sibling shadow proxy "+(!renderer.enabled||renderer.forceRenderingOff?"suppressed":"drawn"):role=="proxy"?"PC proxy":role=="shadow LOD"&&shadow?"PC shadow LOD drawn":!registered?"unregistered-by-reason("+eligibility+")":e.owned&&renderer.shadowCastingMode==ShadowCastingMode.ShadowsOnly?"registered-shadows-only":!colour?"registered-suppressed-colour-off":e.waiting||e.pending?"waiting/pending":"registered-visible-by-reason("+state+","+reason+")";
                         string key=string.Join(",",Csv(frustum),Csv(category),colour?1:0,shadow?1:0);
                         counts.TryGetValue(key,out int count);counts[key]=count+1;total++;
                         var materials=renderer.sharedMaterials;

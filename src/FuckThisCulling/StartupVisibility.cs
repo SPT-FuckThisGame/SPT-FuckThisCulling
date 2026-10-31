@@ -29,7 +29,7 @@ namespace FuckThisCulling
             }
             e.startupDisabled = !r.enabled;
             e.startupForced = r.forceRenderingOff;
-            e.oldForce = false;
+            e.oldForce = false; e.disabledHide = false;
             e.oldShadow = r.shadowCastingMode;
             e.appliedShadow = e.oldShadow;
             e.owned = true; SyncHeldBit(index); e.ownedIndex = owned.Count; owned.Add(index);

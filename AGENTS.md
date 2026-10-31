@@ -57,7 +57,7 @@
 
 - Preserve easy A/D switching and exact native restoration on every exit/failure/cancellation path.
 - Only write flags the plugin owns; respect externally disabled/force-off/inactive renderers.
-- Normal hiding uses `ShadowsOnly` or `forceRenderingOff`, not mass `enabled`/GameObject toggles.
+- Normal hiding uses `ShadowsOnly` or `forceRenderingOff`, not mass `enabled`/GameObject toggles. Exception: PC detail renderers (`PcGeometryGate.CanDisable`), suppressed sibling shadow proxies and PC shadow LODs hide with `enabled=false`, PC's own writer, which removes them from Unity's culling scene; renderers with other known `enabled` writers (PC window lists, `CullingObject`/`DisablerCullingObject` lists, GPU Instancer prefabs) keep `forceRenderingOff`.
 - Gate handoff is a separate captured ownership boundary; do not confuse it with ordinary hide rules.
 - Capture original state before setter callbacks can mutate lists or native continuations.
 - Relinquish a property another owner changed instead of overwriting it during restore.

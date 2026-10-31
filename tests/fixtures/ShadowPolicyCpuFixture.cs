@@ -72,6 +72,11 @@ object Group(object gate,MeshRenderer[] details,params MeshRenderer[] shadows)
     ((System.Collections.IList)Get(gate,"ShadowGroups")).Add(group);return group;
 }
 bool Drawn(MeshRenderer r)=>r.enabled&&!r.forceRenderingOff;
+// PC shadow LODs are suppressed via enabled=false unless another writer owns enabled; forceRenderingOff is then the fallback.
+bool Off(MeshRenderer r)=>!r.enabled&&!r.forceRenderingOff;
+bool Forced(MeshRenderer r)=>r.enabled&&r.forceRenderingOff;
+object LodState(object engineGroup)=>((Array)Get(engineGroup,"shadows")).GetValue(0);
+bool OwnedBy(object state)=>(bool)Get(state,"disabledByUs");
 void Hidden(object engine,int index,bool shadows,string label)
 {
     var entry=((System.Collections.IList)Get(engine,"entries"))[index];var r=(MeshRenderer)Get(entry,"renderer");
@@ -142,16 +147,16 @@ try
         var engine=Engine(gate,false,0);int ai=Entry(engine,a),bi=Entry(engine,b);var group=Group(gate,new[]{a,b},lod);Call(engine,"InitializeShadowLods");
         Check(Drawn(lod),"KeepShadows false starts drawn while details visible");long initial=(long)Get(engine,"ShadowLodWrites");
         Call(engine,"Hide",ai);Check(Drawn(lod)&&!(bool)Get(group,"Suppressed")&&(long)Get(engine,"ShadowLodWrites")==initial,"one linked hide cannot suppress LOD");Repeat(engine,ai,true,"partial linked hide");
-        Call(engine,"Hide",bi);Check(lod.enabled&&lod.forceRenderingOff&&(bool)Get(group,"Suppressed"),"all linked details suppress LOD");Repeat(engine,bi,true,"all linked hide");
+        Call(engine,"Hide",bi);Check(Off(lod)&&(bool)Get(group,"Suppressed"),"all linked details suppress LOD via enabled=false without forceRenderingOff");Repeat(engine,bi,true,"all linked hide");
         Call(engine,"Restore",ai);Check(Drawn(lod)&&!(bool)Get(group,"Suppressed"),"any linked restore immediately reveals LOD");Repeat(engine,ai,false,"linked reveal");
-        Call(engine,"Hide",ai);Check(lod.forceRenderingOff,"re-suppress LOD before RestoreAll");Call(engine,"RestoreAll");Check(Drawn(lod)&&(int)Get(engine,"ShadowLodsSuppressed")==0,"RestoreAll reveals all linked LODs");
+        Call(engine,"Hide",ai);Check(Off(lod),"re-suppress LOD before RestoreAll");Call(engine,"RestoreAll");Check(Drawn(lod)&&(int)Get(engine,"ShadowLodsSuppressed")==0,"RestoreAll re-enables all linked LODs");
         Call(gate,"Restore");Check(!lod.enabled&&lod.forceRenderingOff,"gate exit restores disabled forced LOD exactly after RestoreAll");
     }
     {
         var gate=Gate();var a=Cube("shared A");var b=Cube("shared B");var lod=Cube("shared LOD");lod.shadowCastingMode=UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly;Snapshot(gate,lod,true,false);
         var engine=Engine(gate,false,0);int ai=Entry(engine,a),bi=Entry(engine,b);var ga=Group(gate,new[]{a},lod);var gb=Group(gate,new[]{b},lod);Call(engine,"InitializeShadowLods");
         long initial=(long)Get(engine,"ShadowLodWrites");Call(engine,"Hide",ai);Check(Drawn(lod)&&(bool)Get(ga,"Suppressed")&&!(bool)Get(gb,"Suppressed")&&(long)Get(engine,"ShadowLodWrites")==initial,"shared LOD draws for second group without transient writes");
-        Call(engine,"Hide",bi);Check(lod.forceRenderingOff&&(int)Get(engine,"ShadowLodsSuppressed")==1,"shared LOD suppresses only when both groups suppress");Repeat(engine,bi,true,"shared suppression");
+        Call(engine,"Hide",bi);Check(Off(lod)&&(int)Get(engine,"ShadowLodsSuppressed")==1,"shared LOD suppresses only when both groups suppress");Repeat(engine,bi,true,"shared suppression");
         Call(engine,"Restore",ai);Check(Drawn(lod),"shared LOD reveals when first group wants it");Call(engine,"Hide",ai);Call(engine,"Restore",bi);Check(Drawn(lod),"shared LOD reveals when second group wants it");
         Call(engine,"RestoreAll");Call(gate,"Restore");Check(Drawn(lod),"shared LOD exact original flags restored");
     }
@@ -167,7 +172,7 @@ try
         float diameter=large.bounds.extents.magnitude*2f;float threshold=policy==0?diameter+.5f:policy==1?diameter:diameter-.5f;
         var engine=Engine(gate,true,threshold);int si=Entry(engine,small),li=Entry(engine,large);var group=Group(gate,new[]{small,large},lod);Call(engine,"InitializeShadowLods");
         Call(engine,"Hide",si);Check(Drawn(lod),"small hidden detail alone keeps size-group LOD drawn");Call(engine,"Hide",li);
-        Check(lod.forceRenderingOff==(policy==0)&&(bool)Get(group,"Suppressed")== (policy==0),"size-group uses largest raw diameter including exact threshold boundary");
+        Check((policy==0?Off(lod):Drawn(lod))&&(bool)Get(group,"Suppressed")== (policy==0),"size-group uses largest raw diameter including exact threshold boundary");
         Call(engine,"RestoreAll");Check(Drawn(lod),"size group RestoreAll draws LOD");Call(gate,"Restore");
     }
     {
@@ -189,14 +194,14 @@ try
         Counts(group,2,2,sizes,"retire/readd initial");Check(ReferenceEquals(group,LinkedGroup(engine,b))&&Drawn(lod),"both real candidates link to the same drawn group");
         Call(engine,"Hide",ai);Hidden(engine,ai,false,"retire/readd first hidden");Counts(group,2,1,sizes,"retire/readd partial hide");
         Call(engine,"Hide",bi);Hidden(engine,bi,false,"retire/readd second hidden");Counts(group,2,0,sizes,"retire/readd all hidden");
-        Check(lod.enabled&&lod.forceRenderingOff&&(bool)Get(source,"Suppressed")&&(int)Get(engine,"ShadowLodsSuppressed")==1,"retire/readd all-linked suppression before retirement");
+        Check(Off(lod)&&(bool)Get(source,"Suppressed")&&(int)Get(engine,"ShadowLodsSuppressed")==1&&OwnedBy(LodState(group)),"retire/readd all-linked suppression before retirement disables LOD and records disabledByUs");
         var old=((System.Collections.IList)Get(engine,"entries"))[ai];var packet=Admit(engine,ai);int version=(int)Get(old,"version");long writes=(long)Get(engine,"ShadowLodWrites"),restores=(long)Get(engine,"RestoreTransitions");
         Call(engine,"RetireEntry",ai);
         Counts(group,1,0,preserve?0:1,"hidden retirement removes restored visibility and size");
         Check((bool)Get(old,"retired")&&!(bool)Get(old,"owned")&&Get(old,"shadowGroups")==null&&Drawn(a)&&a.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.TwoSided,"retirement releases native flags and detaches old entry");
         Check((int)Get(old,"version")==version+1&&!(bool)Get(old,"admitted")&&!(bool)Get(old,"desired")&&(int)Get(old,"occludedSamples")==0&&((HashSet<int>)Get(packet,"invalidatedEntries")).Contains(ai),"retirement revokes old admission and retained packet");
         Check(!((System.Collections.IDictionary)Get(engine,"rendererIndex")).Contains(a)&&ReferenceEquals(membership,((System.Collections.IDictionary)Get(engine,"shadowRendererGroups"))[a]),"retirement removes registry index but retains renderer-group mapping");
-        Check(lod.enabled&&lod.forceRenderingOff&&(bool)Get(source,"Suppressed")&&(int)Get(engine,"ShadowLodsSuppressed")==1&&(long)Get(engine,"ShadowLodWrites")==writes+2&&(long)Get(engine,"RestoreTransitions")==restores+1,"retirement restores then detaches with no phantom visible detail");
+        Check(Off(lod)&&(bool)Get(source,"Suppressed")&&(int)Get(engine,"ShadowLodsSuppressed")==1&&(long)Get(engine,"ShadowLodWrites")==writes+2&&(long)Get(engine,"RestoreTransitions")==restores+1,"retirement restores then detaches with no phantom visible detail");
         writes=(long)Get(engine,"ShadowLodWrites");long allWrites=(long)Get(engine,"StateWrites");Call(engine,"RetireEntry",ai);
         Counts(group,1,0,preserve?0:1,"duplicate retirement");
         Check((int)Get(old,"version")==version+1&&(long)Get(engine,"ShadowLodWrites")==writes&&(long)Get(engine,"StateWrites")==allWrites&&(long)Get(engine,"RestoreTransitions")==restores+1,"duplicate retirement changes no version, flags or transitions");
@@ -204,11 +209,11 @@ try
         Check(replacementIndex==ai&&!ReferenceEquals(old,replacement)&&(int)Get(replacement,"version")>(int)Get(old,"version")&&(int)Get(replacement,"incarnation")>(int)Get(old,"incarnation")&&!(bool)Get(replacement,"admitted"),"AddCandidate reuses slot with a replacement incarnation and no admission");
         Check(ReferenceEquals(Get(replacement,"shadowGroups"),membership)&&ReferenceEquals(group,LinkedGroup(engine,a)),"AddCandidate attaches replacement through persistent renderer mapping");
         Counts(group,2,1,sizes,"replacement is one visible link, not a phantom");
-        Check(Drawn(lod)&&!(bool)Get(source,"Suppressed")&&(int)Get(engine,"ShadowLodsSuppressed")==0&&(long)Get(engine,"ShadowLodWrites")==writes+1,"visible replacement immediately reveals LOD once");
+        Check(Drawn(lod)&&!(bool)Get(source,"Suppressed")&&(int)Get(engine,"ShadowLodsSuppressed")==0&&!OwnedBy(LodState(group))&&(long)Get(engine,"ShadowLodWrites")==writes+1,"visible replacement immediately reveals LOD once");
         writes=(long)Get(engine,"ShadowLodWrites");Call(engine,"AddCandidate",a,a.GetComponent<MeshFilter>(),a.sharedMaterials);Counts(group,2,1,sizes,"duplicate AddCandidate");
         Check((long)Get(engine,"ShadowLodWrites")==writes&&((System.Collections.IList)Get(engine,"entries")).Count==2,"duplicate AddCandidate adds no link or LOD write");
         Call(engine,"Hide",replacementIndex);Hidden(engine,replacementIndex,false,"replacement hidden");Counts(group,2,0,sizes,"replacement all-linked suppression");
-        Check(lod.enabled&&lod.forceRenderingOff&&(bool)Get(source,"Suppressed")&&(int)Get(engine,"ShadowLodsSuppressed")==1&&(long)Get(engine,"ShadowLodWrites")==writes+1,"replacement suppresses all-linked LOD under selected policy");Repeat(engine,replacementIndex,true,"replacement hide");
+        Check(Off(lod)&&(bool)Get(source,"Suppressed")&&(int)Get(engine,"ShadowLodsSuppressed")==1&&(long)Get(engine,"ShadowLodWrites")==writes+1,"replacement suppresses all-linked LOD under selected policy");Repeat(engine,replacementIndex,true,"replacement hide");
         Call(engine,"Restore",bi);Counts(group,2,1,sizes,"remaining detail restore");Check(Drawn(lod),"remaining detail restore reveals replacement group");Repeat(engine,bi,false,"remaining detail restore");
         Call(engine,"RestoreAll");Counts(group,2,2,sizes,"replacement RestoreAll has exactly two visible links");Check(Drawn(a)&&Drawn(b)&&Drawn(lod)&&a.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.TwoSided&&b.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.On,"replacement RestoreAll restores native detail modes");
         Call(gate,"Restore");Check(Drawn(a)&&Drawn(b)&&!lod.enabled&&lod.forceRenderingOff&&lod.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly,"replacement gate exit restores exact saved native flags");
@@ -220,7 +225,7 @@ try
         var lod=Cube("threshold crossing LOD "+growing);lod.shadowCastingMode=UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly;Snapshot(gate,detail,true,false);Snapshot(gate,lod,false,true);
         var engine=Engine(gate,true,1f);int i=Register(engine,detail);var source=Group(gate,new[]{detail},lod);Call(engine,"InitializeShadowLods");var group=LinkedGroup(engine,detail);var entry=((System.Collections.IList)Get(engine,"entries"))[i];
         Call(engine,"Hide",i);Hidden(engine,i,!growing,"crossing before resize");Counts(group,1,0,growing?0:1,"crossing before resize");
-        Check((bool)Get(source,"Suppressed")==growing&&lod.enabled&&lod.forceRenderingOff==growing,"crossing starts in correct LOD policy");
+        Check((bool)Get(source,"Suppressed")==growing&&(growing?Off(lod):Drawn(lod)),"crossing starts in correct LOD policy");
         var packet=Admit(engine,i);int version=(int)Get(entry,"version");long writes=(long)Get(engine,"ShadowLodWrites"),restores=(long)Get(engine,"RestoreTransitions"),invalidations=(long)Get(engine,"CoverageInvalidations"),coverageRestores=(long)Get(engine,"CoverageRestorations");
         detail.transform.localScale=Vector3.one*(growing?1f:.25f);var resized=detail.bounds;Call(engine,"UpdateShadowBounds",i,resized,detail.localBounds,detail.isPartOfStaticBatch);
         Check(!(bool)Get(entry,"owned")&&Drawn(detail)&&detail.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.TwoSided&&((List<int>)Get(engine,"owned")).Count==0,"threshold crossing immediately releases native ownership");
@@ -234,7 +239,7 @@ try
         Check((int)Get(entry,"version")==version+1&&(long)Get(engine,"StateWrites")==allWrites&&(long)Get(engine,"ShadowLodWrites")==writes&&(long)Get(engine,"RestoreTransitions")==restores+1&&(long)Get(engine,"CoverageInvalidations")==invalidations+1,"duplicate bounds update has no restore, version change or writes");
         // Direct Hide here models the later fresh-proof transition; old admission remains revoked.
         Call(engine,"Hide",i);Hidden(engine,i,growing,"crossing subsequent hide");Counts(group,1,0,growing?1:0,"crossing subsequent hide");
-        Check(lod.enabled&&lod.forceRenderingOff==!growing&&(bool)Get(source,"Suppressed")==!growing&&(long)Get(engine,"ShadowLodWrites")==writes+(growing?0:1)&&!(bool)Get(entry,"admitted"),"subsequent hide uses new size policy, not stale admission");Repeat(engine,i,true,"crossing subsequent hide");
+        Check((growing?Drawn(lod):Off(lod))&&(bool)Get(source,"Suppressed")==!growing&&(long)Get(engine,"ShadowLodWrites")==writes+(growing?0:1)&&!(bool)Get(entry,"admitted"),"subsequent hide uses new size policy, not stale admission");Repeat(engine,i,true,"crossing subsequent hide");
         Call(engine,"RestoreAll");Counts(group,1,1,growing?1:0,"crossing RestoreAll");Check(Drawn(detail)&&detail.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.TwoSided&&Drawn(lod),"crossing RestoreAll restores native modes");Repeat(engine,i,false,"crossing restored");
         Call(gate,"Restore");Check(Drawn(detail)&&!lod.enabled&&lod.forceRenderingOff&&lod.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly,"crossing gate restores exact native flags");
     }
@@ -251,8 +256,51 @@ try
         Call(engine,"RestoreAll");Counts(group,1,1,1,"zero threshold explicit RestoreAll");Check(Drawn(detail)&&detail.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.On&&Drawn(lod),"zero threshold explicit restore recovers native modes");
         Call(gate,"Restore");Check(Drawn(detail)&&!lod.enabled&&lod.forceRenderingOff&&lod.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly,"zero threshold gate exit restores exact saved flags");
     }
+    // Suppression disables the LOD (leaving Unity's scene walk); draw re-enables, including an inherited disabled+forced LOD.
+    {
+        var gate=Gate();var a=Cube("disable detail");var lod=Cube("disable LOD");lod.shadowCastingMode=UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly;Snapshot(gate,a,true,false);Snapshot(gate,lod,false,true);
+        var engine=Engine(gate,false,0);int ai=Register(engine,a);var source=Group(gate,new[]{a},lod);Call(engine,"InitializeShadowLods");var state=LodState(LinkedGroup(engine,a));
+        Check(Drawn(lod)&&!OwnedBy(state)&&!(bool)Get(source,"Suppressed"),"disable: inherited disabled+forced LOD draws as enabled=true, force=false while a detail is visible");
+        Call(engine,"Hide",ai);Check(Off(lod)&&OwnedBy(state)&&(bool)Get(source,"Suppressed")&&(int)Get(engine,"ShadowLodsSuppressed")==1,"disable: suppressed LOD ends enabled=false, forceRenderingOff=false and records disabledByUs");Repeat(engine,ai,true,"disable hide");
+        Call(engine,"Restore",ai);Check(Drawn(lod)&&!OwnedBy(state)&&(int)Get(engine,"ShadowLodsSuppressed")==0,"disable: drawing again re-enables LOD and clears disabledByUs");Repeat(engine,ai,false,"disable restore");
+        Call(engine,"Hide",ai);Check(Off(lod)&&OwnedBy(state),"disable: re-suppression disables again");
+        Call(engine,"RestoreAll");Check(Drawn(lod)&&!OwnedBy(state)&&(int)Get(engine,"ShadowLodsSuppressed")==0,"disable: RestoreAll re-enables the LOD");
+        Call(gate,"Restore");Check(!lod.enabled&&lod.forceRenderingOff,"disable: gate exit restores the exact inherited disabled+forced LOD flags");
+    }
+    // A LOD with a known external enabled writer keeps the forceRenderingOff path and never disables.
+    {
+        var gate=Gate();var a=Cube("external detail");var lod=Cube("external LOD");lod.shadowCastingMode=UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly;Snapshot(gate,a,true,false);Snapshot(gate,lod,true,false);
+        ((HashSet<Renderer>)Get(gate,"externalEnabledWriters")).Add(lod);
+        var engine=Engine(gate,false,0);int ai=Register(engine,a);var source=Group(gate,new[]{a},lod);Call(engine,"InitializeShadowLods");var state=LodState(LinkedGroup(engine,a));
+        Check((bool)Call(gate,"HasExternalEnabledWriter",lod)&&Drawn(lod),"external writer: gate reports the writer and LOD starts drawn");
+        Call(engine,"Hide",ai);Check(Forced(lod)&&!OwnedBy(state)&&(bool)Get(source,"Suppressed"),"external writer: suppressed LOD keeps enabled=true with forceRenderingOff and no disabledByUs");Repeat(engine,ai,true,"external writer hide");
+        Call(engine,"Restore",ai);Check(Drawn(lod)&&!OwnedBy(state),"external writer: draw clears forceRenderingOff");
+        Call(engine,"Hide",ai);Call(engine,"RestoreAll");Check(Drawn(lod),"external writer: RestoreAll clears forceRenderingOff");Call(gate,"Restore");Check(Drawn(lod),"external writer: gate exit restores saved flags");
+    }
+    // An external re-enable while suppressed is relinquished: enabled=false is never rewritten over it.
+    {
+        var gate=Gate();var a=Cube("relinquish detail");var lod=Cube("relinquish LOD");lod.shadowCastingMode=UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly;Snapshot(gate,a,true,false);Snapshot(gate,lod,true,false);
+        var engine=Engine(gate,false,0);int ai=Register(engine,a);var source=Group(gate,new[]{a},lod);Call(engine,"InitializeShadowLods");var state=LodState(LinkedGroup(engine,a));
+        Call(engine,"Hide",ai);Check(Off(lod)&&OwnedBy(state),"relinquish: LOD disabled by us");
+        lod.enabled=true;Call(engine,"WriteShadowLod",state);Check(lod.enabled&&!OwnedBy(state),"relinquish: external re-enable is not overwritten with enabled=false and the flag is cleared");
+        Call(engine,"RestoreAll");Check(Drawn(lod)&&(int)Get(engine,"ShadowLodsSuppressed")==0,"relinquish: RestoreAll leaves the LOD drawn");
+        Call(gate,"Restore");Check(Drawn(lod),"relinquish: gate snapshot owns the exact restore");
+    }
+    // Without a gate the engine falls back to forceRenderingOff and never disables.
+    {
+        var gate=Gate();var lod=Cube("no gate LOD");lod.shadowCastingMode=UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly;Snapshot(gate,lod,true,false);
+        var engine=Engine(gate,false,0);
+        try
+        {
+            Set(engine,"pc",null);
+            var state=Activator.CreateInstance(et.GetNestedType("ShadowLodState",BindingFlags.NonPublic),true);Set(state,"renderer",lod);Set(state,"suppressed",true);
+            Call(engine,"WriteShadowLod",state);Check(Forced(lod)&&!OwnedBy(state),"no gate: suppression keeps forceRenderingOff, enabled stays true and disabledByUs stays clear");
+            Set(state,"suppressed",false);lod.enabled=false;Call(engine,"WriteShadowLod",state);Check(Drawn(lod)&&!OwnedBy(state),"no gate: draw clears forceRenderingOff and still enables an inherited-disabled LOD");
+        }
+        finally{Set(engine,"pc",gate);}
+    }
     Check(EditorApplication.isPaused,"Editor remains paused");
-    return "SHADOW_POLICY_CPU_PASS checks="+checks+"; real MeshRenderer flags; raw diameter/zero/equality/padded-box contrast; startup and exact restore; default/all-linked/shared/unlinked/destroyed/size-group LODs; actual RetireEntry/AddCandidate replacement lifecycle and growing/shrinking/zero-threshold UpdateShadowBounds; exact linked/visible/preserved counts, revoked version/admission, duplicate transitions and ShadowLodWrites. Injected post-discovery ShadowGroups, matching proof state and post-drain gate snapshot; PC group discovery, worker draining, GPU rendering and live raid not exercised.";
+    return "SHADOW_POLICY_CPU_PASS checks="+checks+"; real MeshRenderer flags; raw diameter/zero/equality/padded-box contrast; startup and exact restore; default/all-linked/shared/unlinked/destroyed/size-group LODs suppressed via enabled=false with disabledByUs, drawn/RestoreAll re-enable, inherited disabled+forced LOD enabled on draw, external-enabled-writer and no-gate forceRenderingOff fallback, external re-enable relinquish; actual RetireEntry/AddCandidate replacement lifecycle and growing/shrinking/zero-threshold UpdateShadowBounds; exact linked/visible/preserved counts, revoked version/admission, duplicate transitions and ShadowLodWrites. Injected post-discovery ShadowGroups, matching proof state and post-drain gate snapshot; PC group discovery, worker draining, GPU rendering and live raid not exercised.";
 }
 finally
 {

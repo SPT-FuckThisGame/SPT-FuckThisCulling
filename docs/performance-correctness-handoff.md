@@ -154,12 +154,53 @@ Per-frame sampled attribution:
 | `CullLights` | 0.25 | 0.19 |
 | `SceneAfterCullingOutputReady` | 0.19 | 0.19 |
 
-Hi-Z currently saves no LOD selection work per frame. Most main-thread time is managed (Mono) code that this native profile does not name. Inclusive buckets overlap and must not be summed.
+Hi-Z currently saves no LOD selection work per frame. Inclusive buckets overlap and must not be summed; the exclusive phase/category breakdown below supersedes the earlier inference that most main-thread time was unnamed managed code.
 
 - **Perf 2: blocked**, P2 partial.
 - **Perf 3: profiled LOD saving of about −0.24 ms/frame, but no frame-time benefit** in a same-session on/off check. See the forced-LOD result below. The setting was default off. The feature was removed on 2026-10-30 and is archived in [`docs/removed/forced-lod-skip.patch`](removed/forced-lod-skip.patch), with a revisit record in [`docs/history.md`](history.md#forced-lod-skip-experiment-2026-10-30-removed).
 - **Perf 4: parked**. Both functions clear 2%, but these are whole-function buckets; native patching targets about 0.19 ms/frame each, not the per-second totals above.
 - **Perf 5: done**. Correctness 1–2 remain blocked.
+
+### Main-thread breakdown (2026-10-30)
+
+Full analysis and per-arm outputs: [`artifacts/main-thread-breakdown/summary.md`](../artifacts/main-thread-breakdown/summary.md). These are **sampled main-thread ms/frame**, not inclusive stack totals or whole-frame latency: every sample belongs to exactly one phase and one leaf category, and rounded cells may not sum exactly.
+
+Capture calibration: pooled `ftc.etl` A1–A4 measures **10.423 ms/frame**, D1–D4 **8.883 ms/frame**; benchmark rates are **79.718 FPS A / 111.693 FPS D** (about **12.544 / 8.953 ms/frame**). The sampling-only `ftc3.etl` clean A1–A2 cross-check measures **9.159 ms/frame** at **84.122 FPS**. Its D arms are excluded because experimental LOD forcing was active. These historical captures differ from the current-session observations of approximately **7 ms D / 8.8 ms A**; **do not rescale** capture results to those timings.
+
+Pooled `ftc.etl` D phase × leaf category, in sampled main-thread ms/frame:
+
+| Phase | Total | Managed JIT | Unity native | Mono runtime | Kernel/wait | Driver | Other |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Rendering / culling | 4.467 | 0.223 | 3.156 | 0.105 | 0.688 | 0.010 | 0.285 |
+| Script Update | 0.972 | 0.559 | 0.230 | 0.083 | 0.093 | 0.000 | 0.007 |
+| Script LateUpdate | 0.703 | 0.238 | 0.224 | 0.049 | 0.176 | 0.000 | 0.016 |
+| GC | 0.652 | 0.000 | 0.000 | 0.626 | 0.026 | 0.000 | 0.000 |
+| Navigation / AI | 0.586 | 0.001 | 0.585 | 0.000 | 0.000 | 0.000 | 0.000 |
+| UI / Canvas | 0.351 | 0.027 | 0.257 | 0.010 | 0.051 | 0.000 | 0.006 |
+| Animation | 0.292 | 0.007 | 0.118 | 0.002 | 0.111 | 0.000 | 0.054 |
+| Particles | 0.277 | 0.000 | 0.164 | 0.000 | 0.108 | 0.000 | 0.005 |
+| FixedUpdate / physics | 0.171 | 0.008 | 0.088 | 0.003 | 0.064 | 0.000 | 0.008 |
+| Director / PreLateUpdate | 0.141 | 0.000 | 0.052 | 0.000 | 0.044 | 0.000 | 0.045 |
+| unattributed | 0.118 | 0.010 | 0.016 | 0.005 | 0.062 | 0.000 | 0.024 |
+| Coroutines | 0.083 | 0.032 | 0.033 | 0.014 | 0.001 | 0.000 | 0.002 |
+| Audio | 0.057 | 0.000 | 0.056 | 0.000 | 0.001 | 0.000 | 0.000 |
+| Input | 0.007 | 0.002 | 0.002 | 0.001 | 0.002 | 0.000 | 0.001 |
+| Presentation / frame end | 0.005 | 0.000 | 0.003 | 0.000 | 0.001 | 0.000 | 0.000 |
+| Time / frame pacing | 0.002 | 0.000 | 0.001 | 0.000 | 0.000 | 0.000 | 0.001 |
+| **Total** | **8.883** | **1.107** | **4.986** | **0.899** | **1.428** | **0.010** | **0.453** |
+
+Rendering/culling accounts for **0.973 of the 1.540 ms/frame A→D sampled-main reduction**. Orthogonal leaf-category totals in D are **4.986 Unity native, 1.107 module-less/JIT, 0.899 Mono runtime, 1.428 kernel/wait, 0.010 graphics driver and 0.453 other modules ms/frame**. A stationary camera with no bots still runs navigation obstacles (`NavMeshManager::UpdateNavMeshObstacles`), UI, particles, animation, GC, coroutines, managed game scripts and native render setup.
+
+The top named native leaves in D are `LODGroupManager::CalculateLODMask` and `LODGroupManager::CalculateLODMasks`, together **0.746 ms/frame D versus 0.727 A**, followed by `RendererScene::SceneAfterCullingOutputReady` (**0.189 D**), `CullLights` (**0.188 D**) and `ujob_wait_for` (**0.167 D / 0.236 A**). These are exclusive leaf costs: LOD-mask computation has not disappeared in D, and inclusive ancestors must not be added to these totals.
+
+Caveats:
+
+- **Kernel/wait is on-CPU sampled execution, not blocked/asleep duration.** It includes kernel-module leaves and named wait/synchronization helpers, plus interrupts, scheduling, signalling and ETW stack collection. The built-in CPU profile visibly samples `EtwpTraceStackWalk`, `EtwpExpandedStackWalk`, `RtlpWalkFrameChain` and `RtlpLookupFunctionEntryForStackWalks`: tracing overhead, not gameplay optimization opportunities. Kernel/wait is **1.527 ms/frame (14.65%) A / 1.428 (16.08%) D** in ftc versus **0.510 (5.56%)** in sampling-only clean A. Tracing overhead and run conditions differ; clean A and ftc D are not a controlled pair. Invalid CLR-event warnings occurred, CPU processing completed, and `AllowLostEvents=true` establishes neither losslessness nor confidence intervals.
+- Busy polling in `ujob_wait_for` or `RtlQueryPerformanceCounter` is not automatically classified as kernel/wait. Inclusive `ujob_wait_for` includes work executed while waiting, not pure wait duration. Most Other time is non-wait ntdll work (**0.410 ms/frame D**). Off-CPU sleeps, GPU/present latency and render-thread time are outside this partition.
+- `managed-jit` is a **module-less present leaf proxy**, not proof of a C# method or ownership; dynamic thunks/unmapped code can share it. Empty stacks are `other:unknown`. Managed method naming requires the **JIT resolver workflow (in progress; see [development.md](development.md))**, using the same still-live captured process and raid/domain; another game launch cannot resolve old JIT addresses. Naming is **leaf/exclusive only; no inclusive managed stacks**, using sampled instruction pointers without a reflection bridge.
+- GC includes collector and barrier/dirty-helper work, not a stop-the-world duration measurement. Mono runtime work remains in its known script/render phase unless a deeper GC helper matches; Unity render-buffer garbage collection is not managed GC.
+- Phases use the innermost matching symbol (first configured regex wins a same-frame tie), not exact Unity Profiler marker boundaries. Remaining unattributed time is **0.146 ms (1.40%) A / 0.118 (1.33%) D** in ftc and **0.084 ms (0.91%)** in clean A; no generic PlayerLoop catch-all hides missing/truncated stacks or unnamed callbacks.
+- This evidence does not name EFT C# methods, assign unnamed managed work to this plugin, or verify the current executable in game. Per-frame denominators use eligible post-warm-up benchmark frames; pooled values sum sample weights and frames rather than averaging arm means.
 
 ### Forced LOD skip result (perf 3)
 
@@ -185,6 +226,95 @@ Three Streets runs at nearly the same pose (within about 1.6 m and a few degrees
   - **Possible explanation (not measured):** the main thread may be waiting on jobs or the render thread, so the LOD time saved could be absorbed elsewhere.
   - **Verdict:** at this pose, the profiled LOD saving produced no measurable frame-time benefit. The setting stays default off.
 
+### Named managed methods (2026-10-30, `ftc4.etl`)
+
+**Setup and resolution:** a Streets matched benchmark (one repeat of 15 s arms) captured with `cpu-sampling.wprp`. JIT addresses were resolved in the same live raid with **Actions → Resolve JIT addresses**: 2,379 of 2,472 addresses mapped, covering 96.1% of module-less main-thread leaf weight. Names cover the leaf method only (exclusive time); there are no managed call stacks. In this run, sampled main-thread time was about **9.4 ms/frame in A1 and 7.7 ms/frame in D1**.
+
+**Top managed methods by exclusive main-thread time (A / D, ms/frame):**
+
+| Method | A | D |
+|---|---|---|
+| `EFT.Interactive.LampSystem:UpdateComponent` | 0.084 | 0.069 |
+| `ComponentSystem<T,TS>:Update` | 0.061 | 0.056 |
+| `FuckThisCulling.NativeCullingManager:ApplyMirror` (with `StepCore`: this plugin's native CullingManager state-mirror loop) | 0.038 | 0.043 |
+| `FuckThisCulling.NativeCullingManager:StepCore` | 0.029 | 0.028 |
+| Harmony-patched `AmbientLight:DrawAnalyticSourceOptimized` (another mod's patch) | 0.034 | 0.036 |
+| `EFT.Interactive.LampController:ManualUpdate` | 0.019 | 0.023 |
+| `EFT.EnvironmentEffect.TriggerGroup:Check` | 0.018 | 0.019 |
+| `AreaLight:PreCull` | 0.021 | 0.013 |
+
+**Full breakdown:** pooled A/D sampled main-thread totals are **9.3237 / 7.7744 ms/frame** (1,672 / 2,505 measured frames). Covering 50% / 80% / 90% of all main-thread time takes **30 / 227 / 584 leaf rows in A** and **32 / 263 / 674 in D**; D has 2,209 distinct leaf rows, with 2.3592 ms/frame (30.35%) below 0.01 ms/frame each. Below PlayerLoop/dispatch, the largest inclusive branches are PlayerRender **5.2315 / 4.2086**, Script Update **1.2879 / 1.0889**, Script LateUpdate **1.0775 / 0.9522**, and navigation **0.6927 / 0.5739 ms/frame** (A / D). These branches include native/runtime/callback work, not only managed leaves. Unity native leaf time totals **5.9470 / 4.8104 ms/frame**, including rendering/culling **3.9660 / 3.1323** and navigation **0.6928 / 0.5751**.
+
+See `artifacts/main-thread-breakdown/ftc4-full/breakdown.md` for reconciliation, coverage and the native-by-phase partition; `leaf-all.csv`, `calltree.{md,csv}` and `phase-top.md` in that directory retain the complete leaf list, inclusive tree and per-phase top 25 plus remainders. The earlier named-leaf tables remain in `artifacts/main-thread-breakdown/ftc4-named/managed-methods.{csv,md}`. Generate the full report with `--full-breakdown --phases tests/analysis/NativeProfile/phases.json --benchmark <runtime.csv>` and optional `--jit-symbols <symbols.tsv>`; unresolved managed leaves remain explicitly unnamed.
+
+### NavMesh obstacle update (2026-10-30)
+
+Question: why does `NavMeshManager::UpdateNavMeshObstacles` cost **0.69 ms/frame in A and 0.57 ms/frame in D** on the main thread (`ftc4.etl`, Streets, no bots, static camera)? Answered by static analysis only. Details are in `artifacts/navmesh-obstacles/{native,managed,native-profile}.md`.
+
+**What Unity does each frame:**
+
+- **The callback runs unconditionally.** Unity's post-script navigation callback (`PreLateUpdateAIUpdatePostScriptRegistrator::Forward`, RVA `0xA49120`) calls the obstacle update every frame. Nothing checks camera movement, agent count or obstacle movement first.
+- **It walks every registered obstacle.** The update is a linear walk over the manager's obstacle records: global at RVA `0x1CFB930`, array at `+0x40`, count at `+0x50`, stride `0x18`. Registration follows the component's enabled/active lifecycle. Carving state, visibility and the presence of agents do not affect it.
+- **Non-carving obstacles are fully refreshed every frame.** For each obstacle with `carving == false`, Unity rebuilds its crowd/local-avoidance shape every frame (world extents, center, axes) and queries physics for its velocity. The unchanged-transform `HasMoved` check only gates carving change detection, not this refresh.
+  - Breakdown in D: `GetWorldExtents` 0.353, `GetWorldCenterAndAxes` 0.082, `PhysicsModule::GetObjectVelocity` 0.077 ms/frame. These cover the `CalculateGlobalRS/SM/Rotation` and `GetWorldScaleLossy` samples.
+  - Stationary carving obstacles skip that refresh but are still scanned and get a velocity query.
+- **No NavMesh carving happens per frame.** `PrepareCarving` contributes about 0.0004 ms/frame. Carving jobs are scheduled only when tile work exists.
+
+**Which EFT objects are obstacles:**
+
+The asset dump covers 247 flattened Streets scenes and 6,288 prefabs; details are in `artifacts/navmesh-obstacles/assets.md` and `agents.md`.
+
+- **All Streets obstacles are door-link carvers.** Streets serializes **2,172** `NavMeshObstacle`s, all enabled, active and `carving = false`. Every one is a `NavMeshDoorLink` carver child under `City_AI`: 724 links, each with a `Carver_Opened`, `Carver_Closed` and `Carver_Breached` child. No physical-door, train or zone obstacles are serialized. All 794 `Door` scripts have no obstacle reference, so `Door.Start` adds none on Streets. All 724 link door IDs match serialized doors (378 shut, 346 open).
+- **Raid start disables all of them.** `BaseLocalGame.Run`, and Fika's host `InitializeBotsSystem`, call `BotsController.Init` even with bots disabled. `RefreshData` runs before the bot-enable handling and ends in `InitCarveStates`. For every matched door, `SetAllCarvers(false)` sets **both `carving = false` and `enabled = false`** on all three carvers. Initially open links then get `carving = true` but stay disabled.
+- **Projected runtime state:**
+  - Normal solo or host raid: **0** registered obstacles.
+  - Path that never initializes the links (for example a Fika joining client, whose startup skips `InitializeBotsSystem`): all **2,172** stay enabled and non-carving, which is exactly the expensive per-frame refresh path.
+- **Carving:** only the open-door link carvers ever carve (346, `carving = true`), and they stay disabled after initialization. Nothing on Streets carves while enabled in a normal raid.
+
+**Does anything use the avoidance obstacles?** No consumer was found.
+
+- **How bots move:** EFT bots follow static NavMesh path corners through `BotMover`/`BotPathController` and EFT's own character controller. They do not use `NavMeshAgent` steering, and crowd avoidance is the only consumer of non-carving obstacles.
+- **Exhaustive IL scan:** 90,657 methods were scanned. The only `NavMeshAgent` API use is a destination getter in an uncalled helper. `BotLocalAvoidance` is EFT's own separate bot-to-bot offset.
+- **Path queries:** 63 `CalculatePath` and 66 `SamplePosition` call sites; only carving obstacles affect these.
+- **Assets:** no agents in Streets scenes. Seven player-prefab agents exist, all disabled.
+- **Consequence:** disabling non-carving obstacles should not change bot movement. Enabling carving would change path queries.
+
+**This plugin:** `src/FuckThisCulling` does not touch NavMesh obstacles, their transforms or `hasChanged`. The cost is EFT content plus Unity behaviour and is independent of Hi-Z.
+
+**Unresolved contradiction:** after normal initialization the projection is 0 registered obstacles, yet the profile shows about 0.57 ms/frame of non-carving crowd refresh (`GetWorldExtents` dominating). Possible explanations: the measured raid took a path that skipped link initialization, the installed content differs from the dump, or obstacles were spawned dynamically. A runtime count resolves this, either the manager count at `0x1CFB930 + 0x50` or a managed census of enabled `NavMeshObstacle` components with their carving flags and owners in a live raid.
+
+**Mod analysis (raid started as a Fika host, 2026-10-30).** Static analysis of all installed plugins; reports are in `artifacts/navmesh-obstacles/mods-{fika,sain,orbit,sweep}.md`.
+
+- **DrakiaXYZ Waypoints 1.9.0 (primary cause): re-enables the link carvers after vanilla disables them.** Its `DoorLinkPatch` postfix on `BotsController.Init` runs for every listed door link, including on Fika hosts with bots disabled. It sets `Carver_Closed.enabled = true` and `carving = (DoorState == Locked)`. Unlocked doors therefore leave an enabled, non-carving closed carver, which is the expensive per-frame refresh path.
+  - For existing links with `ShallTryInteract == false` (all 724 Streets links in the dump), it also calls EFT's `CheckAfterCreatedCarver`, which can re-enable the opened/breached carvers after clearing carving.
+  - It adds custom `NavMeshDoorLink`s (three obstacles each) and switch/exfil blockers that stay enabled with `carving = false`.
+  - `EnableCustomNavmesh = false` does not disable these door patches. The installed config enables Streets navmesh replacement.
+- **ORBIT 2.0.0 adds obstacles but is not the expensive path.** Its unconditional `BotsController.Init` postfix adds a `NavMeshObstacle` to each qualifying minefield/sniper-zone `BoxCollider`, copying the collider's enabled state into both `enabled` and `carving`. It has no duplicate guard. Enabled ones carve, so they skip the crowd refresh once stationary but are still scanned every frame. It does not re-enable door-link obstacles: it shrinks their sizes and toggles `Carver_Closed.carving` only.
+- **No effect found:**
+  - Fika 2.4.4.0: the host path still runs vanilla `BotsController.Init`, `RefreshData` and `SetAllCarvers(false)`, and no Fika patch touches obstacles or carvers.
+  - SAIN, BigBrain, BotDebug, the Bot Placement System and NorvinskIntelligence: no direct obstacle writes or carver-initialization bypass.
+  - Sweep of 71 other managed DLLs, including SPT's own patches and FuckThisLoadingScreen: no obstacle writers.
+- **Remaining check:** the exact runtime count and the share of the 0.57 ms caused by Waypoints are not yet measured. Disabling Waypoints for one Fika-host Streets profile, or counting enabled non-carving obstacles in a live raid, would confirm the attribution. The bot movement analysis above indicates non-carving obstacles have no `NavMeshAgent` consumer, so Waypoints' enabled non-carving closed carvers affect only this per-frame cost.
+
+**Local Waypoints fix (installed 2026-10-30, not yet measured in game).** The clone is `A:/dev/source/SPT-Waypoints`, branch `local-carver-fix` from tag `1.9.0` (commit `d107e6c`), uncommitted. The tag source was verified to match the installed DLL (`artifacts/navmesh-obstacles/waypoints-baseline.md`). Invariant: obstacles Waypoints manages are enabled only while they carve, and every carving decision is preserved.
+
+- **`DoorLinkPatch`:** sets `Carver_Closed.enabled = carving = (DoorState == Locked)`. Custom links get closed `enabled = carving`.
+- **Armed links:** the opened/breached carvers that EFT's `CheckAfterCreatedCarver` enabled are tracked as armed (new `Patches/DoorLinkCarverStatePatch.cs`). They are disabled while idle; the new `NavMeshDoorLink.Carve` postfix re-enables them, and the `CarveOff` and `OnDoorStateChanged` postfixes disable them again. Un-armed links keep vanilla state.
+- **`DoorLinkStateChangePatch`:** lock/unlock now sets `enabled` together with `carving`.
+- **Switch/exfil blocker patches:** set `enabled` together with `carving`.
+- **Closed carvers outside those paths are deliberately not synchronized:** ORBIT's `DoorNavMesh.OpenCarver`/`CloseCarver` toggle only `Carver_Closed.carving` and rely on `enabled` persisting.
+
+- **Build:** `dotnet build DrakiaXYZ-Waypoints.csproj -c Release -p:CustomAfterMicrosoftCommonTargets=<clone>/obj/LocalBuild.targets`. The override resolves the references and disables the csproj pre/post-build install steps. InformationalVersion is `1.9.0-localfix`.
+- **Installed DLL:** SHA-256 `eb61a02a…3619`.
+- **Original DLL:** SHA-256 `8ba81e12…acd7`, backed up under `artifacts/waypoints-backup-20261030-160947/`. To revert, copy the backup back over the installed DLL.
+- **Measured after the fix (`ftc5.etl`, Fika host, Streets, same pose within about 0.4 m, one repeat of 15 s arms, separate session from `ftc4`):**
+  - **NavMesh:** `NavMeshManager::UpdateNavMeshObstacles` fell from 0.691 (A) / 0.574 (D) ms/frame to **0.0006 / 0.0011 ms/frame**. `GetWorldExtents`, `GetWorldCenterAndAxes` and `GetObjectVelocity` no longer appear under it.
+  - **Sampled main thread:** 9.32 → **8.30 ms/frame** (A), 7.77 → **6.66 ms/frame** (D).
+  - **Benchmark main-thread busy p50:** 9.01 → 7.99 ms (A), 7.37 → 6.43 ms (D).
+  - **Frame time p50:** 11.78 → 11.02 ms (A), 7.68 → 7.48 ms (D).
+  - **Caveat:** the main-thread drop (about 1.0–1.1 ms) is larger than the removed obstacle cost (about 0.6–0.7 ms), so part of it is session variation.
+  - **Bot behaviour with the fix:** not yet checked.
+
 ### NativeProfile tooling
 
 The analyzer now restricts symbol loading to `EscapeFromTarkov.exe` and only `UnityPlayer.dll`/`ntdll.dll`/`kernel32.dll`. The unfiltered run fetched **2368 PDBs, 7.9 GB, >20 min**. A **15 GB** trace now takes about **2 min**, of which about **100 s** is TraceProcessor parsing.
@@ -197,9 +327,11 @@ Each procedure needs the game and an authorized raid. Agents do not run them.
    1. In an elevated prompt at the repo root, run `wpr -start tests\analysis\NativeProfile\cpu-sampling.wprp!FtcCpuSampling -filemode`. This profile records only sampled stacks, process/thread and image-load events. The built-in `CPU` profile also records context-switch and ready-thread stacks and produced a 15 GB trace for the 0.2.0 Streets benchmark. Setting **MatchedRepeats** to 1 halves the capture length.
    2. In D-capable raid conditions, run **Actions → Matched A/D benchmark** and let it complete. The capture writes `captures/runtime-<stamp>.csv.arms.csv` beside the benchmark CSV.
    3. Run `wpr -stop <file>.etl`.
-   4. From the repo root, run `dotnet run --project tests/analysis/NativeProfile -c Release -- --etl <file>.etl --arms <runtime-…csv.arms.csv> --buckets tests/analysis/NativeProfile/buckets.json --out artifacts/native-profile`.
+   4. From the repo root, run `dotnet run --project tests/analysis/NativeProfile -c Release -- --etl <file>.etl --arms <runtime-…csv.arms.csv> --benchmark <runtime-…csv> --buckets tests/analysis/NativeProfile/buckets.json --phases tests/analysis/NativeProfile/phases.json --dump-frames 1000 --out artifacts/native-profile`.
 
    The analyzer downloads public symbols into `artifacts/symbols`. It exits 2 on missing inputs or when no arm is eligible, and 3 when UnityPlayer symbols fail to load. Bucket timings are inclusive and overlap, so never sum them. They are sampled CPU attribution, not whole-frame evidence.
+
+   `--phases` loads the symbol-defined phase rules from `tests/analysis/NativeProfile/phases.json`; `--benchmark` supplies measured-frame denominators for ms/frame, `--dump-frames 1000` exports observed frame names for rule discovery, and optional `--arm-mode A` selects only clean A arms (as in the ftc3 cross-check). Phase/category outputs partition samples, unlike overlapping inclusive buckets; managed method naming requires the JIT resolver workflow (in progress; see [development.md](development.md)), with the exported request and its `<request>.weights.csv` companion preserved together: **leaf/exclusive only; no inclusive managed stacks**.
 2. **Startup step costs (perf 6).** After a raid start, collect the `Hi-Z startup step A/B`, `Hi-Z startup timeline` and `Hi-Z startup step costs: [...]` lines from `BepInEx/LogOutput.log`.
 3. **Optic depth source (correctness 3).**
    1. Enable **Instrumentation → Optic depth probe (diagnostic)**.

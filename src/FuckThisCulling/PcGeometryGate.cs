@@ -45,6 +45,9 @@ namespace FuckThisCulling
         private const BindingFlags Fields = BindingFlags.Public | BindingFlags.NonPublic |
                                             BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
         private readonly HashSet<Renderer> details = new HashSet<Renderer>();
+        // Renderers with enabled writers other than PC bake groups/FTC (windows manager, culling-object toggles,
+        // GPU instancing). Hiding them with enabled=false would fight those writers, so they keep forceRenderingOff.
+        private readonly HashSet<Renderer> externalEnabledWriters = new HashSet<Renderer>();
         private readonly HashSet<Renderer> startupHidden = new HashSet<Renderer>();
         private readonly Dictionary<Renderer,bool> desiredVisibility = new Dictionary<Renderer,bool>();
         private readonly HashSet<Renderer> seedSharedMixed = new HashSet<Renderer>();
@@ -153,13 +156,13 @@ namespace FuckThisCulling
         {
             if(IsOff)return;
             preparedLayout=null;preparedCameras=null;preparedSamplers=null;preparedComponents=null;preparedSwitchers=null;
-            preparedGeneration=-1;Owned.Clear();Proxies.Clear();details.Clear();ShadowGroups.Clear();ShadowLods.Clear();
+            preparedGeneration=-1;Owned.Clear();Proxies.Clear();details.Clear();externalEnabledWriters.Clear();ShadowGroups.Clear();ShadowLods.Clear();
             preparedGroups.Clear();preparedLights.Clear();
             desiredVisibility.Clear();seedSharedMixed.Clear();decodeCamera=null;seedWaitStart=double.NaN;desiredSeedRequested=useDesiredSeed=false;
             dynamicGrid.StopObserving();
             mapGroups.Clear();
             preparedSnapshot=null;startupHidden.Clear();
-            Owned.TrimExcess();Proxies.TrimExcess();details.TrimExcess();ShadowLods.TrimExcess();startupHidden.TrimExcess();
+            Owned.TrimExcess();Proxies.TrimExcess();details.TrimExcess();externalEnabledWriters.TrimExcess();ShadowLods.TrimExcess();startupHidden.TrimExcess();
             ShadowGroups.TrimExcess();preparedGroups.TrimExcess();preparedLights.TrimExcess();
         }
 
@@ -250,8 +253,10 @@ namespace FuckThisCulling
 
         private IEnumerator CollectSteps(PerfectCullingCrossSceneGroup[] groups, ScreenDistanceSwitcher[] switchers, Layout layout)
         {
-            Owned.Clear();Proxies.Clear();details.Clear();ShadowGroups.Clear();ShadowLods.Clear();
+            Owned.Clear();Proxies.Clear();details.Clear();externalEnabledWriters.Clear();ShadowGroups.Clear();ShadowLods.Clear();
             preparedGroups.Clear();preparedLights.Clear();
+            // Fill before any detail is added: a detail is never visible to CanDisable without its writer set.
+            var external=CollectExternalEnabledWritersSteps();while(external.MoveNext())yield return null;
             var collected=new HashSet<PerfectCullingBakeGroup>();
             foreach(var component in groups)
             {
@@ -336,6 +341,87 @@ namespace FuckThisCulling
             var work=PrepareTopology();
             while(work.MoveNext()) { }
             Status = $"PC on: owned={Owned.Count}, details={details.Count}, proxies={Proxies.Count}";
+        }
+
+        // True only for PC details (not shadow proxies/ShadowsOnly casters/loot/panes) whose sole enabled writers are
+        // PC's bake groups, which FTC suppresses in D. Everything else must keep forceRenderingOff.
+        internal bool CanDisable(Renderer renderer)=>renderer!=null&&details.Contains(renderer)&&!externalEnabledWriters.Contains(renderer);
+        // Shadow-only proxies/LODs may also hide via enabled=false unless another known writer toggles enabled.
+        internal bool HasExternalEnabledWriter(Renderer renderer)=>renderer!=null&&externalEnabledWriters.Contains(renderer);
+
+        private static Type gpuInstancerPrefabType;
+        private static Type GpuInstancerPrefabType()
+        {
+            if(gpuInstancerPrefabType!=null)return gpuInstancerPrefabType;
+            foreach(var assembly in AppDomain.CurrentDomain.GetAssemblies())
+                try{var type=assembly.GetType("GPUInstancer.GPUInstancerPrefab",false);if(type!=null)return gpuInstancerPrefabType=type;}
+                catch(Exception){}
+            return null;
+        }
+
+        // Windows manager, CullingObject component/GameObject toggles and GPU-instanced prefabs write enabled/active
+        // state outside PC's bake groups, so those renderers are never hidden through enabled.
+        private IEnumerator CollectExternalEnabledWritersSteps()
+        {
+            var buffer=new List<Renderer>();
+            foreach(var meshes in Resources.FindObjectsOfTypeAll<PerfectCullingCrossSceneContentMeshes>())
+            {
+                if(SceneObject(meshes))
+                    foreach(var renderer in meshes.Windows??Array.Empty<Renderer>())
+                        if(SceneObject(renderer))externalEnabledWriters.Add(renderer);
+                yield return null;
+            }
+            foreach(var culling in Resources.FindObjectsOfTypeAll<CullingObject>())
+            {
+                if(SceneObject(culling))
+                {
+                    if(culling._componentsToTurnOff!=null)
+                        foreach(var component in culling._componentsToTurnOff)
+                            if(component is Renderer renderer&&SceneObject(renderer))externalEnabledWriters.Add(renderer);
+                    if(culling._gameObjectsToTurnOff!=null)
+                        foreach(var target in culling._gameObjectsToTurnOff)
+                        {
+                            if(target==null)continue;
+                            target.GetComponentsInChildren<Renderer>(true,buffer);
+                            foreach(var renderer in buffer)if(SceneObject(renderer))externalEnabledWriters.Add(renderer);
+                            yield return null;
+                        }
+                }
+                yield return null;
+            }
+            // DisablerCullingObjectBase has no lists; DisablerCullingObject (its only subclass with them) toggles the same way.
+            foreach(var disabler in Resources.FindObjectsOfTypeAll<DisablerCullingObject>())
+            {
+                if(SceneObject(disabler))
+                {
+                    if(disabler._componentsToTurnOff!=null)
+                        foreach(var component in disabler._componentsToTurnOff)
+                            if(component is Renderer renderer&&SceneObject(renderer))externalEnabledWriters.Add(renderer);
+                    if(disabler._compsToTurnOffWhoIgnoreInversedColliders!=null)
+                        foreach(var component in disabler._compsToTurnOffWhoIgnoreInversedColliders)
+                            if(component is Renderer renderer&&SceneObject(renderer))externalEnabledWriters.Add(renderer);
+                    if(disabler._gameObjectsToTurnOff!=null)
+                        foreach(var target in disabler._gameObjectsToTurnOff)
+                        {
+                            if(target==null)continue;
+                            target.GetComponentsInChildren<Renderer>(true,buffer);
+                            foreach(var renderer in buffer)if(SceneObject(renderer))externalEnabledWriters.Add(renderer);
+                            yield return null;
+                        }
+                }
+                yield return null;
+            }
+            var prefabType=GpuInstancerPrefabType();
+            if(prefabType==null)yield break;
+            foreach(var item in Resources.FindObjectsOfTypeAll(prefabType))
+            {
+                if(item is Component prefab&&SceneObject(prefab))
+                {
+                    prefab.GetComponentsInChildren<Renderer>(true,buffer);
+                    foreach(var renderer in buffer)if(SceneObject(renderer))externalEnabledWriters.Add(renderer);
+                }
+                yield return null;
+            }
         }
 
         internal IEnumerator PrepareTopology()
@@ -858,6 +944,8 @@ namespace FuckThisCulling
                     // Never reveal PC hides at handoff; the first complete Hi-Z snapshot reveals
                     // visible/uncertain details immediately without a cap (brief pop-in accepted).
                     // Hidden occluders only remove depth, so retaining stale hides is conservative.
+                    // Desired-only seeds of PC details use PC's own enabled=false (renderer leaves Unity's cull scene);
+                    // details with other enabled writers keep forceRenderingOff. Engine ShadowsOnly preservation applies after the claim.
                     bool hidden=applied||desired;
                     if(keepVisibility&&hidden)
                     {
@@ -868,6 +956,7 @@ namespace FuckThisCulling
                             if(renderer.enabled!=original.Enabled)renderer.enabled=original.Enabled;
                             if(renderer.forceRenderingOff!=original.Forced)renderer.forceRenderingOff=original.Forced;
                         }
+                        else if(CanDisable(renderer)){if(renderer.enabled)renderer.enabled=false;}
                         else if(!renderer.forceRenderingOff)renderer.forceRenderingOff=true;
                         seedHidden++;
                         startupHidden.Add(renderer);

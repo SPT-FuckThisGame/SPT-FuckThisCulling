@@ -363,7 +363,7 @@ namespace FuckThisCulling
                 }
                 // Raid/world transitions, not absorbable topology mutations, own teardown.
                 bool ended=!TryLiveRaid(out _,out var raidStatus)||(raidStatus!=GameStatus.Running&&raidStatus!=GameStatus.Started);
-                if(current!=world||dead&&preparation!=null||ended&&(engine!=null||gate.IsOff||gate.HasCensusHandoffHistory)){Reset("World/raid ended; vanilla until the next raid",false);gate.ClearCensusHandoffHistory();world=current;}
+                if(current!=world||dead&&preparation!=null||ended&&(engine!=null||gate.IsOff||gate.HasCensusHandoffHistory)){InvalidateJitResolution();Reset("World/raid ended; vanilla until the next raid",false);gate.ClearCensusHandoffHistory();world=current;}
                 if(engine!=null&&(!engine.Invalid||engine.CameraLayoutInvalid)&&TryPreparationCamera(out var gameplay)&&!engine.PreparedCameraMatches(gameplay))
                 {
                     LogStartupPhaseRestart(engine.PreparedCameraObjectMatches(gameplay)?"gameplay camera layout":"gameplay camera replacement",
@@ -447,19 +447,21 @@ namespace FuckThisCulling
         static bool LocationScenePath(Scene scene)=>scene.path.Replace('\\','/').IndexOf("/Locations/",StringComparison.OrdinalIgnoreCase)>=0;
         void SceneUnloaded(Scene scene)
         {
-            if(LocationScenePath(scene)){Reset("Locations scene unloaded: "+scene.path,false);gate.ClearCensusHandoffHistory();}
+            if(LocationScenePath(scene)){InvalidateJitResolution();Reset("Locations scene unloaded: "+scene.path,false);gate.ClearCensusHandoffHistory();}
         }
         void SceneLoaded(Scene scene,LoadSceneMode mode)
         {
             if(!LocationScenePath(scene))return;
+            InvalidateJitResolution();
             Reset("Locations scene loaded: "+scene.path,false);
             gate.ClearCensusHandoffHistory();
             PcGeometryGate.TopologyChanged();
         }
-        void OnDisable(){shadowExperiment?.Stop("plugin disabled");ReleaseOverlay();benchmark?.Stop();Reset("Plugin disabled; vanilla Perfect Culling",false);}
+        void OnDisable(){InvalidateJitResolution();shadowExperiment?.Stop("plugin disabled");ReleaseOverlay();benchmark?.Stop();Reset("Plugin disabled; vanilla Perfect Culling",false);}
         void OnDestroy()
         {
             if(shuttingDown)return;shuttingDown=true;shadowExperiment?.Stop("plugin destroyed");ReleaseOverlay();
+            InvalidateJitResolution();
             try { NativeCullingManager.Uninstall(); }
             catch(Exception error){Logger.LogWarning("Native CullingManager unpatch failed: "+error.Message);}
             SceneManager.sceneUnloaded-=SceneUnloaded;SceneManager.sceneLoaded-=SceneLoaded;

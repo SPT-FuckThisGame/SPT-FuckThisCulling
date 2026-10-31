@@ -16,7 +16,7 @@ namespace FuckThisCulling
             public bool? IsAdvanced;
             public int Order;
         }
-        enum ControlAction { None, Freeze, Csv, Trace, Census, ShadowExperiment, MatchedBenchmark }
+        enum ControlAction { None, Freeze, Csv, Trace, Census, ShadowExperiment, MatchedBenchmark, ResolveJitAddresses }
         ConfigEntry<bool> hiZSetting;
         ConfigEntry<bool> debugSetting;
         bool previousDebug;
@@ -26,7 +26,7 @@ namespace FuckThisCulling
         {
             hiZSetting=Config.Bind("Controls","EnableHiZCulling",true,SettingDescription(CullingCategory,"Enable HiZ culling",100,"Replace Perfect Culling geometry visibility with Hi-Z culling; this choice is saved and starts automatically once a raid has started. Ending the raid returns to vanilla visibility, and a runtime failure turns this setting off."));
             Config.Bind("Controls","Status","",SettingDescription(CullingCategory,"Status",90,"Current Hi-Z state, depth mapping and latest action result. Check here when culling is waiting to start or an action fails.",drawer:_=>GUILayout.Label("Hi-Z culling: "+(SuppressionMode?"on":hiZSetting.Value?"enabled; waiting for a started raid":"off")+"\nDepth Y: "+(FlipDepthY.Value?"flipped (test)":"original")+"\n"+notice)));
-            Config.Bind("Controls","Actions","",SettingDescription(CullingCategory,"Actions",80,"Freeze or resume visibility, record frame timings, capture renderer changes or export a culling census. Buttons run once on the next game update; captures add measurement overhead.",drawer:_=>DrawActionMenu()));
+            Config.Bind("Controls","Actions","",SettingDescription(CullingCategory,"Actions",80,"Freeze or resume visibility, record frame timings, capture renderer changes, export a culling census or resolve captured JIT addresses. Buttons run once on the next game update; diagnostics add measurement overhead.",drawer:_=>DrawActionMenu()));
             ShadowScope=Config.Bind("Controls","ShadowExperimentScope",ShadowExperimentScope.OutsideCameraFrustumAtClick,SettingDescription(CullingCategory,"Shadow experiment scope",75,"All suppresses every eligible ShadowsOnly caster; OutsideCameraFrustumAtClick snapshots only casters fully outside the FPS Camera frustum at the click. Scope changes apply on the next start. Visual-breaking upper-bound probe, vanilla mode A only."));
         }
         void DrawActionMenu()
@@ -37,6 +37,7 @@ namespace FuckThisCulling
             if(GUILayout.Button(benchmark.MatchedActive?"Stop matched A/D benchmark":"Matched A/D benchmark"))pendingAction=ControlAction.MatchedBenchmark;
             if(GUILayout.Button(engine?.TraceActive==true?"Save renderer trace now":"Capture renderer churn (128 queries)"))pendingAction=ControlAction.Trace;
             if(GUILayout.Button("Export culling census"))pendingAction=ControlAction.Census;
+            if(GUILayout.Button("Resolve JIT addresses (diagnostic)"))pendingAction=ControlAction.ResolveJitAddresses;
             if(GUILayout.Button(shadowExperiment?.Active==true?"Stop shadow experiment and restore casters":"Shadow experiment: suppress ShadowsOnly casters"))pendingAction=ControlAction.ShadowExperiment;
             GUILayout.EndVertical();
         }
@@ -76,7 +77,9 @@ namespace FuckThisCulling
                     else Report(TryPreparationCamera(out var censusCamera)?VisibilityEngine.ExportCullingCensus(this,gate,censusCamera):"Culling census needs an active FPS camera");
                     break;
                 case ControlAction.ShadowExperiment:ToggleShadowExperiment();break;
+                case ControlAction.ResolveJitAddresses:jitResolveRequested=true;break;
             }
+            AdvanceJitAddressResolution();
         }
         // The matched driver changes the saved checkbox, leaving preparation,
         // handoff and restoration on the exact same path as the normal toggle.

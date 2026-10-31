@@ -47,6 +47,31 @@ try
     Set(keep,"_typedValue",true);Call(engine,"Hide",0);renderer.enabled=false;Call(engine,"RestoreAll");Check(!renderer.enabled,"external disable preserved during restore");renderer.enabled=true;
     Call(engine,"Hide",0);renderer.forceRenderingOff=true;Call(engine,"RestoreAll");Check(renderer.forceRenderingOff,"external force flag preserved during ShadowsOnly ownership");renderer.forceRenderingOff=false;
     Check(((List<int>)Get(engine,"owned")).Count==0&&((int[])Get(engine,"Suppressed"))[1]==0,"ownership empty after restoration");
+    // PC details FTC hides use PC's own enabled=false (off Unity's culling scene) unless ShadowsOnly preservation or another known enabled writer applies.
+    var gateType=assembly.GetType("FuckThisCulling.PcGeometryGate",true);var gate=Activator.CreateInstance(gateType,true);
+    var gateDetails=(HashSet<Renderer>)Get(gate,"details");var gateExternal=(HashSet<Renderer>)Get(gate,"externalEnabledWriters");
+    var shadowOn=UnityEngine.Rendering.ShadowCastingMode.On;
+    Set(engine,"pc",gate);Set(keep,"_typedValue",false);renderer.enabled=true;renderer.forceRenderingOff=false;renderer.shadowCastingMode=shadowOn;
+    Check(!(bool)Call(gate,"CanDisable",renderer)&&!(bool)Call(gate,"CanDisable",(Renderer)null),"CanDisable rejects renderers outside PC details and null");
+    gateDetails.Add(renderer);Set(entry,"pc",true);Check((bool)Call(gate,"CanDisable",renderer),"CanDisable accepts a PC detail without external enabled writers");
+    long pcWrites=(long)Get(engine,"StateWrites");Call(engine,"Hide",0);
+    Check((bool)Get(entry,"owned")&&!renderer.enabled&&!renderer.forceRenderingOff&&(bool)Get(entry,"disabledHide")&&renderer.shadowCastingMode==shadowOn,"PC detail hides with enabled=false and no force-off");
+    Check((long)Get(engine,"StateWrites")==pcWrites+1&&Pixels()==0,"disabled PC detail is one write and removes colour output");
+    Call(engine,"RestoreAll");Check(renderer.enabled&&!renderer.forceRenderingOff&&!(bool)Get(entry,"disabledHide")&&!(bool)Get(entry,"owned"),"restore re-enables disabled PC detail and clears the flag");
+    Check((long)Get(engine,"StateWrites")==pcWrites+2&&Pixels()==visiblePixels,"PC detail restore is one write and colour output returns");
+    Call(engine,"Hide",0);renderer.enabled=true;pcWrites=(long)Get(engine,"StateWrites");Call(engine,"RestoreAll");
+    Check(renderer.enabled&&!renderer.forceRenderingOff&&!(bool)Get(entry,"disabledHide")&&!(bool)Get(entry,"owned"),"externally re-enabled PC detail is relinquished, not disabled again");
+    Check((long)Get(engine,"StateWrites")==pcWrites&&((List<int>)Get(engine,"owned")).Count==0,"relinquished PC detail restore performs no writes");
+    gateExternal.Add(renderer);Check(!(bool)Call(gate,"CanDisable",renderer),"CanDisable rejects PC detail with a known external enabled writer");
+    Call(engine,"Hide",0);Check((bool)Get(entry,"owned")&&renderer.enabled&&renderer.forceRenderingOff&&!(bool)Get(entry,"disabledHide"),"externally written PC detail keeps forceRenderingOff hide");
+    Call(engine,"RestoreAll");Check(renderer.enabled&&!renderer.forceRenderingOff,"force-off hide of externally written PC detail restores");gateExternal.Remove(renderer);
+    gateDetails.Remove(renderer);Check(!(bool)Call(gate,"CanDisable",renderer),"CanDisable rejects renderer removed from PC details");
+    Call(engine,"Hide",0);Check(renderer.enabled&&renderer.forceRenderingOff&&!(bool)Get(entry,"disabledHide"),"PC-flagged entry outside gate details keeps forceRenderingOff");Call(engine,"RestoreAll");
+    Set(entry,"pc",false);Call(engine,"Hide",0);Check(renderer.enabled&&renderer.forceRenderingOff&&!(bool)Get(entry,"disabledHide"),"non-PC renderer keeps forceRenderingOff");Call(engine,"RestoreAll");Check(renderer.enabled&&!renderer.forceRenderingOff,"non-PC force-off restores");
+    gateDetails.Add(renderer);Set(entry,"pc",true);Set(keep,"_typedValue",true);renderer.shadowCastingMode=shadowOn;
+    Call(engine,"Hide",0);Check((bool)Get(entry,"owned")&&renderer.enabled&&!renderer.forceRenderingOff&&!(bool)Get(entry,"disabledHide")&&renderer.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly,"shadow-preserving PC detail uses ShadowsOnly, not enabled=false");
+    Call(engine,"RestoreAll");Check(renderer.enabled&&!renderer.forceRenderingOff&&renderer.shadowCastingMode==shadowOn,"ShadowsOnly PC detail restores");
+    gateDetails.Clear();Set(entry,"pc",false);Set(engine,"pc",null);
     Set(engine,"width",64);Set(engine,"height",64);Set(engine,"mask",camera.cullingMask);Set(engine,"generation",1);
     var slot=Activator.CreateInstance(engineType.GetNestedType("Slot",BindingFlags.NonPublic),true);Set(slot,"frame",Time.frameCount);Set(slot,"generation",1);Set(slot,"position",camera.transform.position);Set(slot,"rotation",camera.transform.rotation);Set(slot,"projection",camera.projectionMatrix);
     Check((string)Call(engine,"Stale",slot,camera)=="","current pose accepted");
@@ -55,7 +80,7 @@ try
     camera.transform.rotation=Quaternion.Euler(0,90,0);Check((string)Call(engine,"Stale",slot,camera)=="rotation/cut","rotation cut rejected");camera.transform.rotation=(Quaternion)Get(slot,"rotation");
     camera.fieldOfView=20;Check((string)Call(engine,"Stale",slot,camera)=="projection","FOV change rejected");camera.fieldOfView=60;
     Set(slot,"frame",Time.frameCount-7);Check((string)Call(engine,"Stale",slot,camera)=="age","old frame rejected");
-    var result=$"OWNERSHIP_FIXTURE_PASS assertions={assertions}, baselinePixels={visiblePixels}, shadowsOnlyPixels={shadowOnlyPixels}; actual built Hide/RestoreAll/Stale methods, no gameplay hooks. Camera colour output verified; live draw counts/shadow reception remain unverified.";
+    var result=$"OWNERSHIP_FIXTURE_PASS assertions={assertions}, baselinePixels={visiblePixels}, shadowsOnlyPixels={shadowOnlyPixels}; actual built Hide/RestoreAll/Stale methods and PcGeometryGate.CanDisable, no gameplay hooks. PC details hide with enabled=false (restore, relinquish on external re-enable, force-off for external enabled writers/non-PC, ShadowsOnly when shadows are preserved). Camera colour output verified; live draw counts/shadow reception remain unverified.";
     System.IO.File.WriteAllText("@@OUT@@/ownership-fixture.txt",result);return result;
 }
 finally{Call(engine,"RestoreAll");camera.targetTexture=null;rt.Release();Object.DestroyImmediate(rt);Object.DestroyImmediate(cameraObject);Object.DestroyImmediate(cube);Object.DestroyImmediate(material);}

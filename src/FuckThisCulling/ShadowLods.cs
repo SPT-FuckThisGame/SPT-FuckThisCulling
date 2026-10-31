@@ -25,6 +25,8 @@ namespace FuckThisCulling
             internal Renderer renderer;
             internal int drawGroups;
             internal bool suppressed, sibling;
+            // We wrote enabled=false (no external enabled writer); undone only while it is still false.
+            internal bool disabledByUs;
             internal bool handoffBaselineCaptured,handoffEligible;
         }
 
@@ -33,7 +35,7 @@ namespace FuckThisCulling
         Dictionary<MeshRenderer, ShadowLodState> siblingShadowProxies;
         Dictionary<Transform, ShadowGroupState> siblingShadowGroups;
         ShadowGroupState siblingRootShadowGroup;
-        internal int SiblingShadowGroups, SiblingShadowProxies, SiblingShadowSuppressed;
+        internal int SiblingShadowGroups, SiblingShadowProxies, SiblingShadowSuppressed, SiblingShadowDisabled;
         internal int ShadowLodGroups, ShadowLodsSuppressed;
         internal long ShadowLodWrites;
         bool shadowTopologyPreparing;
@@ -333,9 +335,38 @@ namespace FuckThisCulling
             // Normally entry restoration already flips every linked group.
             // Explicitly cover partial initialization/failure as these renderers
             // are deliberately absent from the PC gate's restoration snapshot.
-            if (SiblingShadowSuppressed == 0 || siblingShadowGroups == null) return;
-            foreach (var group in siblingShadowGroups.Values) SetShadowGroupSuppressed(group, false);
-            if (siblingRootShadowGroup != null) SetShadowGroupSuppressed(siblingRootShadowGroup, false);
+            if (SiblingShadowSuppressed != 0 && siblingShadowGroups != null)
+            {
+                foreach (var group in siblingShadowGroups.Values) SetShadowGroupSuppressed(group, false);
+                if (siblingRootShadowGroup != null) SetShadowGroupSuppressed(siblingRootShadowGroup, false);
+            }
+            // Group counters are reset by a membership rebuild and WriteShadowLod is inert while the topology
+            // is preparing, so sweep our own disables directly: exactly once, and only if still disabled.
+            if (SiblingShadowDisabled == 0 || siblingShadowProxies == null) return;
+            foreach (var state in siblingShadowProxies.Values)
+            {
+                if (!state.disabledByUs) continue;
+                SetShadowDisabledByUs(state, false);
+                var renderer = state.renderer;
+                if (renderer != null && !renderer.enabled)
+                {
+                    renderer.enabled = true;
+                    CountShadowWrite();
+                }
+            }
+        }
+
+        void SetShadowDisabledByUs(ShadowLodState state, bool value)
+        {
+            if (state.disabledByUs == value) return;
+            state.disabledByUs = value;
+            if (state.sibling) SiblingShadowDisabled += value ? 1 : -1;
+        }
+
+        void CountShadowWrite()
+        {
+            ShadowLodWrites++; StateWrites++;
+            Metrics?.Add(RuntimeMetrics.Counter.ShadowWrites);
         }
 
         void WriteShadowLod(ShadowLodState state)
@@ -343,19 +374,55 @@ namespace FuckThisCulling
             if(shadowTopologyPreparing)return;
             var renderer = state.renderer;
             if (renderer == null) return;
-            // Force off before any enable; draw requests remove force-off before
-            // enabling inherited PC-disabled shadow LODs. No colour geometry is involved.
-            if (renderer.forceRenderingOff != state.suppressed)
+            if (state.suppressed)
             {
-                renderer.forceRenderingOff = state.suppressed;
-                ShadowLodWrites++; StateWrites++;
-                Metrics?.Add(RuntimeMetrics.Counter.ShadowWrites);
+                // Shadow-only renderers without another enabled writer leave Unity's cull scene via enabled=false
+                // (forceRenderingOff keeps them registered and walked by every shadow cull); others keep force-off.
+                if (pc != null && !pc.HasExternalEnabledWriter(renderer))
+                {
+                    if (state.disabledByUs)
+                    {
+                        // Someone else re-enabled it while suppressed: relinquish, never rewrite enabled=false.
+                        if (renderer.enabled)
+                        {
+                            SetShadowDisabledByUs(state, false);
+                            if (state.sibling) state.renderer = null;
+                        }
+                    }
+                    else if (renderer.enabled)
+                    {
+                        renderer.enabled = false;
+                        SetShadowDisabledByUs(state, true);
+                        CountShadowWrite();
+                    }
+                    return;
+                }
+                if (!renderer.forceRenderingOff)
+                {
+                    renderer.forceRenderingOff = true;
+                    CountShadowWrite();
+                }
+                // An external writer now exists for a renderer we disabled: hand enabled back, keep the force-off path.
+                if (state.disabledByUs)
+                {
+                    SetShadowDisabledByUs(state, false);
+                    if (!renderer.enabled) { renderer.enabled = true; CountShadowWrite(); }
+                }
+                return;
             }
-            if (!state.sibling && !state.suppressed && !renderer.enabled)
+            // Draw requests remove force-off before enabling (our own enabled=false, or an inherited PC-disabled
+            // shadow LOD). No colour geometry is involved.
+            if (renderer.forceRenderingOff)
+            {
+                renderer.forceRenderingOff = false;
+                CountShadowWrite();
+            }
+            bool wasDisabledByUs = state.disabledByUs;
+            if (wasDisabledByUs) SetShadowDisabledByUs(state, false);
+            if ((wasDisabledByUs || !state.sibling) && !renderer.enabled)
             {
                 renderer.enabled = true;
-                ShadowLodWrites++; StateWrites++;
-                Metrics?.Add(RuntimeMetrics.Counter.ShadowWrites);
+                CountShadowWrite();
             }
         }
 
@@ -371,7 +438,8 @@ namespace FuckThisCulling
             if(preparedShadowStates==null)yield break;
             foreach(var state in preparedShadowStates)
             {
-                if(state.sibling&&state.renderer!=null&&
+                // A sibling we disabled is known-eligible; never classify our own enabled=false as an external hide.
+                if(state.sibling&&state.renderer!=null&&!state.disabledByUs&&
                     (state.handoffBaselineCaptured?!state.handoffEligible:!state.renderer.enabled||state.renderer.forceRenderingOff))
                 {
                     state.renderer=null;

@@ -8,8 +8,8 @@ namespace FuckThisCulling
 {
     internal sealed partial class PcGeometryGate
     {
-        // Captured only with native static writers paused. A disabled LODGroup stops
-        // Unity's level selection; renderer forceRenderingOff remains Hi-Z's hide flag.
+        // Captured only with native static writers paused. A disabled LODGroup stops Unity's level selection;
+        // renderer hides are independent: CanDisable PC details hide via enabled=false, all other renderers via forceRenderingOff.
         readonly Dictionary<LODGroup,bool> lodGroupOriginals=new Dictionary<LODGroup,bool>();
         readonly HashSet<LODGroup> writtenLodGroups=new HashSet<LODGroup>();
         int restoredLodGroups,relinquishedLodGroups,destroyedLodGroups;

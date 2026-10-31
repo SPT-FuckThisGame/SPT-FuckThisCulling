@@ -16,6 +16,8 @@ namespace FuckThisCulling
         {
             internal MeshRenderer renderer; internal Matrix4x4 matrix; internal byte kind; internal bool pc,proxy,owned;
             internal bool oldForce; internal ShadowCastingMode oldShadow,appliedShadow; internal int ownedIndex;
+            // This owned hide was applied by FTC writing enabled=false (PC detail with no other enabled writer): removes the renderer from Unity's cull scene, unlike forceRenderingOff.
+            internal bool disabledHide;
             internal bool desired,retry,sky,waiting,admitted; internal int desiredIndex,retryIndex,waitingIndex,occludedSamples;
             internal bool pending;internal int pendingPrevious=-1,pendingNext=-1,pendingGeneration,pendingVersion,version=1;
             internal float nextStatusCheck;
@@ -529,9 +531,11 @@ namespace FuckThisCulling
                 RestoreStartupFlags(e,r);
                 // Relinquish a property if another owner has changed it in the meantime.
                 if(r.shadowCastingMode==e.appliedShadow&&e.appliedShadow!=e.oldShadow){r.shadowCastingMode=e.oldShadow;StateWrites++;}
-                if(!e.oldForce&&r.forceRenderingOff&&e.appliedShadow==e.oldShadow){r.forceRenderingOff=false;StateWrites++;}
+                // A disabled hide never wrote forceRenderingOff; undo only our own enabled=false, relinquish if someone re-enabled it.
+                if(e.disabledHide){if(!r.enabled){r.enabled=true;StateWrites++;}}
+                else if(!e.oldForce&&r.forceRenderingOff&&e.appliedShadow==e.oldShadow){r.forceRenderingOff=false;StateWrites++;}
             }
-            e.owned=false;SyncHeldBit(index);
+            e.disabledHide=false;e.owned=false;SyncHeldBit(index);
             auditStudy?.Change(e,6);
             ShadowOwnershipChanged(e,false);
             if(deltaCache!=null&&deltaCache.GetRawState(index)==3)e.admitted=false;
@@ -701,6 +705,9 @@ namespace FuckThisCulling
             e.oldForce=false;e.oldShadow=r.shadowCastingMode;
             if(PreserveEntryShadows(e)&&e.oldShadow!=ShadowCastingMode.Off&&e.oldShadow!=ShadowCastingMode.ShadowsOnly)
             {e.appliedShadow=ShadowCastingMode.ShadowsOnly;r.shadowCastingMode=e.appliedShadow;}
+            // PC details that nothing else re-enables hide with PC's own mechanism (enabled=false leaves Unity's cull scene);
+            // everything else (loot, panes, movables, ShadowsOnly-preserved details) keeps forceRenderingOff/ShadowsOnly.
+            else if(e.pc&&pc!=null&&pc.CanDisable(r)){e.appliedShadow=e.oldShadow;r.enabled=false;e.disabledHide=true;}
             else{e.appliedShadow=e.oldShadow;r.forceRenderingOff=true;}
             StateWrites++;e.owned=true;SyncHeldBit(index);deltaCache?.SetOwned(index,true);e.ownedIndex=owned.Count;owned.Add(index);Suppressed[e.kind]++;HideTransitions++;
             auditStudy?.Change(e,5);

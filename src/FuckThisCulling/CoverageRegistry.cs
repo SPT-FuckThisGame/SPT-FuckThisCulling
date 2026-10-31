@@ -200,7 +200,9 @@ namespace FuckThisCulling
             if(e.loot==null&&e.interactive==null&&e.window==null&&
                 (e.body!=null||e.animator!=null||e.animation!=null)){metrics?.Add(RuntimeMetrics.Counter.CoverageUnknownDriver);return AuditReason.UnknownDriver;}
             if(e.kind==2&&nativeGlassActive){metrics?.Add(RuntimeMetrics.Counter.CoverageNativeGlass);return AuditReason.NativeGlass;}
-            if(e.window!=null&&(!host.CullWindows.Value||e.window.IsDamaged||e.window.BrakeByDefault||e.window.Renderer!=e.renderer)){metrics?.Add(RuntimeMetrics.Counter.CoverageWindow);return AuditReason.Window;}
+            // WindowBreaker mutates only its own Renderer and spawns pieces after damage; sibling panes under
+            // the same intact owner are untouched and restore with the owner before any break.
+            if(e.window!=null&&(!host.CullWindows.Value||e.window.IsDamaged||e.window.BrakeByDefault)){metrics?.Add(RuntimeMetrics.Counter.CoverageWindow);return AuditReason.Window;}
             if(e.loot!=null&&(!host.CullLoot.Value||e.loot.IsPhysicsOn||e.loot.RigidBody!=null||e.loot.Platform!=null||e.loot.GetType().Name=="Corpse")){metrics?.Add(RuntimeMetrics.Counter.CoverageLoot);return AuditReason.Loot;}
             if(e.dynamic&&e.loot==null&&e.window==null&&!host.CullMovables.Value){metrics?.Add(RuntimeMetrics.Counter.CoverageMovable);return AuditReason.Movable;}
             return AuditReason.Eligible;
@@ -210,7 +212,8 @@ namespace FuckThisCulling
             uint tag=e.kind;
             if(e.decal)tag|=1024u;
             if(smallDistanceEnabled&&b.extents.magnitude*2<=smallDiameter)tag|=256;
-            bool visibleCandidate=EligibleNow(e)&&(!e.dynamic||e.startupCandidate||pc?.HasRetainedHidden(e.renderer)==true||e.renderer.enabled&&(e.owned||!e.renderer.forceRenderingOff));
+            // An owned entry stays a candidate whatever its flags: our own hide may be enabled=false.
+            bool visibleCandidate=EligibleNow(e)&&(!e.dynamic||e.startupCandidate||e.owned||pc?.HasRetainedHidden(e.renderer)==true||e.renderer.enabled&&!e.renderer.forceRenderingOff);
             float staticPadding=boxSettingsCaptured?staticBoxPadding:host.StaticBoundsPadding?.Value??-1;
             bool useStaticPadding=staticPadding>=0&&!e.dynamic&&(e.kind==0||e.kind==2);
             if(useStaticPadding)tag|=512;

@@ -1,0 +1,17 @@
+[
+  { "name": "Script Update", "pattern": "ScriptRunBehaviourUpdate|BaseBehaviourManager::CommonUpdate<BehaviourManager>" },
+  { "name": "Script LateUpdate", "pattern": "ScriptRunBehaviourLateUpdate|BaseBehaviourManager::CommonUpdate<LateBehaviourManager>" },
+  { "name": "FixedUpdate / physics", "pattern": "FixedUpdate|BaseBehaviourManager::CommonUpdate<FixedBehaviourManager>|PhysicsManager::(Simulate|FixedUpdate|Update|SyncTransforms)|Physics::Simulate|PhysicsSimulation" },
+  { "name": "Animation", "pattern": "Animator::(UpdateAvatars|FireBehaviours)|AnimationManager::|DirectorUpdateAnimation|AnimationUpdate|Animation::.*Job|PostLateUpdateUpdateAllSkinnedMeshes|SkinnedMeshRenderer::UpdateSkinnedMeshes|SpeedTreeWindManager::Update" },
+  { "name": "Navigation / AI", "pattern": "PreLateUpdateAIUpdatePostScript|NavMeshManager::Update" },
+  { "name": "Director / PreLateUpdate", "pattern": "DirectorManager::|DirectorUpdate|PreLateUpdate" },
+  { "name": "UI / Canvas", "pattern": "CanvasManager::|Canvas::UpdateCanvasRectTransform|UI::RectTransform::UpdateIfTransformDispatchIsDirty|UpdateCanvasRectTransformRegistrator|PlayerUpdateCanvases|GUIManager::(DoGUIEvent|Repaint)|RenderOverlays" },
+  { "name": "Particles", "pattern": "ParticleSystem::(BeginUpdate|UpdateAll|EndUpdate|RendererCullingOutputReady)|ParticleSystemGeometryJob::ScheduleJobs|ParticleSystemBeginUpdateAll|ParticleSystemEndUpdateAll" },
+  { "name": "Audio", "pattern": "AudioModule::Update|AudioManager::Update|UpdateAudio" },
+  { "name": "GC", "pattern": "^GarbageCollect|GarbageCollector::|ScriptingGC::|mono_gc_|GC_(collect|mark|sweep|finish|reclaim|dirty|write_barrier)|sgen_.*(collect|gc)" },
+  { "name": "Presentation / frame end", "pattern": "WaitForPresent|PresentFrame|GfxDevice.*::Present|PostLateUpdate.*(Present|FinishFrameRendering|FrameComplete)|WaitForLastPresentationAndUpdateTime" },
+  { "name": "Coroutines", "pattern": "Coroutine::Run|DelayedCallManager::Update|ScriptRunDelayed|FinishFrameRendering.*Delayed" },
+  { "name": "Input", "pattern": "InputManager::Update|NewInputUpdate|UpdateInputManager|ProcessEvents|SendMouseEvents|^InputUpdate$|win::Input::Process" },
+  { "name": "Time / frame pacing", "pattern": "TimeManager::|WaitForTargetFPS|PlayerUpdateTime|UpdateTime|FrameTimingManager::|InitializationProfilerStartFrame|EndMainLoop|ExecuteTimeUpdate" },
+  { "name": "Rendering / culling", "pattern": "PlayerRender|RenderManager::|Camera::(CustomRender|CustomCull|Render|PrepareLODCullingData)|CullScene|DoRenderLoop|DoDeferredRenderLoop|RenderImageFilters|RendererUpdateManager::UpdateAll|RendererNotifyInvisibleRegistrator|EarlyUpdateUpdateAsyncReadbackManager|FrameEventsOnBeforeRenderCallback" }
+]

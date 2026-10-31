@@ -201,8 +201,9 @@ try
     for(int i=0;i<siblingProxies.Count;i++)
     {
         var renderer=siblingProxies[i];var state=siblingMembership[renderer];
-        Check(renderer.enabled&&renderer.forceRenderingOff==(i==1)&&renderer.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly,"runtime sibling initialization produces actual drawn/suppressed ShadowsOnly flags");
-        Check((bool)Get(state,"sibling")&&(bool)Get(state,"suppressed")==(i==1)&&(int)Get(state,"drawGroups")==(i==0?1:0),"production sibling state agrees with actual renderer flags");
+        // The fixture's gate has no external enabled writer for these standalone proxies, so a suppressed sibling leaves the cull scene via enabled=false (forceRenderingOff untouched) and the state records ownership.
+        Check(renderer.enabled==(i==0)&&!renderer.forceRenderingOff&&renderer.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly,"runtime sibling initialization produces actual drawn (enabled) / suppressed (enabled=false, no force-off) ShadowsOnly flags");
+        Check((bool)Get(state,"sibling")&&(bool)Get(state,"suppressed")==(i==1)&&(bool)Get(state,"disabledByUs")==(i==1)&&(int)Get(state,"drawGroups")==(i==0?1:0),"production sibling state agrees with actual renderer flags");
     }
     // Unregistered two-level LODGroup ~10 m in front of the query: the near level (two material
     // slots, transition 0.9) cannot be selected at that distance, the far level (0.0001) must be.
@@ -276,7 +277,7 @@ try
         {
             Check(row[21]=="sibling shadow proxy","exact sibling CSV role: "+id);
             Check(row[38]=="sibling shadow proxy "+(sibling==0?"drawn":"suppressed"),"exact drawn/suppressed sibling CSV category: "+id);
-            Check(row[8]=="1"&&row[9]==(sibling==0?"0":"1")&&row[10]=="ShadowsOnly"&&row[36]=="0"&&row[37]==(sibling==0?"1":"0"),"sibling CSV preserves real flags and colour/shadow evidence: "+id);
+            Check(row[8]==(sibling==0?"1":"0")&&row[9]=="0"&&row[10]=="ShadowsOnly"&&row[36]=="0"&&row[37]==(sibling==0?"1":"0"),"sibling CSV preserves real flags (suppressed = enabled=false, no force-off) and colour/shadow evidence: "+id);
             Check(row[22]=="-1"&&row[26]=="-1"&&row[27]=="-1"&&row[28]=="-1"&&row[33]=="-1","standalone sibling CSV has no registered entry, query lane or owned flag: "+id);
         }
     }

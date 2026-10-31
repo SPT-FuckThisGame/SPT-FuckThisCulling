@@ -49,8 +49,11 @@ namespace FuckThisCulling
             if(retainedStopped||retainedDetails.ContainsKey(renderer))return;
             if(snapshot==null||!snapshot.Renderers.TryGetValue(renderer,out var baseline))
                 throw new InvalidOperationException("Retained PC detail has no captured baseline");
-            var state=new RetainedDetail{Baseline=baseline,ExpectedEnabled=baseline.Enabled,
-                ExpectedForced=!baseline.Enabled||baseline.Forced?baseline.Forced:true};
+            // Mirror the seed: applied-hidden baselines are restored verbatim; a desired-only (visible baseline) seed is
+            // enabled=false/unforced for CanDisable details and force-off/enabled otherwise.
+            bool desiredOnly=baseline.Enabled&&!baseline.Forced,viaEnabled=desiredOnly&&CanDisable(renderer);
+            var state=new RetainedDetail{Baseline=baseline,ExpectedEnabled=baseline.Enabled&&!viaEnabled,
+                ExpectedForced=desiredOnly?!viaEnabled:baseline.Forced};
             retainedDetails.Add(renderer,state);retainedHistory[renderer]=state;retainedOrder.Add(renderer);
             RecordHandoffOutcome(renderer,"retained");
             ValidateRetainedOwnership(renderer,state);
@@ -126,8 +129,13 @@ namespace FuckThisCulling
         {
             if(!retainedDetails.TryGetValue(renderer,out var state)||!ValidateRetainedOwnership(renderer,state))return;
             if(visible){RevealRetained(renderer,state);return;}
-            // Never write enabled=false: allow native Unity LOD selection to remain active.
-            if(state.OwnForced&&!renderer.forceRenderingOff)
+            // PC detail MeshRenderers hide through enabled=false exactly like PC's own PerfectCullingBakeGroup.Toggle; Unity LOD
+            // selection is unaffected (the original "never write enabled" concern covered LODGroup.enabled, not renderers).
+            // Renderers with other enabled writers (CanDisable=false) keep forceRenderingOff. Already-hidden renderers are untouched.
+            if(!renderer.enabled||renderer.forceRenderingOff)return;
+            if(state.OwnEnabled&&CanDisable(renderer))
+            {renderer.enabled=false;state.ExpectedEnabled=false;retainedRehides++;}
+            else if(state.OwnForced)
             {renderer.forceRenderingOff=true;state.ExpectedForced=true;retainedRehides++;}
         }
 

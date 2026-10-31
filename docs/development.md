@@ -106,6 +106,16 @@ It links the Unity-free production sources `VisibilityDeltaCache.cs`, `GpuChange
 - `python tests/analysis/UnityPlayerLayout.py [--spt <install>] [--function <exact name>]` checks the UnityPlayer RSDS identity, downloads Unity's public PDB and writes symbols and `dumpbin` disassembly to gitignored `artifacts/native-layout/`. Recorded verdicts live in [unityplayer-layout.md](unityplayer-layout.md).
 - `tests/analysis/NativeProfile` (not part of the solution build; it restores the TraceProcessor NuGet package) attributes WPR CPU samples to named UnityPlayer functions per matched-benchmark arm. It uses the `<capture>.csv.arms.csv` sidecar that matched benchmarks write (`label,completed,paused,startUtc,warmupEndUtc,endUtc`). Usage and evidence gates are in [performance-correctness-handoff.md](performance-correctness-handoff.md).
 
+### Opt-in Mono JIT address resolution (leaf/exclusive only; no inclusive managed stacks)
+
+1. Install a diagnostic-enabled plugin build **before launching EFT**; never build or install while the game is running.
+2. Capture WPR and the benchmark, then stop **both** before resolving addresses. Keep the same game process and captured live raid/domain open throughout the remaining steps.
+3. Run `NativeProfile` on that ETL with `--export-jit-addresses <file>`. Keep the `<request>.weights.csv` companion with the exported request for per-address sample weights (leaf/exclusive only; no inclusive managed stacks), then copy the request to plugin-relative `captures/jit-addresses.request.tsv`.
+4. In ConfigurationManager **Actions**, press **Resolve JIT addresses (diagnostic)** once. Active benchmarks and unverified Mono runtime binaries are refused; resolution processes 32 addresses per `Update`. Wait for `Hi-Z JIT resolve: requested=<n> resolved=<m> output=<file>`.
+5. Copy the resulting plugin-relative `captures/jit-addresses.<requestId>.symbols.tsv` back to the analysis machine (`<requestId>` is the request's GUID in N format: 32 hexadecimal digits, no hyphens). Rerun the same ETL analyzer command with `--jit-symbols <file>` pointing to that symbols file.
+
+The request carries PID, image name and the trace's first/last sample UTC times. The resolver requires its own PID to match and its process start UTC to precede the first sample, then records its PID/start UTC in the symbols file; the analyzer checks the same PID/start-before-first-sample proof on join and exits with code 4 on mismatch. A live PID cannot be reused; restarting the game cannot recover an exited process's JIT map. Keeping the captured raid/domain alive remains a user requirement. Naming is leaf/exclusive only; no inclusive managed stacks. Lookup misses, trampolines and shared generic code can leave addresses unresolved or names ambiguous; inlined methods are not reconstructed, and truncated stacks remain incomplete. This opt-in diagnostic can slow post-capture frames but never changes culling. Runtime ABI first-use and in-game smoke behavior have not been verified.
+
 ## Regression fixtures
 
 These are bridge snippets, not `dotnet test` projects. Most construct isolated production-shaped objects through reflection, sometimes real Unity renderers/Harmony, not a real raid. A CPU-only label means no rendering/compute dispatch, not necessarily no native Unity calls.

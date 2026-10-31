@@ -87,7 +87,7 @@ object Engine(Assembly a,int capacity,int stable)
 }
 void Register(object e,MeshRenderer r)=>Call(e,"AddCandidate",r,r.GetComponent<MeshFilter>(),r.sharedMaterials);
 void Release(object e){Call(e,"RestoreAll");engines.Remove(e);}
-var coreEvents=new System.Text.StringBuilder("capture,step,forced,shadowForced,owned,pending,waiting,desired,hides,restores,stateWrites\n");
+var coreEvents=new System.Text.StringBuilder("capture,step,forced,shadowHidden,owned,pending,waiting,desired,hides,restores,stateWrites\n");
 var auditFrames=new System.Text.StringBuilder("round,warmup,order,arm,frame,envelopeMs,auditPhaseMs,visits,cheap,bounds,invalidations,restorations,gc0,gc1,gc2,trace\n");
 var auditSamples=new System.Text.StringBuilder("round,warmup,order,arm,envelopeMs,auditPhaseMs,gc0,gc1,gc2\n");
 var measurements=new Dictionary<string,List<double[]>>();foreach(string arm in new[]{"installed-baseline","current-off","current-on"})measurements.Add(arm,new List<double[]>());
@@ -113,7 +113,7 @@ try
         if(enabled!=0){ownedCapture=start(run+"/core-on.csv",provenance+";scope=core actual consumer/confirmation/queue/shadow",null);session=ownedCapture;}
         void Event(string step)
         {
-            string state=string.Join(",",detail.forceRenderingOff?1:0,shadow.forceRenderingOff?1:0,(bool)Get(entry,"owned")?1:0,Get(e,"pendingCount"),((List<int>)Get(e,"waiting")).Count,((List<int>)Get(e,"desired")).Count,Get(e,"HideTransitions"),Get(e,"RestoreTransitions"),Get(e,"StateWrites"));trace.Add(step+":"+state);coreEvents.AppendLine(enabled+","+step+","+state);
+            string state=string.Join(",",detail.forceRenderingOff?1:0,(!shadow.enabled||shadow.forceRenderingOff)?1:0,(bool)Get(entry,"owned")?1:0,Get(e,"pendingCount"),((List<int>)Get(e,"waiting")).Count,((List<int>)Get(e,"desired")).Count,Get(e,"HideTransitions"),Get(e,"RestoreTransitions"),Get(e,"StateWrites"));trace.Add(step+":"+state);coreEvents.AppendLine(enabled+","+step+","+state);
         }
         void Packet(uint lane,bool stall)
         {
@@ -128,15 +128,17 @@ try
         int queuedFrame=Time.frameCount;const int configuredAge=7;if(session!=null)observe(session,queuedFrame+configuredAge);Set(e,"hideAttempts",0);pump(e,false);dequeued++;applied++;ageSum+=configuredAge;Event("native-hide");
         // ObserveFrame supplies deliberately configured age metadata only; Unity does not advance.
         // These 7/3-frame age assertions are not measured latency or a claim about real frame cadence.
-        Check(detail.forceRenderingOff&&shadow.forceRenderingOff&&(bool)Get(entry,"owned"),"actual Pump writes detail and linked shadow only after confirmation and dequeue");
+        // Fixture gate has no Owned/details membership (detail is only in the shadow group) so the detail keeps forceRenderingOff;
+        // the linked ShadowsOnly proxy has a gate and no external enabled writer so it hides via enabled=false, forceRenderingOff untouched.
+        Check(detail.forceRenderingOff&&detail.enabled&&!shadow.enabled&&!shadow.forceRenderingOff&&(bool)Get(entry,"owned"),"actual Pump writes detail (forceRenderingOff) and linked shadow (enabled=false) only after confirmation and dequeue");
         // RestoreAll preserves desired proof; Pump itself must count and perform the desired requeue.
-        Call(e,"RestoreAll");Event("restore-all");Check(!detail.forceRenderingOff&&!shadow.forceRenderingOff,"restore-all reveals native flags");
+        Call(e,"RestoreAll");Event("restore-all");Check(!detail.forceRenderingOff&&detail.enabled&&shadow.enabled&&!shadow.forceRenderingOff,"restore-all reveals native flags (detail forceRenderingOff cleared, shadow enabled restored)");
         int desiredBefore=((List<int>)Get(e,"desired")).Count;Check(desiredBefore==1,"desired membership retained for real reapply");
         long visits=session==null?0:Total(session,"DesiredRequeueVisits"),passes=session==null?0:Total(session,"DesiredRequeuePasses");
         if(session!=null)observe(session,queuedFrame+10);Set(e,"hideAttempts",256);pump(e,false);queued++;Event("desired-requeued");Check((bool)Get(entry,"pending")&&!detail.forceRenderingOff,"Pump requeues desired proof with no direct QueueHide call");
         if(session!=null)Check(Total(session,"DesiredRequeueVisits")-visits==desiredBefore&&Total(session,"DesiredRequeuePasses")-passes==1,"desired requeue counters equal observed list visit/pass");
         if(session!=null)observe(session,queuedFrame+13);Set(e,"hideAttempts",0);pump(e,false);dequeued++;applied++;ageSum+=3;Event("desired-native-hide");
-        Packet(0,false);Event("visible-restored");Check(!detail.forceRenderingOff&&!shadow.forceRenderingOff&&!(bool)Get(entry,"owned"),"visible packed lane restores detail and shadow immediately");
+        Packet(0,false);Event("visible-restored");Check(!detail.forceRenderingOff&&detail.enabled&&shadow.enabled&&!shadow.forceRenderingOff&&!(bool)Get(entry,"owned"),"visible packed lane restores detail and shadow immediately");
         Check((long)Get(e,"HideTransitions")==applied&&(long)Get(e,"RestoreTransitions")==applied,"native ownership events independently conserve hide/restore");
         if(session!=null)
         {
