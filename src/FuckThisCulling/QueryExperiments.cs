@@ -20,6 +20,7 @@ namespace FuckThisCulling
         bool decalPolicyObserved;
         float decalVisibleSharePercent,decalMinimumDistanceMetres;
         static readonly int decalVisibleSharePercentId=Shader.PropertyToID("DecalVisibleSharePercent"),decalMinimumDistanceMetresId=Shader.PropertyToID("DecalMinimumDistanceMetres");
+        static readonly int nearZoneDistanceId=Shader.PropertyToID("NearZoneDistance"),nearZoneVPId=Shader.PropertyToID("NearZoneVP"),nearZoneBandId=Shader.PropertyToID("NearZoneBand");
         internal long CadenceSkipped,GpuMaskQueries,GpuMaskFallbacks,PhaseCoverageHolds;
         internal int CurrentQueryInterval=>queryInterval;
         internal int CurrentChangeDetection=>gpuChanges?1:0;
@@ -34,7 +35,7 @@ namespace FuckThisCulling
         static int Gcd(int a,int b){while(b!=0){int r=a%b;a=b;b=r;}return Math.Max(1,a);}
         void SyncDecalPolicy()
         {
-            float percent=host.DecalVisibleSharePercent?.Value??0f,distance=host.DecalMinimumDistanceMetres?.Value??50f;
+            float percent=host.DecalVisibleSharePercent?.Value??0f,distance=host.DecalMinimumDistanceMetres?.Value??100f;
             if(decalPolicyObserved&&percent.Equals(decalVisibleSharePercent)&&distance.Equals(decalMinimumDistanceMetres))return;
             bool changed=decalPolicyObserved;
             decalPolicyObserved=true;decalVisibleSharePercent=percent;decalMinimumDistanceMetres=distance;
@@ -50,7 +51,35 @@ namespace FuckThisCulling
         void BindDecalPolicy(UnityEngine.Rendering.CommandBuffer cb,bool optic)
         {
             cb.SetComputeFloatParam(shader,decalVisibleSharePercentId,!optic&&host.Mode==TestMode.D?host.DecalVisibleSharePercent?.Value??0f:0f);
-            cb.SetComputeFloatParam(shader,decalMinimumDistanceMetresId,host.DecalMinimumDistanceMetres?.Value??50f);
+            cb.SetComputeFloatParam(shader,decalMinimumDistanceMetresId,host.DecalMinimumDistanceMetres?.Value??100f);
+        }
+        static float ClampSetting(float value,float min,float max,float fallback)=>float.IsNaN(value)?fallback:Mathf.Clamp(value,min,max);
+        // Zone is bound disabled (distance 0, identity matrix) for optic evaluation, outside mode D, without settings or with a non-finite/degenerate matrix.
+        void BindNearZone(UnityEngine.Rendering.CommandBuffer cb,Slot slot,bool optic)
+        {
+            float distance=0,below=0,above=0;var vp=Matrix4x4.identity;
+            if(!optic&&host.Mode==TestMode.D&&host.NearZoneDistance!=null)
+            {
+                distance=ClampSetting(host.NearZoneDistance.Value,0f,15f,0f);
+                if(distance>0)
+                {
+                    var p=slot.queryProjection;float focal=Mathf.Abs(p.m00);
+                    if(!(focal>1e-6f)||float.IsInfinity(focal))distance=0;
+                    else
+                    {
+                        float pad=ClampSetting(host.NearZoneSidePadding?.Value??15f,5f,25f,15f)*Mathf.Deg2Rad;
+                        float width=Mathf.Min(Mathf.Atan(1f/focal)+pad,89f*Mathf.Deg2Rad),scale=1f/Mathf.Tan(width)/focal;
+                        p.m00*=scale;p.m02*=scale;vp=p*slot.sourceView;
+                    }
+                    for(int i=0;i<16;i++)if(float.IsNaN(vp[i])||float.IsInfinity(vp[i])){distance=0;break;}
+                    if(distance>0)
+                    {
+                        below=ClampSetting(host.NearZoneBandBelow?.Value??2f,0f,5f,2f);above=ClampSetting(host.NearZoneBandAbove?.Value??1f,0f,5f,1f);
+                    }
+                    else vp=Matrix4x4.identity;
+                }
+            }
+            cb.SetComputeFloatParam(shader,nearZoneDistanceId,distance);cb.SetComputeMatrixParam(shader,nearZoneVPId,vp);cb.SetComputeVectorParam(shader,nearZoneBandId,new Vector4(below,above,0,0));
         }
         void SyncQueryCadence()
         {

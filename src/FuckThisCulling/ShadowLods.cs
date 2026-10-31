@@ -23,6 +23,7 @@ namespace FuckThisCulling
         sealed class ShadowLodState
         {
             internal Renderer renderer;
+            internal DisabledLodGroup lodGroup;
             internal int drawGroups;
             internal bool suppressed, sibling;
             // We wrote enabled=false (no external enabled writer); undone only while it is still false.
@@ -89,6 +90,7 @@ namespace FuckThisCulling
         System.Collections.IEnumerator PrepareShadowLods()
         {
             if (!preparing&&host.Mode != TestMode.D) yield break;
+            ResetDisabledLodShadowStates();
             if(preparedShadowStates==null)preparedShadowStates=new List<ShadowLodState>();
             var shadows = new Dictionary<Renderer, ShadowLodState>();
             shadowRendererGroups = new Dictionary<MeshRenderer, List<ShadowGroupState>>();
@@ -326,6 +328,7 @@ namespace FuckThisCulling
                 state.suppressed = hideShadow;
                 if (state.sibling) SiblingShadowSuppressed += hideShadow ? 1 : -1;
                 else ShadowLodsSuppressed += hideShadow ? 1 : -1;
+                DisabledLodShadowChanged(state, hideShadow);
                 WriteShadowLod(state);
             }
         }
@@ -346,6 +349,7 @@ namespace FuckThisCulling
             foreach (var state in siblingShadowProxies.Values)
             {
                 if (!state.disabledByUs) continue;
+                if (state.lodGroup != null) ReleaseDisabledLod(state.lodGroup);
                 SetShadowDisabledByUs(state, false);
                 var renderer = state.renderer;
                 if (renderer != null && !renderer.enabled)
@@ -386,7 +390,8 @@ namespace FuckThisCulling
                         if (renderer.enabled)
                         {
                             SetShadowDisabledByUs(state, false);
-                            if (state.sibling) state.renderer = null;
+                            if (state.lodGroup != null) ReleaseDisabledLod(state.lodGroup);
+                            if (state.sibling) { InvalidateDisabledLodShadow(state); state.renderer = null; }
                         }
                     }
                     else if (renderer.enabled)
@@ -412,6 +417,8 @@ namespace FuckThisCulling
             }
             // Draw requests remove force-off before enabling (our own enabled=false, or an inherited PC-disabled
             // shadow LOD). No colour geometry is involved.
+            // The group must be enabled again before this member can draw.
+            if (state.lodGroup != null) ReleaseDisabledLod(state.lodGroup);
             if (renderer.forceRenderingOff)
             {
                 renderer.forceRenderingOff = false;
@@ -435,18 +442,20 @@ namespace FuckThisCulling
             // All membership/count changes precede this write cursor, including
             // dirty-owner reconciliation after a mutation during an earlier cursor.
             shadowTopologyPreparing=false;
-            if(preparedShadowStates==null)yield break;
+            if(preparedShadowStates==null){RequeueDisabledLods();yield break;}
             foreach(var state in preparedShadowStates)
             {
                 // A sibling we disabled is known-eligible; never classify our own enabled=false as an external hide.
                 if(state.sibling&&state.renderer!=null&&!state.disabledByUs&&
                     (state.handoffBaselineCaptured?!state.handoffEligible:!state.renderer.enabled||state.renderer.forceRenderingOff))
                 {
+                    InvalidateDisabledLodShadow(state);
                     state.renderer=null;
                 }
                 WriteShadowLod(state);
                 yield return null;
             }
+            RequeueDisabledLods();
         }
     }
 }

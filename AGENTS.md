@@ -4,7 +4,7 @@
 
 - FuckThisCulling is an experimental, fan-made SPT mod, not an official product.
 - It replaces Perfect Culling map-geometry visibility with runtime GPU Hi-Z tests.
-- It does not replace player/bot culling, native light distance/frustum/fade/switch policy, Unity LOD selection or gameplay physics; PC-baked light eligibility follows completed desired decode in D.
+- It does not replace player/bot culling, native light distance/frustum/fade/switch policy, Unity LOD selection or gameplay physics; PC-baked light eligibility follows completed desired decode in D. Exception: `[Experiments] DisableHiddenLodGroups` (default on) disables a LODGroup only while every member renderer is fully hidden, so Unity skips its LOD work; it never selects a level.
 - Target: Windows x64, SPT 4.1, EFT Unity 2022.3.43f1, BepInEx 5, D3D11.
 - Compute shaders, async GPU readback and a perspective deferred FPS camera are required.
 - Read `docs/architecture.md` before runtime edits and `docs/known-issues.md` before diagnosing old reports.
@@ -23,6 +23,7 @@
 - `ConfirmationQueue.cs`, `JitterConfirmation.cs`, stability partials: proof scheduling and temporal policy.
 - `CoverageRegistry.cs`, `CoverageLifecycle.cs`, `ColdRecovery.cs`: membership, mutation and bounded recovery.
 - `ShadowLods.cs`: linked PC/sibling shadow state; `ShadowExperiment.cs`: manual A-only probe.
+- `DisabledLods.cs`: experimental opt-in disabling of fully hidden LODGroups, with journaled release/audit.
 - `NativeCullingManager.cs`: optional live interception/measurement of EFT's native `CullingManager.Update` with a validated state-mirror loop and native counter restoration.
 - `RuntimeMetrics.cs`, `Benchmark.cs`, overlay/census/trace partials: diagnostics and provenance.
 - `assets/Visibility.compute`: authoritative HLSL; `assets/fuckthisculling`: packaged compute bundle.
@@ -87,6 +88,7 @@
 - Decode observers are data-only; failures must not skip/throw into native decode workers.
 - Desired startup visibility needs completed matching decode and logged safe fallback; seed hidden = applied-hidden OR desired-hidden (all desired sources combine with AND: any occluded bake group, switcher or cell hides), never revealing at handoff what PC currently hides. Only after final late seed reconciliation, retain unclaimed bake-backed desired-seed details under paced live bake-group desired visibility until Hi-Z claims them; switcher/cell terms are frozen in D, so veto-only details reveal and refreshes ignore those terms. Applied-flags fallback keeps legacy unclaimed reveal. Restore exact owned baselines, release before lifecycle mutation and fail open on lost desired readiness (transient mid-pass decode misses retry within the grace period).
 - PC static cells write `LODGroup.enabled`, and a disabled LODGroup draws every level. During D, enable only captured originally-disabled cell groups and restore exactly on exit; relinquish groups another owner changed.
+- Disabled hidden LODGroups (`DisabledLods.cs`): a disabled group draws members without LOD filtering, so re-enable the group before any member reveal (colour or shadow) on every exit path; disable only while every member is fully non-drawing (`ShadowsOnly` members do not qualify); journal before the setter; relinquish groups another owner re-enabled instead of writing; never touch groups PC static cells own (`PcGeometryGate.IsPcLodGroup`).
 - Do not start everything hidden: depth needs currently rendered occluders.
 - Restore jobs/groups/renderers/globals/lights on A, scene/world end, disable/destroy and failed handoff.
 - Never broaden PC suppression to dynamic bot/light paths to remove an inconvenient cost.

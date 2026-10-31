@@ -87,7 +87,7 @@ namespace FuckThisCulling
             diagnosticLines++;
             // Diagnostics bypass the overlay notice and must never break a restore path. EFT disables
             // UnityEngine.Debug logging, so write through the plugin's BepInEx log source.
-            try{host.Diagnostic("Hi-Z diag: "+message+" opticLive="+opticLive+" frame="+Time.frameCount);}catch{}
+            try{host.Diagnostic("Hi-Z diag: "+message+" opticLive="+opticLive+" frame="+Time.frameCount+DisabledLodStatus);}catch{}
         }
         internal int ResultAge,PayloadBytes; internal string Rejection="none";
         internal long ClassificationResets;
@@ -137,6 +137,7 @@ namespace FuckThisCulling
         internal VisibilityEngine(Plugin plugin,Camera gameplay,ComputeShader compute,PcGeometryGate gate,bool defer)
         {
             host=plugin;camera=gameplay;shader=compute;pc=gate;depthMapping=plugin.FlipDepthY.Value;
+            disableLods=host.DisableHiddenLodGroups?.Value??false;
             pc.RetainedLog=host.Report;
             preparing=true;shadowTopologyPreparing=true;
             if(SystemInfo.graphicsDeviceType!=GraphicsDeviceType.Direct3D11||!SystemInfo.supportsComputeShaders||!SystemInfo.supportsAsyncGPUReadback)throw new InvalidOperationException("D3D11 compute and async GPU readback required");
@@ -299,6 +300,7 @@ namespace FuckThisCulling
         {
             shadowTopologyPreparing=true;
             if(committed)RestoreAll();
+            ResetDisabledLodShadowStates();
             preparedShadowStates?.Clear();shadowRendererGroups=null;siblingShadowGroups=null;siblingRootShadowGroup=null;
             ShadowLodGroups=ShadowLodsSuppressed=SiblingShadowGroups=SiblingShadowSuppressed=0;
             foreach(var entry in entries){entry.shadowGroups=null;entry.shadowPreservedSize=false;yield return null;}
@@ -525,6 +527,7 @@ namespace FuckThisCulling
         void Restore(int index)
         {
             var e=entries[index];if(!e.owned)return;
+            DisabledLodOwned(index,false);
             var r=e.renderer;
             if(r!=null)
             {
@@ -578,6 +581,7 @@ namespace FuckThisCulling
         }
         internal void RestoreAll()
         {
+            ReleaseAllDisabledLods();
             if(Frozen){Frozen=false;DiscardPendingResults();}
             applied=false;reapplyDesired=true;expiredRequeue?.Clear();ClearPendingHides();while(owned.Count>0)Restore(owned[owned.Count-1]);
             RestoreSiblingShadowProxies();
@@ -697,6 +701,7 @@ namespace FuckThisCulling
                 MetricQueueAge(e,false);CancelHide(index,true);hideAttempts++;
                 if(valid&&ValidatePendingGeometry(index))ApplyHide(index);else Metrics?.Add(RuntimeMetrics.Counter.HideInvalidDequeued);
             }
+            ApplyDisabledLods();
         }
         void Hide(int index)
         {
@@ -710,6 +715,7 @@ namespace FuckThisCulling
             else if(e.pc&&pc!=null&&pc.CanDisable(r)){e.appliedShadow=e.oldShadow;r.enabled=false;e.disabledHide=true;}
             else{e.appliedShadow=e.oldShadow;r.forceRenderingOff=true;}
             StateWrites++;e.owned=true;SyncHeldBit(index);deltaCache?.SetOwned(index,true);e.ownedIndex=owned.Count;owned.Add(index);Suppressed[e.kind]++;HideTransitions++;
+            DisabledLodOwned(index,true);
             auditStudy?.Change(e,5);
             Metrics?.Add(RuntimeMetrics.Counter.HideApplied);MetricQueueAge(e,true);
             ShadowOwnershipChanged(e,true);
@@ -1109,7 +1115,7 @@ namespace FuckThisCulling
             cb.SetComputeIntParam(shader,detailModeId,detailMode);cb.SetComputeVectorParam(shader,detailOutputSizeId,new Vector4(detailOutputSize.x,detailOutputSize.y,0,0));
             cb.SetComputeFloatParam(shader,detailMinDistanceId,detailDistance);cb.SetComputeFloatParam(shader,detailMaxDiameterId,detailDiameter);cb.SetComputeFloatParam(shader,detailMaxVisibleAreaId,detailVisibleArea);
             cb.SetComputeFloatParam(shader,detailBoundsScaleId,boxScale);cb.SetComputeFloatParam(shader,detailBoundsPaddingId,boxPadding);cb.SetComputeFloatParam(shader,detailStaticBoundsPaddingId,staticBoxPadding);
-            BindDecalPolicy(cb,false);
+            BindDecalPolicy(cb,false);BindNearZone(cb,slot,false);
             cb.SetComputeTextureParam(shader,kernel,fullDepthId,slot.ranged&&detailMode>=2?new RenderTargetIdentifier(snapshotDepth):sourceDepth);
             cb.SetComputeFloatParam(shader,smallCullDistanceId,smallDistanceEnabled?smallDistance:0);
             cb.SetComputeBufferParam(shader,kernel,boxesId,bounds);cb.SetComputeBufferParam(shader,kernel,depthInfoId,info);cb.SetComputeBufferParam(shader,kernel,compactId,slot.buffer);
@@ -1135,6 +1141,7 @@ namespace FuckThisCulling
         {
             EndAuditPopulation("engine-disposed");
             if(disposed)return;disposed=true;
+            ReleaseAllDisabledLods();
             if(committed||!preparing)RestoreAll();
             coverageLifecycle?.Dispose();coverageLifecycle=null;
             if(committed||!preparing)

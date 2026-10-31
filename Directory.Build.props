@@ -4,7 +4,7 @@
     <FtcPluginName>FuckThisCulling</FtcPluginName>
     <FtcLegacyPluginGuid>com.rootdarkarchon.tarkovhiz.research</FtcLegacyPluginGuid>
     <FtcSptLabel>SPT4.1</FtcSptLabel>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
     <Authors>rootdarkarchon</Authors>
     <Company>$(Authors)</Company>
     <Product>$(FtcPluginName)</Product>

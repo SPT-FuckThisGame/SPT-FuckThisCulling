@@ -240,7 +240,7 @@ namespace FuckThisCulling
                 string staticCells=PcGeometryGate.CensusStaticCells(cellVisibility);
                 var planes=CensusPlanes(query.censusQueryVP);
                 var lodStates=CensusLodStates(query,memberships);
-                int total=0,rawAvailable=0,orientedCount=0,fallbackCount=0,decalCount=0,decalVisibleShareToleranceCount=0;long estimatedDraws=0;
+                int total=0,rawAvailable=0,orientedCount=0,fallbackCount=0,decalCount=0,decalVisibleShareToleranceCount=0,nearZoneCount=0;long estimatedDraws=0;
                 using(var writer=new StreamWriter(Path.Combine(directory,"renderers.csv"),false,Encoding.UTF8))
                 {
                     writer.WriteLine("renderer_id,scene,path,type,layer,layer_name,active_self,active_in_hierarchy,enabled,force_rendering_off,shadow_casting_mode,is_visible,center_x,center_y,center_z,extent_x,extent_y,extent_z,unpadded_diameter_m,distance_to_query_camera_m,in_query_frustum,pc_role,entry_index,kind,dynamic,unregistered_or_ineligible_reason,raw,state,reason,desired,waiting,admitted,pending,owned,applied_shadow,tiny_hole_held,drawn_colour_state,casts_shadow_state,category,material_slots,static_batched,lod_state,live_particles,estimated_query_colour_draws,mode,shader_bucket,shaders,material_instancing,render_queue_min,lod_group_id,lod_index,lod_group_enabled,pc_cell_visible,padded_extent_x,padded_extent_y,padded_extent_z,padded_diameter_m,box_valid,box_tag,handoff_seed,proof_remaining_snapshots,proof_age_frames,oriented_box,decal");
@@ -265,6 +265,7 @@ namespace FuckThisCulling
                         int state=raw<0?-1:raw&3,reason=raw<0?-1:raw>>2;
                         if(raw>=0)rawAvailable++;
                         if(reason==39)decalVisibleShareToleranceCount++;
+                        if(reason==40)nearZoneCount++;
                         bool active=renderer.gameObject.activeInHierarchy&&renderer.enabled&&!renderer.forceRenderingOff;
                         bool colour=active&&renderer.shadowCastingMode!=ShadowCastingMode.ShadowsOnly;
                         bool shadow=active&&renderer.shadowCastingMode!=ShadowCastingMode.Off;
@@ -341,6 +342,7 @@ namespace FuckThisCulling
                 summary.AppendLine("instanced_groups=groups:"+instanceGroups.Count+",last_member_groups:"+instanceGroups.Values.Count(members=>members.Count(drawnInstanceMembers.Contains)==1));
                 summary.AppendLine("RawClassificationAvailable="+rawAvailable+"; raw values require matching source version and packet coverage. Staged N>1 packets cover one interleaved slice; other raw states are unavailable (-1), not visible. Native renderer-state census remains complete; use EveryFrame for a full raw-query census.");
                 summary.AppendLine("DecalVisibleShareToleranceReason39="+decalVisibleShareToleranceCount+"; decal visible-share tolerance; matching consumed raw reason=39.");
+                summary.AppendLine("NearZoneReason40="+nearZoneCount+"; near zone; matching consumed raw reason=40.");
                 summary.AppendLine("SiblingShadowGroups="+(engine?.SiblingShadowGroups??-1)+" SiblingShadowProxies="+(engine?.SiblingShadowProxies??-1)+" SiblingShadowSuppressed="+(engine?.SiblingShadowSuppressed??-1));
                 summary.AppendLine("QueryPosition="+query.position.ToString("R",CultureInfo.InvariantCulture)+" QueryRotation="+query.rotation.ToString("R",CultureInfo.InvariantCulture));
                 summary.AppendLine("QueryVP="+CensusMatrix(query.censusQueryVP));

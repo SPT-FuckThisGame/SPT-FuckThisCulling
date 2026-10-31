@@ -2,7 +2,7 @@
 .SYNOPSIS
 Runs the portable regression snippets strictly serially through an existing Editor bridge.
 .DESCRIPTION
-Default: all 46 safe fixtures in paused Edit mode (including the repaired
+Default: all 48 safe fixtures in paused Edit mode (including the repaired
 StagedRuntimeGpu identity guard and CPU-only optic camera regression). Use an exclusive Editor/GPU lane with
 D3D11, compute/async-readback support, no competing bundle/capture, and a current Release DLL.
 -Include safe,asset,playmode selects groups; the two Include*Fixtures switches add groups.
@@ -48,6 +48,7 @@ DecalClassificationCpuFixture|safe|DECAL_CLASSIFICATION_CPU_PASS|
 DecalVisibleShareGpuFixture|safe|status=PASS|DecalVisibleShareGpuStatus
 DepthBiasCpuFixture|safe|DEPTH_BIAS_CPU_PASS|
 DetailPolicyCpuFixture|safe|DETAIL_POLICY_CPU_PASS|
+DisabledLodCpuFixture|safe|DISABLED_LOD_CPU_PASS|
 DisplayPixelSpaceCpuFixture|safe|DISPLAY_PIXEL_SPACE_CPU_PASS|
 DistantDetailGpuFixture|safe|status=PASS|DistantDetailGpuStatus
 ExactRefinementGpuFixture|safe|status=PASS|ExactRefinementGpuStatus
@@ -58,6 +59,7 @@ IncrementalMotionCpuFixture|safe|INCREMENTAL_MOTION_CPU_PASS|
 MotionPacketCpuFixture|safe|MOTION_PACKET_CPU_PASS|
 NativeCullingManagerFixture|safe|NATIVE_CULLING_MANAGER_PASS|
 NativeTimingFixture|safe|NATIVE_TIMING_FIXTURE_PASS|
+NearZoneGpuFixture|safe|status=PASS|NearZoneGpuStatus
 OpticCameraCpuFixture|safe|OPTIC_CAMERA_CPU_PASS|
 OpticDepthProbeGpuFixture|safe|status=PASS|OpticDepthProbeGpuStatus
 OrientedBoundsCpuFixture|safe|ORIENTED_BOUNDS_CPU_PASS|

@@ -67,6 +67,7 @@ namespace FuckThisCulling
             if(freeDynamicEntries.Count>0)
             {
                 int last=freeDynamicEntries.Count-1;index=freeDynamicEntries[last];freeDynamicEntries.RemoveAt(last);
+                DetachDisabledLod(entries[index]);
                 e.version=entries[index].version+1;e.boundsDirty=entries[index].boundsDirty;entries[index]=e;
             }
             else
@@ -146,6 +147,7 @@ namespace FuckThisCulling
         void RebindOwners(int index)
         {
             var e=entries[index];e.coldAuditRemaining=0;
+            DetachDisabledLod(e);
             foreach(var owner in Owners(e).ToArray())if(ownerEntries.TryGetValue(owner,out var list)){list.Remove(index);if(list.Count==0)ownerEntries.Remove(owner);}
             var r=e.renderer;ReadOwners(e);
             e.unsupportedRecoveryDriver=HasUnsupportedDriver(e);
@@ -278,6 +280,7 @@ namespace FuckThisCulling
             var e=entries[index];if(e.retired)return;
             pc?.ReleaseRetainedForMutation(e.renderer);
             InvalidateEntry(index);if(boxes[index].valid==1)Eligible[e.kind]--;
+            DetachDisabledLod(e);
             DetachShadowGroups(e);
             boxes[index].valid=20;MarkBoundsDirty(index);e.retired=true;
             auditStudy?.Change(e,4);
@@ -422,6 +425,7 @@ namespace FuckThisCulling
                 pc?.ReleaseRetainedForMutation(r);
                 InvalidateEntry(index);if(boxes[index].valid==1)Eligible[e.kind]--;
                 DetachShadowGroups(e);
+                DetachDisabledLod(e);
                 boxes[index].valid=0;RebindOwners(index);e.parent=parent;e.attachedToPlayer=!playerChecked&&r.GetComponentInParent<EFT.Player>(true)!=null;playerChecked=true;MarkBoundsDirty(index);
                 AttachShadowGroups(e);
             }
@@ -489,6 +493,7 @@ namespace FuckThisCulling
             if(player)
             {
                 pc?.ReleaseRetainedForMutation(e.renderer);
+                DetachDisabledLod(e);
                 if(!e.attachedToPlayer||e.owned||e.pending||e.desired||boxes[index].valid==1)
                 {InvalidateEntry(index);if(boxes[index].valid==1)Eligible[e.kind]--;boxes[index].valid=0;MarkBoundsDirty(index);}
                 e.attachedToPlayer=true;return true;

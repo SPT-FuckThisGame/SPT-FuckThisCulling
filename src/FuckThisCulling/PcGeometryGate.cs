@@ -348,6 +348,8 @@ namespace FuckThisCulling
         internal bool CanDisable(Renderer renderer)=>renderer!=null&&details.Contains(renderer)&&!externalEnabledWriters.Contains(renderer);
         // Shadow-only proxies/LODs may also hide via enabled=false unless another known writer toggles enabled.
         internal bool HasExternalEnabledWriter(Renderer renderer)=>renderer!=null&&externalEnabledWriters.Contains(renderer);
+        // LODGroups written by PC static cells are a separate ownership boundary; hidden-LOD disabling never touches them.
+        internal bool IsPcLodGroup(LODGroup group)=>group!=null&&lodGroupOriginals.ContainsKey(group);
 
         private static Type gpuInstancerPrefabType;
         private static Type GpuInstancerPrefabType()

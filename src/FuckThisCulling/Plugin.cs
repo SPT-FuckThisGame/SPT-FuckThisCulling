@@ -31,10 +31,12 @@ namespace FuckThisCulling
         internal ConfigEntry<DistantDetailPolicy> DetailPolicy;
         internal ConfigEntry<float> DetailDistance,DetailDiameter,DetailVisibleArea,HeldGlimpseArea;
         internal ConfigEntry<float> DecalVisibleSharePercent,DecalMinimumDistanceMetres;
+        internal ConfigEntry<float> NearZoneDistance,NearZoneSidePadding,NearZoneBandBelow,NearZoneBandAbove;
         internal ConfigEntry<bool> StabilizeVisibility;
         internal ConfigEntry<bool> StabilizeTinyHoles;
         internal ConfigEntry<ChangeDetectionMode> ChangeDetection;
         internal ConfigEntry<QueryCadence> Cadence;
+        internal ConfigEntry<bool> DisableHiddenLodGroups;
         ConfigEntry<bool> overlaySetting;
         internal TestMode Mode { get; private set; }
         internal bool DebugVisible=>debugSetting.Value;
@@ -264,7 +266,7 @@ namespace FuckThisCulling
             LogStartupStep("C",elapsed,pending.HandoffTotals);
             LogStartupActive(pending);
             Logger.LogInfo($"Hi-Z activation: preparation={pending.TotalMs:F1} ms, candidates={pending.HandoffCandidateCount} [{pending.PhaseTotals}]; switch [{pending.HandoffTotals}] ms");
-            Report("Hi-Z culling on; PC static geometry writers suppressed; PC dynamic grid kept live for bot/player culling; "+gate.Status);
+            Report("Hi-Z culling on; PC static geometry writers suppressed; PC dynamic grid kept live for bot/player culling; "+gate.Status+engine.DisabledLodStatus);
             LogConfigurationMenuState("Hi-Z culling on");
         }
         void AdvancePreparation()

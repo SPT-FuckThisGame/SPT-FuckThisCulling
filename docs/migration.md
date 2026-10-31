@@ -24,7 +24,7 @@ In `Plugin.Awake`, before binding settings:
 
 Old `Controls/Mode`, `General/Enabled`, `Eligibility/TreesOnlyInB` and removed `Startup/*BudgetMs` keys do not control the current plugin. Current mode is the saved `Controls/EnableHiZCulling` checkbox. `Controls/KeepAllResearchGeometryVisible` is deliberately retained by name but resets false at launch.
 
-Fresh configs enable Hi-Z, approximate distance/detail culling and the every-frame/GPU-mask path; shadow preservation, the overlay and GPU timestamps default off. Staged cadence options remain available to trade more interior pop-in for lower per-frame cost. An imported configuration may differ. Review [README defaults](../README.md#configuration) rather than assuming import resets every setting.
+Fresh configs enable Hi-Z, approximate distance/detail culling, the every-frame/GPU-mask path and disabled LOD groups of fully hidden objects (`DisableHiddenLodGroups`); shadow preservation, the overlay and GPU timestamps default off. Staged cadence options remain available to trade more interior pop-in for lower per-frame cost. Existing configs keep their persisted values for `DecalMinimumDistanceMetres` (previously 50 m) and `DisableHiddenLodGroups` (previously off). An imported configuration may differ. Review [README defaults](../README.md#configuration) rather than assuming import resets every setting.
 
 ## Renamed payloads and identifiers
 

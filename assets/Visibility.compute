@@ -116,6 +116,9 @@ float4x4 VP;
 float4x4 OpticMarginVP;
 int OpticRingHold;
 float3 CameraPosition;
+float NearZoneDistance;
+float4x4 NearZoneVP;
+float2 NearZoneBand;
 float NearPlane;
 int2 FullSize;
 int LevelCount, BoxCount, TopOrigin;
@@ -458,7 +461,8 @@ Result RefineHeldGlimpse(uint i,Box box,int2 p0,int2 p1,float nearest,Result r,f
 // 34 optic margin ring (state 3 hold / state 0 reveal),35 invalid optic source,
 // 36 exact fine-level occlusion,
 // 37 held glimpse (held box, visible area within HeldGlimpseMaxArea),
-// 39 decal visible-share tolerance (whole-cell visible share within configured budget).
+// 39 decal visible-share tolerance (whole-cell visible share within configured budget),
+// 40 near zone (state 0 keep drawn: near, same-floor band, widened side frustum).
 int OutsidePlane(float4 p, Box box)
 {
     float value=dot(p.xyz,box.center)+p.w;
@@ -477,6 +481,19 @@ uint OutsideOf(float4x4 m, Box box)
     return 0;
 }
 uint Outside(Box box){return OutsideOf(VP,box);}
+// Near zone: keeps nearby same-floor boxes inside the side-widened frustum drawn (state 0), so peeked openings never pop in.
+// Disabled (normal evaluation) when the distance is <=0/non-finite or NearZoneVP/NearZoneBand is non-finite.
+// Finiteness uses ordered comparisons (NaN and Inf both fail): isfinite is not reliable under the compiled non-strict float mode.
+bool NearZoneFinite(float4 v){return all(abs(v)<3.0e38);}
+bool InsideNearZone(Box box)
+{
+    if(!(NearZoneDistance>0&&NearZoneDistance<3.0e38)||!all(abs(NearZoneBand)<3.0e38))return false;
+    if(!NearZoneFinite(NearZoneVP[0])||!NearZoneFinite(NearZoneVP[1])||!NearZoneFinite(NearZoneVP[3]))return false;
+    if(length(max(abs(CameraPosition-box.center)-box.extent,0))>NearZoneDistance)return false;
+    if(box.center.y+box.extent.y<CameraPosition.y-NearZoneBand.x||box.center.y-box.extent.y>CameraPosition.y+NearZoneBand.y)return false;
+    return !OutsidePlane(NearZoneVP[3]+NearZoneVP[0],box)&&!OutsidePlane(NearZoneVP[3]-NearZoneVP[0],box)
+        &&!OutsidePlane(NearZoneVP[3]+NearZoneVP[1],box)&&!OutsidePlane(NearZoneVP[3]-NearZoneVP[1],box);
+}
 
 Result Evaluate(uint i)
 {
@@ -484,6 +501,7 @@ Result Evaluate(uint i)
     if(box.valid!=1){r.reason=box.valid==0?1:box.valid;return r;}
     if(!all(isfinite(VP[0]))||!all(isfinite(VP[1]))||!all(isfinite(VP[2]))||!all(isfinite(VP[3]))){r.reason=4;return r;}
     if(!all(isfinite(box.center))||!all(isfinite(box.extent))||any(box.extent<0)){r.reason=4;return r;}
+    if(InsideNearZone(box)){r.state=0;r.reason=40;return r;}
     uint outside=Outside(box);if(outside!=0){r.state=3;r.reason=outside;return r;}
     if(all(abs(CameraPosition-box.center)<=box.extent)){r.reason=2;return r;}
     float centerW=dot(VP[3].xyz,box.center)+VP[3].w;

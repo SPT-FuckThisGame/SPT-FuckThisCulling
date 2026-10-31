@@ -85,7 +85,7 @@ A gate is **go** only when every condition holds. Otherwise record **no-go** tog
 |---|---|---|
 | Perf 1 (direct flag writes) | The P1 layout is confirmed, **and** in D arms either RuntimeMetrics `hideApplyMs+restoreMs` p99 per frame ≥ 0.5 ms or the `RendererSetters` bucket ≥ 1% of main-thread samples. | **NO-GO**: `shadowCastingMode` is refuted by layout (post-store dispatch, hierarchy and scene work); restore+hideApply p99 is 0.035 ms, far below 0.5 ms, and setters are 0% of samples. |
 | Perf 2 (`isVisible` reads) | P2 confirmed. Diagnostics only; lowest priority. | **Blocked**: P2 is partial (no `IsVisibleInScene` getter chain). |
-| Perf 3 (forced LOD skip) | Every P3 sub-claim confirmed, **and** the `LOD` bucket ≥ 3% of main-thread samples in D arms. The user waived the "we don't own Unity LODs" rule and PreserveShadows reconciliation for this experiment. | **Profiled LOD saving, no frame-time benefit.** With about 116,700 groups forced, LOD selection fell about 0.24 ms/frame in the profile. A same-session, same-pose on/off benchmark showed no frame-time change (D p50 7.562 vs 7.574 ms), and the main-thread change matched A-arm drift. The setting was default off (see the forced-LOD result below). The feature was removed on 2026-10-30 and is archived in [`docs/removed/forced-lod-skip.patch`](removed/forced-lod-skip.patch), with a revisit record in [`docs/history.md`](history.md#forced-lod-skip-experiment-2026-10-30-removed). |
+| Perf 3 (forced LOD skip) | Every P3 sub-claim confirmed, **and** the `LOD` bucket ≥ 3% of main-thread samples in D arms. The user waived the "we don't own Unity LODs" rule and PreserveShadows reconciliation for this experiment. | **Profiled LOD saving, no frame-time benefit.** With about 116,700 groups forced, LOD selection fell about 0.24 ms/frame in the profile. A same-session, same-pose on/off benchmark showed no frame-time change (D p50 7.562 vs 7.574 ms), and the main-thread change matched A-arm drift. The setting was default off (see the forced-LOD result below). The feature was removed on 2026-10-30 and is archived in [`docs/removed/forced-lod-skip.patch`](removed/forced-lod-skip.patch), with a revisit record in [`docs/history.md`](history.md#forced-lod-skip-experiment-2026-10-30-removed). Follow-up: the `[Experiments] DisableHiddenLodGroups` setting swap-removes hidden groups instead of forcing them; one same-session on/off run (2026-10-31) measured main-thread LOD inclusive 1.13 → 0.31 ms/frame and mean frame 7.43 → 7.18 ms (see [below](#disabled-lod-groups-follow-up-perf-3)). After the user's visual check reported no issues, the default was switched on 2026-10-31. |
 | Perf 4 (engine loops) | For each loop, its function's inclusive share is ≥ 2% of main-thread or render-thread samples in D arms. | **Parked**: both functions clear 2%, but buckets cover whole functions; native patching for about 0.19 ms/frame each is not currently pursued. |
 | Perf 5 (native profile) | Tooling: `tests/analysis/NativeProfile`. | **Done**: matched eight-arm WPR CPU sampling profile captured and analyzed. |
 | Perf 6 (startup pacing) | The startup log shows step A or B ≥ 33 ms with `prepComplete` after `started` in the timeline line, **or** any phase p99 ≥ 8 ms in `Hi-Z startup step costs` for a phase that runs after `started`. Otherwise no-go, because the blocking work happens during loading. | **NO-GO**: all blocking work precedes raid start; per-step p99 ≤ 0.016 ms in all large phases. Single-item outliers cannot be split by pacing. |
@@ -157,7 +157,7 @@ Per-frame sampled attribution:
 Hi-Z currently saves no LOD selection work per frame. Inclusive buckets overlap and must not be summed; the exclusive phase/category breakdown below supersedes the earlier inference that most main-thread time was unnamed managed code.
 
 - **Perf 2: blocked**, P2 partial.
-- **Perf 3: profiled LOD saving of about −0.24 ms/frame, but no frame-time benefit** in a same-session on/off check. See the forced-LOD result below. The setting was default off. The feature was removed on 2026-10-30 and is archived in [`docs/removed/forced-lod-skip.patch`](removed/forced-lod-skip.patch), with a revisit record in [`docs/history.md`](history.md#forced-lod-skip-experiment-2026-10-30-removed).
+- **Perf 3: profiled LOD saving of about −0.24 ms/frame, but no frame-time benefit** in a same-session on/off check. See the forced-LOD result below. The setting was default off. The feature was removed on 2026-10-30 and is archived in [`docs/removed/forced-lod-skip.patch`](removed/forced-lod-skip.patch), with a revisit record in [`docs/history.md`](history.md#forced-lod-skip-experiment-2026-10-30-removed). Follow-up experiment `DisableHiddenLodGroups` (disable instead of force): one same-session run showed main-thread LOD inclusive −0.82 ms/frame and mean frame −0.25 ms (−3.4%) in a GPU-bound session; after the user's visual check reported no issues, the default was switched on 2026-10-31.
 - **Perf 4: parked**. Both functions clear 2%, but these are whole-function buckets; native patching targets about 0.19 ms/frame each, not the per-second totals above.
 - **Perf 5: done**. Correctness 1–2 remain blocked.
 
@@ -225,6 +225,32 @@ Three Streets runs at nearly the same pose (within about 1.6 m and a few degrees
   - **Finding:** the main-thread reduction in D (−0.14 ms) matches the drift in A (−0.14 ms), so no forcing-specific main-thread or frame-time effect is visible. Frame time p50 did not change.
   - **Possible explanation (not measured):** the main thread may be waiting on jobs or the render thread, so the LOD time saved could be absorbed elsewhere.
   - **Verdict:** at this pose, the profiled LOD saving produced no measurable frame-time benefit. The setting stays default off.
+
+### Disabled LOD groups follow-up (perf 3)
+
+Native analysis (`artifacts/native-layout/lod-investigation.md`) found that `ForceLOD` still leaves the `CalculateLODMasks` parent-loop visit and, for perspective cameras, the group distance and square root computed before the forced-byte early return; its measured saving was only the inner early-out. Disabling a group swap-removes its slot (`RemoveLODGroup` `0x4FD550`, count decrement `0x4FD748`), motivating the opt-in `[Experiments] DisableHiddenLodGroups` ([architecture](architecture.md#disabled-lod-groups-experimental)).
+
+**Same-session on/off (2026-10-31).** Both captures in D, one session, hand-walked Streets path in an empty raid at 3840x2160; the user reports being GPU-bound (~90%+ GPU usage). On: `runtime-20261031-012807-3735771` (8,661 frames, about 71 s). Off: `runtime-20261031-013016-0686251` (8,437 frames, about 71 s). The paths were matched only approximately by hand (start 0.45 m apart). One WPR capture, `ftc9.etl`, spans both; analysis in `artifacts/native-profile-ftc9/`.
+
+| Main-thread native (ms/frame) | Off | On |
+| --- | --- | --- |
+| `Camera::PrepareLODCullingData` inclusive | 1.13 | 0.31 |
+| `LODGroupManager::CalculateLODMask` exclusive | 0.72 | 0.19 |
+| `LODGroupManager::CalculateLODMasks` exclusive | 0.49 | 0.11 |
+
+Toggle natives (`RemoveLODGroup`, `RegisterCachedRenderers`, `UpdateLODGroupParameters`, `ClearCachedRenderers`) were each under 0.002 ms/frame.
+
+| Frame (ms) | Off | On |
+| --- | --- | --- |
+| mean | 7.43 | 7.18 (−3.4%) |
+| p50 | 7.31 | 7.11 |
+| p99 | 9.27 | 8.69 |
+
+Main-thread busy cycles fell about 9% (about 0.6 ms/frame); render and job threads were about unchanged; draw calls were unchanged. Because the user is GPU-bound, the frame gain is smaller than the main-thread gain.
+
+**Churn (on capture):** 17,892 applies and 21,205 releases (at most 111 applies and 181 releases in one frame), 0 audit releases, 0 relinquishes. The on run had one 37 ms frame (main-thread CPU only about 11.7 ms of it); the off run's maximum was 12.4 ms. The cause is not attributed.
+
+**Limits:** a single session and hand-walked, approximately matched paths; one GPU-bound machine; no repeats. The default switch on 2026-10-31 rests on the user's visual check reporting no issues, not on a recorded repeat measurement.
 
 ### Named managed methods (2026-10-30, `ftc4.etl`)
 

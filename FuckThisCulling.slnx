@@ -33,6 +33,7 @@
     <File Path="tests/fixtures/DecalVisibleShareGpuFixture.cs" />
     <File Path="tests/fixtures/DecalVisibleShareGpuStatus.cs" />
     <File Path="tests/fixtures/DetailPolicyCpuFixture.cs" />
+    <File Path="tests/fixtures/DisabledLodCpuFixture.cs" />
     <File Path="tests/fixtures/DisplayPixelSpaceCpuFixture.cs" />
     <File Path="tests/fixtures/DistantDetailGpuFixture.cs" />
     <File Path="tests/fixtures/DistantDetailGpuStatus.cs" />

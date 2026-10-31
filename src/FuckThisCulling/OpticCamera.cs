@@ -261,7 +261,7 @@ namespace FuckThisCulling
             // pre-ADS proof stays valid behind the eyepiece; farther movement falls back to reveal.
             bool ringHold=opticRingAnchorValid&&Vector3.Distance(slot.position,opticRingAnchor)<=host.MotionDistance.Value;
             cb.SetComputeIntParam(shader,opticRingHoldId,ringHold?1:0);
-            BindDecalPolicy(cb,true);
+            BindDecalPolicy(cb,true);BindNearZone(cb,slot,true);
             FlushHeldMask(cb);cb.SetComputeBufferParam(shader,kernel,heldMaskId,heldMask);cb.SetComputeFloatParam(shader,heldGlimpseMaxAreaId,0);
             cb.DispatchCompute(shader,kernel,groups,1,1);slot.opticMerged=true;OpticMergedQueries++;Metrics?.Add(RuntimeMetrics.Counter.OpticMergedQueries);
             if(ringHold)OpticRingHoldMerges++;else OpticRingRevealMerges++;
