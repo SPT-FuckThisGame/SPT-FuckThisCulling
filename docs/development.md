@@ -81,6 +81,18 @@ artifacts/FuckThisCulling-<Version>-<FtcSptLabel>.zip
 
 The script imports a temporary `Assets/Editor/FuckThisCullingBuild/Visibility.compute`, evaluates `unity/Editor/BuildAssets.cs` through the bridge, verifies the `FTC_BUNDLE_PASS` marker and exact Unity version, hashes outputs, then deletes the temporary compute asset in its cleanup path. It refuses to overwrite an existing temporary build asset. Unity's bundle contains `Assets/Editor/FuckThisCullingBuild/Visibility.compute` and is named `fuckthisculling`; changing only a filename does not rewrite the asset key. The builder accepts `FTC_ASSET_OUTPUT` for its output directory. Keep kernel names/bindings synchronized with runtime dispatch and fixture seams.
 
+After `Build-Assets.ps1` succeeds, run the managed build again (`dotnet build FuckThisCulling.slnx -c Release`) so `bin/` receives the new bundle. The csproj copies `assets/fuckthisculling` into `bin/` at build time, and fixtures load `assets/` directly and will not notice a stale `bin/` bundle.
+
+To time shader compile cost per kernel without the Unity bridge, compile each kernel with the Windows SDK `fxc.exe` (the path depends on the installed SDK version), one kernel at a time, and measure each run:
+
+```powershell
+Measure-Command { & fxc.exe /T cs_5_0 /E TestCompact /O3 assets/Visibility.compute | Out-Null }
+```
+
+Repeat with each kernel name from `assets/Visibility.compute`, and compare per-kernel numbers before and after a shader change rather than the bundle total alone.
+
+`Build-Assets.ps1` calls the bridge with a 140 s client timeout (`scripts/Invoke-Bridge.ps1`). If that request times out, Unity may still finish the queued build later and leave the receipt stale; rerun `Build-Assets.ps1` and check that it succeeds before running `dotnet build`.
+
 ## Identity and versioning
 
 **Edit identity/version only in root `Directory.Build.props`.** `Directory.Build.targets` generates `PluginInfo.g.cs` under the intermediate output directory before compile. `Plugin` attributes and Harmony owner IDs derive from these constants. Scripts query evaluated MSBuild properties rather than maintaining parallel literal versions. Do not edit generated constants, hardcode a new GUID/version in C#, or renumber A=0/D=3 metric values.
@@ -137,7 +149,7 @@ These are bridge snippets, not `dotnet test` projects. Most construct isolated p
 
 | Group | Count | State/prerequisites |
 | --- | ---: | --- |
-| `safe` | 48 | Already-paused Edit mode, current Release DLL, exclusive Editor/GPU lane, D3D11 compute/readback, no competing loaded bundle/capture. Includes GPU/native tests; “safe” does not mean CPU-only. |
+| `safe` | 49 | Already-paused Edit mode, current Release DLL, exclusive Editor/GPU lane, D3D11 compute/readback, no competing loaded bundle/capture. Includes GPU/native tests; “safe” does not mean CPU-only. |
 | `asset` | 5 | Already-paused Edit mode **and authorization to import/save/delete isolated Unity Assets folders/scenes**. Includes real `/Locations/` collector and source-compute tests. |
 | `playmode` | 4 | **Already-paused Play mode**; never entered by the runner. PC light tests additionally need native `CullingManager` and no active optic override. No timed capture or competing plugin may own the state. |
 
@@ -145,7 +157,7 @@ The runner submits strictly serially. For an asynchronous GPU submission its sta
 
 ### Complete static fixture inventory
 
-Names are `.cs` files in `tests/fixtures/`. The registry contains **57 fixture submissions** (48 safe, 5 asset, 4 playmode) and **10 paired status readers**, for **67 fixture source files**. This table describes the runner contract, **not executed PASS results**. Paired status readers are part of their parent fixture, not additional independent regressions.
+Names are `.cs` files in `tests/fixtures/`. The registry contains **58 fixture submissions** (49 safe, 5 asset, 4 playmode) and **11 paired status readers**, for **69 fixture source files**. This table describes the runner contract, **not executed PASS results**. Paired status readers are part of their parent fixture, not additional independent regressions.
 
 | Fixture | Group | Required success marker / companion |
 | --- | --- | --- |
@@ -176,6 +188,7 @@ Names are `.cs` files in `tests/fixtures/`. The registry contains **57 fixture s
 | MotionPacketCpuFixture | safe | `MOTION_PACKET_CPU_PASS` |
 | NativeCullingManagerFixture | safe | `NATIVE_CULLING_MANAGER_PASS` (80-frame isolated camera-free native `Update` oracle vs native `Step` and both state-mirror validation modes; external mutations, registration/destruction, counter relinquish/rebuild, follower/light/shadow equivalence, direct-setter mismatch detection and skipped calls; refuses an existing manager) |
 | NativeTimingFixture | safe | `NATIVE_TIMING_FIXTURE_PASS` |
+| NearIgnoreGpuFixture | safe | `status=PASS` via `NearIgnoreGpuStatus` |
 | NearZoneGpuFixture | safe | `status=PASS` via `NearZoneGpuStatus` |
 | OpticCameraCpuFixture | safe | `OPTIC_CAMERA_CPU_PASS` |
 | OpticDepthProbeGpuFixture | safe | `status=PASS` via `OpticDepthProbeGpuStatus` |

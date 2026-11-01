@@ -19,12 +19,21 @@ int Reversed;
 RWStructuredBuffer<uint> DepthInfo;
 int RecordSource;
 int SourceToken;
+// Near-occluder ignore: a VALID raw depth nearer than NearIgnoreRawDepth inside NearIgnoreRect (source pixels x0,y0,x1,y1; max exclusive) reads as far.
+// Bound on every FPS/optic dispatch; NearIgnoreEnabled==0 leaves every sample untouched.
+int NearIgnoreEnabled;float NearIgnoreRawDepth;int4 NearIgnoreRect;
 
 float FarDepth() { return Reversed != 0 ? 0.0 : 1.0; }
 float Farthest(float a, float b) { return Reversed != 0 ? min(a,b) : max(a,b); }
+float IgnoreNearDepth(float s,int2 p)
+{
+    [branch]if(NearIgnoreEnabled==0||any(p<NearIgnoreRect.xy)||any(p>=NearIgnoreRect.zw))return s;
+    // Comparisons are false for NaN, so invalid samples keep their raw value (and their invalid handling).
+    return s>=0&&s<=1&&(Reversed!=0?s>NearIgnoreRawDepth:s<NearIgnoreRawDepth)?FarDepth():s;
+}
 
-// Separate ceil-sized levels preserve NPOT edge coverage. Invalid depth fails open.
-float ReduceAt(uint2 t)
+// Separate ceil-sized levels preserve NPOT edges. Invalid depth fails open. Only level 0 (full-resolution source pixels) applies the near ignore; later levels inherit it.
+float ReduceAt(uint2 t,bool level0)
 {
     uint sw,sh;Source.GetDimensions(sw,sh);
     if(RecordSource!=0 && all(t==0)){DepthInfo[0]=sw;DepthInfo[1]=sh;DepthInfo[2]=any(uint2(sw,sh)!=(uint2)SourceSize)?1:0;DepthInfo[3]=(uint)SourceToken;}
@@ -33,15 +42,16 @@ float ReduceAt(uint2 t)
     [unroll] for(uint y=0;y<2;y++) [unroll] for(uint x=0;x<2;x++) {
         uint2 p=t*2+uint2(x,y);
         float s=any(p >= (uint2)SourceSize) ? FarDepth() : Source.Load(int3(p,0));
+        if(level0) s=IgnoreNearDepth(s,(int2)p);
         if(!isfinite(s) || s<0 || s>1) s=FarDepth();
         z=Farthest(z,s);
     }
     return z;
 }
 [numthreads(8,8,1)]
-void CopyDepth(uint3 t:SV_DispatchThreadID) { if(all(t.xy < (uint2)DestinationSize)) Destination[t.xy]=ReduceAt(t.xy); }
+void CopyDepth(uint3 t:SV_DispatchThreadID) { if(all(t.xy < (uint2)DestinationSize)) Destination[t.xy]=ReduceAt(t.xy,true); }
 [numthreads(8,8,1)]
-void ReduceDepth(uint3 t:SV_DispatchThreadID) { if(all(t.xy < (uint2)DestinationSize)) Destination[t.xy]=ReduceAt(t.xy); }
+void ReduceDepth(uint3 t:SV_DispatchThreadID) { if(all(t.xy < (uint2)DestinationSize)) Destination[t.xy]=ReduceAt(t.xy,false); }
 
 // This UAV is referenced only by the staged first-reduce kernel. The N=1
 // copy/reduce kernels require no additional texture allocation or binding.
@@ -60,7 +70,7 @@ void CopyDepthSnapshot(uint3 t:SV_DispatchThreadID)
     [unroll]for(uint y=0;y<2;y++)[unroll]for(uint x=0;x<2;x++)
     {
         uint2 p=t.xy*2+uint2(x,y);
-        float raw=sourceValid&&all(p<(uint2)SourceSize)?Source.Load(int3(p,0)):FarDepth();
+        float raw=sourceValid&&all(p<(uint2)SourceSize)?IgnoreNearDepth(Source.Load(int3(p,0)),(int2)p):FarDepth();
         // Preserve raw invalid values for full-resolution refinement, while
         // sharing this load with the conservative first-level reduction.
         if(all(p<(uint2)SourceSize)&&all(p<uint2(dw,dh)))SnapshotDepth[p]=raw;
@@ -166,6 +176,8 @@ float DecalVisibleSharePercent;
 float DecalMinimumDistanceMetres;
 float4x4 RasterVP;
 Texture2D<float> FullDepth;
+// Every full-resolution read applies the same near ignore as level 0, so refinement agrees with the pyramid.
+float LoadFullDepth(int2 pixel){return IgnoreNearDepth(FullDepth.Load(int3(pixel,0)),pixel);}
 
 // Tag bits: 256 small-object distance cull, 512 explicit static padding,
 // 1024 all-materials-Decal classification. Inherited padding keeps the old path.
@@ -228,6 +240,27 @@ bool WholeTinyDetail(Box box)
     if(!all(isfinite(radius)))return false;
     return all(radius*DetailOutputSize<=DetailMaxDiameter);
 }
+// Counts the in-rect, non-occluding full-resolution pixels of ONE nonoccluding
+// H0 cell in pixel order q=0..3, stopping at the first invalid pixel or as soon
+// as visible exceeds budget (the order and early exits of the former one-load
+// loops). All four loads are issued together; clamping keeps unused lanes in
+// the rect, so they are harmless duplicates.
+void CountVisibleCellPixels(int2 cell,int2 p0,int2 p1,float nearest,float bias,uint budget,inout uint visible,inout bool invalidDepth)
+{
+    int2 a=cell*2;
+    float4 z=float4(LoadFullDepth(clamp(a,p0,p1)),LoadFullDepth(clamp(a+int2(1,0),p0,p1)),
+        LoadFullDepth(clamp(a+int2(0,1),p0,p1)),LoadFullDepth(clamp(a+int2(1,1),p0,p1)));
+    [unroll]for(int q=0;q<4;q++)
+    {
+        int2 pixel=a+int2(q&1,q>>1);
+        if(visible<=budget&&!invalidDepth&&all(pixel>=p0)&&all(pixel<=p1))
+        {
+            float v=z[q];
+            invalidDepth=!isfinite(v)||v<0||v>1;
+            if(!invalidDepth&&!DepthOccludes(nearest,v,bias))visible++;
+        }
+    }
+}
 Result RefineDetailHoles(uint i,Box box,Result r,float bias)
 {
     if(DetailMode<2||(box.tag&3u)!=0||!isfinite(DetailMaxVisibleArea)||DetailMaxVisibleArea<0)return r;
@@ -280,17 +313,7 @@ Result RefineDetailHoles(uint i,Box box,Result r,float bias)
         float z=H0.Load(int3(x,y,0));cells++;r.cells++;
         invalidDepth=!isfinite(z)||z<0||z>1;
         bool occludes=!invalidDepth&&DepthOccludes(nearest,z,bias);
-        [unroll]for(int q=0;q<4;q++)
-        {
-            int2 pixel=int2(x,y)*2+int2(q&1,q>>1);
-            if(!occludes&&!invalidDepth&&possible<=heldBudget&&all(pixel>=p0)&&all(pixel<=p1))
-            {
-                z=FullDepth.Load(int3(pixel,0));
-                invalidDepth=!isfinite(z)||z<0||z>1;
-                bool pixelOccludes=DepthOccludes(nearest,z,bias);
-                if(!invalidDepth&&!pixelOccludes)possible++;
-            }
-        }
+        if(!occludes&&!invalidDepth)CountVisibleCellPixels(int2(x,y),p0,p1,nearest,bias,heldBudget,possible,invalidDepth);
     }
     // Keep a single decision after the loops. In particular, do not return a
     // partially modified Result from inside nested/unrolled pixel iterations.
@@ -311,6 +334,115 @@ float ReadLevel(int level,int2 p)
     case 8:return H8.Load(int3(p,0)); case 9:return H9.Load(int3(p,0));
     case 10:return H10.Load(int3(p,0));case 11:return H11.Load(int3(p,0));
     default:return H12.Load(int3(p,0));
+    }
+}
+
+// Four same-level reads back to back (one level dispatch, independent loads).
+// Callers clamp every coordinate into the level, so unused lanes stay in range.
+#define READ_LEVEL4(H) return float4(H.Load(int3(a,0)),H.Load(int3(b,0)),H.Load(int3(c,0)),H.Load(int3(d,0)))
+float4 ReadLevel4(int level,int2 a,int2 b,int2 c,int2 d)
+{
+    switch(level) {
+    case 0:READ_LEVEL4(H0); case 1:READ_LEVEL4(H1);
+    case 2:READ_LEVEL4(H2); case 3:READ_LEVEL4(H3);
+    case 4:READ_LEVEL4(H4); case 5:READ_LEVEL4(H5);
+    case 6:READ_LEVEL4(H6); case 7:READ_LEVEL4(H7);
+    case 8:READ_LEVEL4(H8); case 9:READ_LEVEL4(H9);
+    case 10:READ_LEVEL4(H10);case 11:READ_LEVEL4(H11);
+    default:READ_LEVEL4(H12);
+    }
+}
+#undef READ_LEVEL4
+
+// Held-glimpse walk. COST CAP: at most HELD_GLIMPSE_READ_CAP texel reads of the
+// reference walk, which read every cell of the finest <=16x16-cell level
+// (`exactLevel`) and, below each nonoccluding cell, its in-rect children and
+// finally pixels. The pruned walk below starts at the coarse level Evaluate
+// used and reaches the same cells through nonoccluding ancestors only (a cell
+// occluded by a parent is occluded by construction of the farthest-depth
+// pyramid). `cells` therefore accounts the reference reads in closed form:
+// the caller presets it to the exactLevel cell count and the walk adds the
+// in-rect children/pixels of each nonoccluding cell at or below exactLevel,
+// so the cap decision is the reference one. `reads` counts actual loads.
+#define HELD_GLIMPSE_READ_CAP 1024
+bool InCellRange(int2 c,int2 lo,int2 hi){return all(c>=lo)&&all(c<=hi);}
+uint PendingGet(uint lo,uint hi,int level)
+{
+    if(level<8)return (lo>>(uint)(level*4))&15u;
+    return (hi>>(uint)((level-8)*4))&15u;
+}
+void PendingSet(inout uint lo,inout uint hi,int level,uint m)
+{
+    if(level<8){uint s=(uint)(level*4);lo=(lo&~(15u<<s))|(m<<s);}
+    else{uint s=(uint)((level-8)*4);hi=(hi&~(15u<<s))|(m<<s);}
+}
+void HeldLeaf(int2 cell,int2 p0,int2 p1,float nearest,float bias,uint budget,bool fullDepth,
+    inout uint visible,inout uint cells,inout uint reads,inout bool invalidDepth,inout bool limited)
+{
+    // Without matching full-resolution depth every nonoccluding H0 cell counts as 4 pixels.
+    if(!fullDepth){visible+=4;return;}
+    int2 lo=max(cell*2,p0),hi=min(cell*2+int2(1,1),p1),d=max(hi-lo+1,0);
+    uint n=(uint)(d.x*d.y);
+    cells+=n;reads+=n;limited=cells>HELD_GLIMPSE_READ_CAP;
+    if(!limited)CountVisibleCellPixels(cell,p0,p1,nearest,bias,budget,visible,invalidDepth);
+}
+void WalkHeldVisible(int2 p0,int2 p1,int top,int exactLevel,float nearest,float bias,uint budget,bool fullDepth,
+    inout uint visible,inout uint cells,inout uint reads,inout bool invalidDepth,inout bool limited)
+{
+    int2 t0=p0>>(top+1),t1=p1>>(top+1);
+    [loop]for(int ty=t0.y;ty<=t1.y&&visible<=budget&&!invalidDepth&&!limited;ty++)
+    [loop]for(int tx=t0.x;tx<=t1.x&&visible<=budget&&!invalidDepth&&!limited;tx++)
+    {
+        float tz=ReadLevel(top,int2(tx,ty));reads++;
+        invalidDepth=!isfinite(tz)||tz<0||tz>1;
+        if(invalidDepth||DepthOccludes(nearest,tz,bias))continue;
+        if(top==0)
+        {
+            HeldLeaf(int2(tx,ty),p0,p1,nearest,bias,budget,fullDepth,visible,cells,reads,invalidDepth,limited);
+            continue;
+        }
+        // Stackless depth-first walk over 2x2 sibling groups. g is the level of
+        // the group's cells and gb its even base cell; m holds the nonoccluding
+        // siblings still to visit, parked per level in pendLo/pendHi (4 bits each)
+        // while a child's subtree runs. A group's parent group is recovered from gb.
+        int g=top-1;int2 gb=int2(tx,ty)*2;
+        uint m=0,pendLo=0,pendHi=0;bool fresh=true;
+        [loop]while(g<top&&visible<=budget&&!invalidDepth&&!limited)
+        {
+            if(fresh)
+            {
+                fresh=false;m=0;
+                int2 lo=p0>>(g+1),hi=p1>>(g+1);
+                int2 b=gb+int2(1,0),c=gb+int2(0,1),d=gb+int2(1,1);
+                uint present=(InCellRange(gb,lo,hi)?1u:0u)|(InCellRange(b,lo,hi)?2u:0u)|(InCellRange(c,lo,hi)?4u:0u)|(InCellRange(d,lo,hi)?8u:0u);
+                uint n=countbits(present);
+                reads+=n;
+                if(g<exactLevel){cells+=n;limited=cells>HELD_GLIMPSE_READ_CAP;}
+                if(!limited)
+                {
+                    float4 v=ReadLevel4(g,clamp(gb,lo,hi),clamp(b,lo,hi),clamp(c,lo,hi),clamp(d,lo,hi));
+                    [unroll]for(int q=0;q<4;q++)
+                    {
+                        bool inRect=((present>>q)&1u)!=0;
+                        bool bad=inRect&&(!isfinite(v[q])||v[q]<0||v[q]>1);
+                        invalidDepth=invalidDepth||bad;
+                        if(inRect&&!bad&&!DepthOccludes(nearest,v[q],bias))m|=1u<<q;
+                    }
+                }
+            }
+            else if(m==0)
+            {
+                if(g==top-1)g=top;
+                else{g++;gb=(gb>>2)<<1;m=PendingGet(pendLo,pendHi,g);}
+            }
+            else
+            {
+                int q=(int)firstbitlow(m);m&=m-1u;
+                int2 cell=gb+int2(q&1,q>>1);
+                if(g==0)HeldLeaf(cell,p0,p1,nearest,bias,budget,fullDepth,visible,cells,reads,invalidDepth,limited);
+                else{PendingSet(pendLo,pendHi,g,m);g--;gb=cell*2;fresh=true;}
+            }
+        }
     }
 }
 
@@ -380,78 +512,22 @@ Result RefineHeldGlimpse(uint i,Box box,int2 p0,int2 p1,float nearest,Result r,f
     float sourceArea=(float)FullSize.x*(float)FullSize.y;
     float scaledArea=HeldGlimpseMaxArea*sourceArea/(DetailOutputSize.x*DetailOutputSize.y);
     if(!isfinite(scaledArea))return r;
-    uint budget=(uint)min(sourceArea,floor(scaledArea)),visible=0,cells=0;
+    uint budget=(uint)min(sourceArea,floor(scaledArea)),visible=0,reads=0;
     uint sw,sh,hw,hh;FullDepth.GetDimensions(sw,sh);H0.GetDimensions(hw,hh);
     bool fullDepth=all(uint2(sw,sh)==(uint2)FullSize)&&all(uint2(hw,hh)==(uint2)((FullSize+1)/2));
+    // Finest <=16x16-cell level: the reference cost model and cap. The walk itself
+    // starts at Evaluate's coarse level so occluding coarse cells prune whole subtrees.
     int level=0;
     [loop]while(level<(int)r.mip&&any((p1>>(level+1))-(p0>>(level+1))+1>EXACT_REFINE_SPAN))level++;
-    int2 q0=p0>>(level+1),q1=p1>>(level+1);
-    bool invalidDepth=false,limited=false;
-    [loop]for(int y=q0.y;y<=q1.y&&visible<=budget&&!invalidDepth&&!limited;y++)
-    [loop]for(int x=q0.x;x<=q1.x&&visible<=budget&&!invalidDepth&&!limited;x++)
-    {
-        // Stackless depth-first walk: only descend into cells that failed to
-        // occlude. The low coordinate bits retain the next sibling on ascent.
-        int walkLevel=level;int2 cell=int2(x,y);bool done=false;
-        [loop]while(!done&&visible<=budget&&!invalidDepth&&!limited)
-        {
-            bool descend=false;
-            if(all(cell>=(p0>>(walkLevel+1)))&&all(cell<=(p1>>(walkLevel+1))))
-            {
-                if(cells>=1024)limited=true;
-                else
-                {
-                    float z=ReadLevel(walkLevel,cell);cells++;
-                    invalidDepth=!isfinite(z)||z<0||z>1;
-                    bool occludes=!invalidDepth&&DepthOccludes(nearest,z,bias);
-                    if(!invalidDepth&&!occludes)
-                    {
-                        if(walkLevel>0)descend=true;
-                        else if(!fullDepth)visible+=4;
-                        else
-                        {
-                            [loop]for(int q=0;q<4&&visible<=budget&&!invalidDepth&&!limited;q++)
-                            {
-                                int2 pixel=cell*2+int2(q&1,q>>1);
-                                if(all(pixel>=p0)&&all(pixel<=p1))
-                                {
-                                    if(cells>=1024)limited=true;
-                                    else
-                                    {
-                                        z=FullDepth.Load(int3(pixel,0));cells++;
-                                        invalidDepth=!isfinite(z)||z<0||z>1;
-                                        bool pixelOccludes=DepthOccludes(nearest,z,bias);
-                                        if(!invalidDepth&&!pixelOccludes)visible++;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if(descend){cell*=2;walkLevel--;}
-            else
-            {
-                bool advance=true;
-                [loop]while(advance)
-                {
-                    if(walkLevel==level){done=true;advance=false;}
-                    else
-                    {
-                        int quadrant=(cell.x&1)+((cell.y&1)<<1);
-                        cell>>=1;
-                        if(quadrant<3){int next=quadrant+1;cell=cell*2+int2(next&1,next>>1);advance=false;}
-                        else walkLevel++;
-                    }
-                }
-            }
-        }
-    }
+    int2 span=(p1>>(level+1))-(p0>>(level+1))+1;
+    uint cells=(uint)(span.x*span.y);
+    bool invalidDepth=false,limited=cells>HELD_GLIMPSE_READ_CAP;
+    WalkHeldVisible(p0,p1,(int)r.mip,level,nearest,bias,budget,fullDepth,visible,cells,reads,invalidDepth,limited);
     // Decide only after traversal; a budget/read-cap failure leaves the
     // original visible result available to the existing detail-hole policy.
-    if(invalidDepth){r.state=2;r.reason=6;r.cells+=cells;return r;}
+    if(invalidDepth){r.state=2;r.reason=6;r.cells+=reads;return r;}
     if(limited||visible>budget)return r;
-    r.state=1;r.reason=37;r.mip=level;r.cells+=cells;r.pad=float2(visible,cells);return r;
+    r.state=1;r.reason=37;r.cells+=reads;r.pad=float2(visible,cells);return r;
 }
 
 // state: 0 not proven occluded, 1 occluded, 2 uncertain, 3 outside.
@@ -495,11 +571,14 @@ bool InsideNearZone(Box box)
         &&!OutsidePlane(NearZoneVP[3]+NearZoneVP[1],box)&&!OutsidePlane(NearZoneVP[3]-NearZoneVP[1],box);
 }
 
-Result Evaluate(uint i)
+bool VPFinite(){return all(isfinite(VP[0]))&&all(isfinite(VP[1]))&&all(isfinite(VP[2]))&&all(isfinite(VP[3]));}
+// vpFinite is VPFinite(), evaluated once per thread group by the compact kernels; Evaluate() below evaluates it per call.
+// fullRefinement must be a compile-time literal: false drops the approximate refinements (decal share, held glimpse, detail holes) for the optic merge.
+Result EvaluateBox(uint i,bool vpFinite,bool fullRefinement)
 {
     Box box=Boxes[i];Result r=(Result)0;r.state=2;
     if(box.valid!=1){r.reason=box.valid==0?1:box.valid;return r;}
-    if(!all(isfinite(VP[0]))||!all(isfinite(VP[1]))||!all(isfinite(VP[2]))||!all(isfinite(VP[3]))){r.reason=4;return r;}
+    if(!vpFinite){r.reason=4;return r;}
     if(!all(isfinite(box.center))||!all(isfinite(box.extent))||any(box.extent<0)){r.reason=4;return r;}
     if(InsideNearZone(box)){r.state=0;r.reason=40;return r;}
     uint outside=Outside(box);if(outside!=0){r.state=3;r.reason=outside;return r;}
@@ -565,7 +644,7 @@ Result Evaluate(uint i)
         r=RefineExactOcclusion(p0,p1,nearest,level,r,bias);
         if(r.state==1||r.state==2)return r;
     }
-    [branch]if(!hidden)
+    [branch]if(!hidden&&fullRefinement)
     {
         // A rejected oriented projection may use the AABB for strict proofs,
         // but must fail open before any later approximate refinement.
@@ -581,46 +660,64 @@ Result Evaluate(uint i)
         r=RefineHeldGlimpse(i,box,p0,p1,nearest,r,bias);
         if(r.state==1||r.state==2)return r;
     }
-    [branch]if(!hidden&&distantDetail&&DetailMode>=2)return RefineDetailHoles(i,box,r,bias);
+    [branch]if(fullRefinement&&!hidden&&distantDetail&&DetailMode>=2)return RefineDetailHoles(i,box,r,bias);
     return r;
 }
+Result Evaluate(uint i){return EvaluateBox(i,VPFinite(),true);}
 [numthreads(64,1,1)]
 void TestBounds(uint3 t:SV_DispatchThreadID){if(t.x<(uint)BoxCount)Results[t.x]=Evaluate(t.x);}
 RWStructuredBuffer<uint> Compact;
+// TestCompact/TestCompactRange: one box per thread; four adjacent threads build one packed word through groupshared.
+// Group-wide uniform facts are computed once by thread 0: bit0 = Hi-Z source metadata matches this query, bit1 = VP finite.
+groupshared uint gsFlags;
+groupshared uint gsBytes[64];
+uint CompactGroupFlags(){return (DepthInfo[0]==(uint)FullSize.x&&DepthInfo[1]==(uint)FullSize.y&&DepthInfo[2]==0&&DepthInfo[3]==(uint)SourceToken?1u:0u)|(VPFinite()?2u:0u);}
+// An invalid source overrides every valid box with state 2 reason 30, so those boxes are not evaluated.
+uint CompactByte(uint box,uint flags)
+{
+    if((flags&1u)==0)return 2u|(30u<<2);
+    Result r=EvaluateBox(box,(flags&2u)!=0,true);
+    return (r.state&3u)|((r.reason&63u)<<2);
+}
+// Boxes that are absent (past BoxCount or the word is not written) contribute zero bytes, like the old per-word loop.
+uint CompactWord(uint gi){return (gsBytes[gi]&255u)|((gsBytes[gi+1]&255u)<<8)|((gsBytes[gi+2]&255u)<<16)|((gsBytes[gi+3]&255u)<<24);}
 [numthreads(64,1,1)]
-void TestCompact(uint3 t:SV_DispatchThreadID)
+void TestCompact(uint3 t:SV_DispatchThreadID,uint gi:SV_GroupIndex)
 {
     uint capacity,stride;Compact.GetDimensions(capacity,stride);
-    if(capacity<4)return;
-    if(t.x==0){Compact[0]=DepthInfo[0];Compact[1]=DepthInfo[1];Compact[2]=DepthInfo[2];Compact[3]=DepthInfo[3];}
-    uint start=t.x*4;if(start >= (uint)BoxCount || t.x+4>=capacity)return;
-    uint packed=0;
-    [unroll]for(uint lane=0;lane<4;lane++)if(start+lane<(uint)BoxCount){
-        Result r=Evaluate(start+lane);
-        if(DepthInfo[0]!=(uint)FullSize.x||DepthInfo[1]!=(uint)FullSize.y||DepthInfo[2]!=0||DepthInfo[3]!=(uint)SourceToken){r.state=2;r.reason=30;}
-        packed|=((r.state&3)|((r.reason&63)<<2))<<(lane*8);
-    }
-    Compact[t.x+4]=packed;
+    bool ok=capacity>=4;
+    if(gi==0)gsFlags=CompactGroupFlags();
+    GroupMemoryBarrierWithGroupSync();
+    if(ok&&t.x==0){Compact[0]=DepthInfo[0];Compact[1]=DepthInfo[1];Compact[2]=DepthInfo[2];Compact[3]=DepthInfo[3];}
+    uint word=t.x>>2;
+    bool live=ok&&t.x<(uint)BoxCount&&word+4<capacity;
+    uint b=0;
+    [branch]if(live)b=CompactByte(t.x,gsFlags);
+    gsBytes[gi]=b;
+    GroupMemoryBarrierWithGroupSync();
+    if((gi&3)==0&&live)Compact[word+4]=CompactWord(gi);
 }
 
 int RangeFirstWord,RangeWordCount,RangeGroupStride,ResultToken;
 [numthreads(64,1,1)]
-void TestCompactRange(uint3 t:SV_DispatchThreadID)
+void TestCompactRange(uint3 t:SV_DispatchThreadID,uint gi:SV_GroupIndex)
 {
     uint capacity,stride;Compact.GetDimensions(capacity,stride);
-    if(capacity<4)return;
-    bool sourceValid=DepthInfo[0]==(uint)FullSize.x&&DepthInfo[1]==(uint)FullSize.y&&DepthInfo[2]==0&&DepthInfo[3]==(uint)SourceToken;
-    if(t.x==0){Compact[0]=DepthInfo[0];Compact[1]=DepthInfo[1];Compact[2]=sourceValid?0u:(DepthInfo[2]|1u);Compact[3]=(uint)ResultToken;}
-    if(t.x>=(uint)RangeWordCount||t.x+4>=capacity)return;
-    uint word=(uint)RangeFirstWord+(t.x/32)*32*(uint)RangeGroupStride+(t.x&31);
-    uint start=word*4,packed=0;
-    [unroll]for(uint lane=0;lane<4;lane++)if(start+lane<(uint)BoxCount)
-    {
-        Result r=Evaluate(start+lane);
-        if(!sourceValid){r.state=2;r.reason=30;}
-        packed|=((r.state&3)|((r.reason&63)<<2))<<(lane*8);
-    }
-    Compact[4+t.x]=packed;
+    bool ok=capacity>=4;
+    if(gi==0)gsFlags=CompactGroupFlags();
+    GroupMemoryBarrierWithGroupSync();
+    uint flags=gsFlags;
+    if(ok&&t.x==0){Compact[0]=DepthInfo[0];Compact[1]=DepthInfo[1];Compact[2]=(flags&1u)!=0?0u:(DepthInfo[2]|1u);Compact[3]=(uint)ResultToken;}
+    uint slot=t.x>>2;
+    bool active=ok&&slot<(uint)RangeWordCount&&slot+4<capacity;
+    uint word=(uint)RangeFirstWord+(slot/32)*32*(uint)RangeGroupStride+(slot&31);
+    uint box=word*4+(t.x&3);
+    uint b=0;
+    [branch]if(active&&box<(uint)BoxCount)b=CompactByte(box,flags);
+    gsBytes[gi]=b;
+    GroupMemoryBarrierWithGroupSync();
+    // The word is written even when every box of it is past BoxCount (all-zero bytes), as before.
+    if((gi&3)==0&&active)Compact[4+slot]=CompactWord(gi);
 }
 
 // The engine rebinds Evaluate globals to the optic view for these merge passes.
@@ -633,9 +730,12 @@ bool InsideOpticMargin(Box box)
     return !OutsidePlane(OpticMarginVP[3],box)&&!OutsidePlane(OpticMarginVP[3]+OpticMarginVP[0],box)&&!OutsidePlane(OpticMarginVP[3]-OpticMarginVP[0],box)
         &&!OutsidePlane(OpticMarginVP[3]+OpticMarginVP[1],box)&&!OutsidePlane(OpticMarginVP[3]-OpticMarginVP[1],box);
 }
+// Optic merge evaluation: the runtime always binds DetailMode<=1, a zero decal share and HeldGlimpseMaxArea=0 for these passes, so the
+// held-glimpse, decal visible-share and detail-hole refinements cannot change a result. Passing a literal false lets the compiler drop them.
+Result EvaluateOptic(uint i){return EvaluateBox(i,VPFinite(),false);}
 uint MergeOpticWord(uint packed,uint start,bool sourceValid)
 {
-    [unroll]for(uint lane=0;lane<4;lane++)if(start+lane<(uint)BoxCount)
+    [loop]for(uint lane=0;lane<4;lane++)if(start+lane<(uint)BoxCount)
     {
         uint shift=lane*8,f=(packed>>shift)&255u,fs=f&3u;
         [branch]if((fs==1u||fs==3u)&&Boxes[start+lane].valid==1&&InsideOpticMargin(Boxes[start+lane]))
@@ -643,7 +743,7 @@ uint MergeOpticWord(uint packed,uint start,bool sourceValid)
             uint o=2u|(35u<<2);
             [branch]if(sourceValid)
             {
-                Result r=Evaluate(start+lane);
+                Result r=EvaluateOptic(start+lane);
                 if(r.state==3&&fs==3u)continue;
                 if(r.state==3&&fs==1u){r.state=OpticRingHold!=0?3u:0u;r.reason=34;}
                 o=(r.state&3u)|((r.reason&63u)<<2);

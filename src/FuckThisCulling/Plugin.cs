@@ -32,6 +32,7 @@ namespace FuckThisCulling
         internal ConfigEntry<float> DetailDistance,DetailDiameter,DetailVisibleArea,HeldGlimpseArea;
         internal ConfigEntry<float> DecalVisibleSharePercent,DecalMinimumDistanceMetres;
         internal ConfigEntry<float> NearZoneDistance,NearZoneSidePadding,NearZoneBandBelow,NearZoneBandAbove;
+        internal ConfigEntry<float> NearIgnoreDepth,NearIgnoreWidth,NearIgnoreHeight;
         internal ConfigEntry<bool> StabilizeTinyHoles;
         internal ConfigEntry<ChangeDetectionMode> ChangeDetection;
         internal ConfigEntry<QueryCadence> Cadence;

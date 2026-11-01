@@ -1086,6 +1086,8 @@ namespace FuckThisCulling
             if(timing!=null){Marshal.WriteInt32(slot.packet,slot.token);cb.IssuePluginEventAndData(timing.Callback,0,slot.packet);}
             cb.SetComputeIntParam(shader,reversedId,SystemInfo.usesReversedZBuffer?1:0);cb.SetComputeIntParam(shader,sourceTokenId,slot.sourceCycleToken);
             cb.SetComputeIntParam(shader,resultTokenId,slot.token);
+            // One bind covers the level-0 copy (CopyDepth/CopyDepthSnapshot), later ranged slices without a snapshot block, and the query kernel's FullDepth reads.
+            BindNearIgnore(cb,slot,false);
             bool buildSnapshot=!slot.ranged||slot.sliceIndex==0;
             if(buildSnapshot)
             {
@@ -1119,8 +1121,10 @@ namespace FuckThisCulling
             BindBoxAxes(cb,kernel);
             for(int i=0;i<13;i++)cb.SetComputeTextureParam(shader,kernel,hizIds[i],levels[Math.Min(i,levels.Count-1)]);
             FlushHeldMask(cb);cb.SetComputeBufferParam(shader,kernel,heldMaskId,heldMask);
-            int groups=((slot.ranged?slot.wordCount:(slot.sourceBoxCount+3)/4)+63)/64;
-            cb.DispatchCompute(shader,kernel,groups,1,1);RecordOpticMerge(slot,groups);
+            // TestCompact/TestCompactRange run one box per thread (four adjacent threads build one packed word); MergeOptic* keep one thread per packed word.
+            int packedWords=slot.ranged?slot.wordCount:(slot.sourceBoxCount+3)/4;
+            cb.DispatchCompute(shader,kernel,(packedWords*4+63)/64,1,1);
+            int groups=(packedWords+63)/64;RecordOpticMerge(slot,groups);
             if(gpuChanges)
             {
                 int mark=slot.ranged?rangeChangeKernel:changeKernel;

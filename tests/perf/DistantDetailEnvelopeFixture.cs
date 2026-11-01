@@ -68,7 +68,7 @@ try
         cb.SetComputeBufferParam(shader,query,"BoxAxes",boxAxes);cb.SetComputeIntParam(shader,"OrientedBoxes",0);
         cb.SetComputeFloatParam(shader,"DecalVisibleSharePercent",0);cb.SetComputeFloatParam(shader,"DecalMinimumDistanceMetres",50);
         cb.SetComputeBufferParam(shader,query,"Boxes",input);cb.SetComputeBufferParam(shader,query,"Compact",compact);cb.SetComputeBufferParam(shader,query,"DepthInfo",info);cb.SetComputeTextureParam(shader,query,"FullDepth",source);for(int i=0;i<13;i++)cb.SetComputeTextureParam(shader,query,"H"+i,levels[Math.Min(i,levels.Count-1)]);
-        for(int i=0;i<dispatches;i++)cb.DispatchCompute(shader,query,((count+3)/4+63)/64,1,1);cb.RequestAsyncReadback(compact,callbacks[mode]);return cb;
+        for(int i=0;i<dispatches;i++)cb.DispatchCompute(shader,query,(count+63)/64,1,1);cb.RequestAsyncReadback(compact,callbacks[mode]);return cb;
     }
     void Execute(UnityEngine.Rendering.CommandBuffer cb){int before=fences;Graphics.ExecuteCommandBuffer(cb);UnityEngine.Rendering.AsyncGPUReadback.WaitAllRequests();Check(fences==before+1&&failure==null,"compact fence/classification "+failure);}
     // Validate mixed cases before timing; no cameras, renderers or images are read back.

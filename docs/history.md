@@ -223,3 +223,45 @@ The decisive **same-session, same-pose** comparison used `runtime-20261030-12221
 ### Follow-up: disabling hidden LOD groups (experimental)
 
 Native analysis ([`artifacts/native-layout/lod-investigation.md`](../artifacts/native-layout/lod-investigation.md), [layout rows](unityplayer-layout.md#lod-group-enable-state-native-evidence)) showed `ForceLOD` leaves the `CalculateLODMasks` parent-loop visit and, for perspective cameras, the per-group distance and square root computed before the forced-byte early return. Disabling a group instead swap-removes its slot (`RemoveLODGroup` `0x4FD550`, count decrement `0x4FD748`), so the loop no longer visits it. That motivated the opt-in `[Experiments] DisableHiddenLodGroups` (see [architecture](architecture.md#disabled-lod-groups-experimental)), implemented as new code, not by restoring the removed patch. Unlike forcing, it must re-enable the group before any member reveal and excludes `ShadowsOnly` members and PC-cell groups. A same-session on/off measurement (2026-10-31, one session) showed a main-thread LOD reduction and a smaller frame-time gain, unlike forcing; see the [handoff record](performance-correctness-handoff.md#disabled-lod-groups-follow-up-perf-3).
+
+## Peek pop-in experiments (2026-11-01)
+
+Problem: in CQB, rapid lean or strafe transitions past a nearby wall or door frame expose geometry that Hi-Z hid behind it. The reveal arrives two frames late (the result-age floor) and shows a hole.
+
+- **CPU motion reveal (stashed, not in the tree):** abandoned.
+- **Parallax erosion of all near occluders (stashed, not in the tree):** Editor measurements showed hidden counts down 6% at 10 cm and 13% at 20 cm, with about 13–25× more visibility flips while leaning. In-game it lost most culling in CQB and tanked performance. Abandoned.
+- **Replacement:** a narrow central ignore box for near occluders (`[Near occluders]`, see [architecture](architecture.md)). Unmeasured in-game.
+
+Both earlier approaches removed most culling, which is why neither was kept.
+
+## Query shader optimization (2026-11-01)
+
+Scope: `assets/Visibility.compute` Hi-Z query pass (`TestCompact`, `TestCompactRange`, `MergeOptic*`, held-glimpse walk). Observations are Editor/D3D11 timestamps on the Customs dorm door at 2560x1440; they are not in-game acceptance and no matched A/B run is claimed.
+
+### Query timing
+
+- Pyramid build: about 0.065 ms.
+- Query at steady state before the change: p50 about 1.04-1.13 ms.
+- Ablations (same scene): Conservative or TinyProjectedBounds about 0.14 ms; tiny holes with `HeldGlimpseAreaPixels=0` about 0.165 ms; default 32 px about 0.48-0.70 ms, up to about 1.05 ms with more held hides.
+- Held glimpse accounted for about 70-85% of query time. Decal share, near zone and near-occluder ignore showed no measurable cost.
+- Post-optimization query timing (same harness and pose, Editor raid): steady state p50 1.04 ms standing / 1.13 ms peeking -> 0.23 / 0.25-0.28 ms (~109k vs ~116k held hides). Right after a policy rebuild (~103k held): `Conservative` 0.14 -> 0.05 ms; default policy 0.48 -> 0.067 ms standing and 0.085-0.087 ms peeking. Pyramid unchanged at ~0.065-0.07 ms. Editor-only D3D11 timestamps; the post-optimization runs had the camera pitched ~3° differently after an accidental mouse move, and in-client NVIDIA timestamps still do not resolve these ranges.
+
+### Compile cost
+
+Per-kernel `fxc` compile time, before -> after:
+
+| Kernel | Before | After |
+| --- | --- | --- |
+| TestCompact | 80.6 s | 10.7 s |
+| TestCompactRange | 63.2 s | 11.2 s |
+| MergeOptic | 101 s | 2.7 s |
+| MergeOpticRange | 122 s | 2.6 s |
+| TestBounds | 5.1 s | 10.9 s |
+
+Bundle size: 266 KB -> 86 KB.
+
+### Decisions
+
+- Compute keyword variants were evaluated and dropped. They would only strip default-on or device-constant branches (reversed Z, detail tiers), the measured cost is dominated by the default-on held-glimpse policy, and each keyword multiplies the already long bundle compile. Per-query and per-dispatch values stay uniforms.
+- Held-glimpse walk: pruned depth-first from the coarse level with batched loads; the read cap counts actual loads and is equivalent to the former 1024-read budget. Packed results match the former walk for all fixture inputs.
+- Dispatch: `TestCompact*` groups are `(packedWords*4+63)/64`; `MergeOptic*` groups are `(packedWords+63)/64`.

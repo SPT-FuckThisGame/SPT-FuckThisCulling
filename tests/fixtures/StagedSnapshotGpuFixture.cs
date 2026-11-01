@@ -83,12 +83,12 @@ for(int reverse=0;reverse<2;reverse++)foreach(int special in new[]{0,1,2})foreac
         cb.SetComputeBufferParam(shader,kernel,"Boxes",input);cb.SetComputeBufferParam(shader,kernel,"DepthInfo",info);cb.SetComputeBufferParam(shader,kernel,"Compact",compact);cb.SetComputeTextureParam(shader,kernel,"FullDepth",full);
         var levels=original?oldPyramid:pyramid;for(int level=0;level<13;level++)cb.SetComputeTextureParam(shader,kernel,"H"+level,levels[Math.Min(level,levels.Count-1)]);
     }
-    var baseline=Buffer(4+words,4);baseline.SetData(new uint[4+words]);int fullKernel=shader.FindKernel("TestCompact");Query(fullKernel,baseline,source,true);cb.DispatchCompute(shader,fullKernel,(words+63)/64,1,1);
+    var baseline=Buffer(4+words,4);baseline.SetData(new uint[4+words]);int fullKernel=shader.FindKernel("TestCompact");Query(fullKernel,baseline,source,true);cb.DispatchCompute(shader,fullKernel,(words*4+63)/64,1,1);
     uint[] frozen=null;Read(baseline,data=>frozen=data,label+" baseline");
     // The very same original full-resolution texture is overwritten before all
     // later slices. Pyramids are deliberately not rebuilt or rebound to live depth.
     cb.SetRenderTarget(source);cb.ClearRenderTarget(false,true,new Color(far,far,far,far));
-    var live=Buffer(4+words,4);live.SetData(new uint[4+words]);Query(fullKernel,live,source,true);cb.DispatchCompute(shader,fullKernel,(words+63)/64,1,1);uint[] liveData=null;Read(live,data=>liveData=data,label+" live control");
+    var live=Buffer(4+words,4);live.SetData(new uint[4+words]);Query(fullKernel,live,source,true);cb.DispatchCompute(shader,fullKernel,(words*4+63)/64,1,1);uint[] liveData=null;Read(live,data=>liveData=data,label+" live control");
     finalChecks.Add(()=>
     {
         Check(frozen!=null&&liveData!=null,label+" baseline/control available");if(frozen==null||liveData==null)return;
@@ -110,7 +110,7 @@ for(int reverse=0;reverse<2;reverse++)foreach(int special in new[]{0,1,2})foreac
             uint result=(uint)(token+=3),predecessor=prior;var wasWritten=(bool[])written.Clone();
             var compact=Buffer(maskOffset+1+masks,4);var poison=Enumerable.Repeat(uint.MaxValue,maskOffset+1+masks).ToArray();compact.SetData(poison);
             cb.SetComputeIntParam(shader,"RangeFirstWord",first);cb.SetComputeIntParam(shader,"RangeWordCount",length);cb.SetComputeIntParam(shader,"RangeGroupStride",stride);cb.SetComputeIntParam(shader,"ResultToken",(int)result);
-            int range=shader.FindKernel("TestCompactRange");Query(range,compact,snapshot);cb.DispatchCompute(shader,range,(length+63)/64,1,1);
+            int range=shader.FindKernel("TestCompactRange");Query(range,compact,snapshot);cb.DispatchCompute(shader,range,(length*4+63)/64,1,1);
             int mark=shader.FindKernel("MarkChangedWordsRange");cb.SetComputeIntParam(shader,"DirtyMaskOffset",maskOffset);cb.SetComputeBufferParam(shader,mark,"Compact",compact);cb.SetComputeBufferParam(shader,mark,"PreviousVisibility",previous);cb.DispatchCompute(shader,mark,masks,1,1);
             uint[] received=null;string packetLabel=label+" N="+n+" stride="+stride+" cycle="+cycle+" slice="+slice;
             Read(compact,data=>received=data,packetLabel);
@@ -133,7 +133,7 @@ for(int reverse=0;reverse<2;reverse++)foreach(int special in new[]{0,1,2})foreac
     {
         uint result=(uint)++token;var mismatch=Buffer(4+words,4);mismatch.SetData(new uint[4+words]);
         cb.SetComputeIntParam(shader,"SourceToken",sourceToken+7);cb.SetComputeIntParam(shader,"ResultToken",(int)result);cb.SetComputeIntParam(shader,"RangeFirstWord",0);cb.SetComputeIntParam(shader,"RangeWordCount",words);cb.SetComputeIntParam(shader,"RangeGroupStride",1);
-        int k=shader.FindKernel("TestCompactRange");Query(k,mismatch,snapshot);cb.DispatchCompute(shader,k,(words+63)/64,1,1);
+        int k=shader.FindKernel("TestCompactRange");Query(k,mismatch,snapshot);cb.DispatchCompute(shader,k,(words*4+63)/64,1,1);
         Read(mismatch,data=>{Check(data[2]!=0,label+" mismatched SourceToken invalidates snapshot header/cycle proof");Check(data[3]==result,label+" mismatched source retains unique result");for(int i=0;i<boxCount;i++)Check(((data[4+i/4]>>((i&3)*8))&255u)==122u,label+" fixed SourceToken guard "+i);},label+" mismatched source");
         cb.SetComputeIntParam(shader,"SourceToken",sourceToken);
     }

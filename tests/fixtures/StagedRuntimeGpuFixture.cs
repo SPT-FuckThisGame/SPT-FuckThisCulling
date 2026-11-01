@@ -132,7 +132,7 @@ try
         c.SetComputeFloatParam(shader,"DecalVisibleSharePercent",0);c.SetComputeFloatParam(shader,"DecalMinimumDistanceMetres",50);
         c.SetComputeBufferParam(shader,k,"Boxes",(ComputeBuffer)Get(e,"bounds"));c.SetComputeBufferParam(shader,k,"DepthInfo",(ComputeBuffer)Get(e,"info"));c.SetComputeBufferParam(shader,k,"Compact",output);c.SetComputeTextureParam(shader,k,"FullDepth",full);
         for(int i=0;i<13;i++)c.SetComputeTextureParam(shader,k,"H"+i,(RenderTexture)levels[Math.Min(i,levels.Count-1)]);
-        c.DispatchCompute(shader,k,(packedWords+63)/64,1,1);var data=Capture(c,output,label);SaveWords(label,data);return data;
+        c.DispatchCompute(shader,k,(packedWords*4+63)/64,1,1);var data=Capture(c,output,label);SaveWords(label,data);return data;
     }
     bool Dirty(uint a,uint b){if(((a^b)&0x03030303u)!=0)return true;for(int q=0;q<4;q++){uint x=(a>>(q*8))&255u,y=(b>>(q*8))&255u;if(x!=y&&(x>>2==33||y>>2==33))return true;}return false;}
     foreach(bool changes in new[]{false,true})foreach(int interval in new[]{1,2,3,4})
