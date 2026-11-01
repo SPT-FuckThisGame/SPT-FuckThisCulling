@@ -1,6 +1,6 @@
 # Research history — historical evidence, not current behavior
 
-This consolidates the research that led to FuckThisCulling 0.2.0. **Use [architecture](architecture.md) for current code and [known issues](known-issues.md) for open validation.** Old defaults, mode menus, hotkeys, paths and startup budgets below are historical; they are not instructions for today's build.
+This consolidates the research that led to FuckThisCulling 0.2.0. **Use [architecture](architecture.md) for current code.** Old defaults, mode menus, hotkeys, paths and startup budgets below are historical; they are not instructions for today's build.
 
 ## Why runtime GPU Hi-Z?
 
@@ -111,7 +111,7 @@ Every row is historical. 0.1.0 and 0.1.6 are only retrospectively described in t
 
 ### Startup history must not be merged
 
-0.1.30 spread preliminary work across frames but still had a measured Streets activation frame of **3.5–4.6 s**. 0.1.31/0.1.32 logs showed preparation **7.9–11.4 s** distributed over thousands of frames and handoff **~1.4 s** over hundreds, often finishing too late. 0.1.34 replaced that budgeted architecture with blocking A/B/C and journals to avoid repeated full restarts. The 0.1.36 open-points “last live” blocking values are quoted, with their evidence boundary, in [known issues](known-issues.md). Removed `Startup/*BudgetMs` settings do not apply now.
+0.1.30 spread preliminary work across frames but still had a measured Streets activation frame of **3.5–4.6 s**. 0.1.31/0.1.32 logs showed preparation **7.9–11.4 s** distributed over thousands of frames and handoff **~1.4 s** over hundreds, often finishing too late. 0.1.34 replaced that budgeted architecture with blocking A/B/C and journals to avoid repeated full restarts. The 0.1.36 open-points “last live” Streets blocking values were A **5.4–5.8 s**, B **1.6–5.0 s**, C **~1.6 s**, seed reconciliation **~0.8 s** and pause/drain **~0.3 s**; these are retained observations from differing startup generations, not freshly measured 0.1.36/0.2.0 costs. Removed `Startup/*BudgetMs` settings do not apply now.
 
 ## Source record and artifact policy
 

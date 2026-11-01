@@ -89,7 +89,7 @@ object Setup(bool keepShadows)
     foreach(string n in new[]{"CullLoot","CullMovables","CullWindows","IncludePanes"})Config(host,n,true);
     Config(host,"KeepShadows",keepShadows);Config(host,"PreservedShadowMinDiameter",0f);Config(host,"BoundsScale",1f);Config(host,"BoundsPadding",0f);
     var engine=Empty(et);Set(engine,"host",host);Set(engine,"pc",gate);Set(engine,"mask",-1);Set(engine,"preparing",true);Set(engine,"shadowTopologyPreparing",true);
-    foreach(string n in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","coverageAuditEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline","stableVisible"})
+    foreach(string n in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","coverageAuditEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline"})
     {var field=et.GetField(n,flags);field.SetValue(engine,Activator.CreateInstance(field.FieldType));}
     foreach(string n in new[]{"Eligible","InFrustum","Suppressed","AlreadyDisabled"})Set(engine,n,new int[3]);
     Set(engine,"pendingHead",-1);Set(engine,"pendingTail",-1);Set(engine,"generation",1);

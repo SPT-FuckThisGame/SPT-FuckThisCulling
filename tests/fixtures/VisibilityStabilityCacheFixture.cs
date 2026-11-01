@@ -4,14 +4,11 @@ const string root="@@REPO@@";
 const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
 var type=assembly.GetType("FuckThisCulling.VisibilityDeltaCache",true);
-var update=type.GetMethod("Update",flags);var setIgnored=type.GetMethod("SetOcclusionIgnored",flags);var reset=type.GetMethod("Reset",flags);var invalidate=type.GetMethod("Invalidate",flags);
-if(setIgnored==null)throw new Exception("Build the new cache primitive before running this fixture.");
+var update=type.GetMethod("Update",flags);var reset=type.GetMethod("Reset",flags);var invalidate=type.GetMethod("Invalidate",flags);
 int checks=0;void Check(bool okay,string why){checks++;if(!okay)throw new Exception("Visibility stability cache fixture: "+why);}
 object Cache(int n)=>Activator.CreateInstance(type,flags,null,new object[]{n},null);
 int Value(object cache,string name)=>(int)type.GetProperty(name,flags).GetValue(cache);
-void Ignore(object cache,int index,bool ignored)=>setIgnored.Invoke(cache,new object[]{index,ignored});
 void Invalid(object cache,int index)=>invalidate.Invoke(cache,new object[]{index});
-byte Canonical(int raw,bool ignored)=>(byte)(ignored&&raw<2?0:raw);
 uint[] Pack(byte[] states,int offset,int salt)
 {
     var packed=new uint[offset+(states.Length+3)/4];for(int i=0;i<packed.Length;i++)packed[i]=unchecked(0xF4FCF8FCu+(uint)(salt*4));
@@ -31,49 +28,45 @@ void Observe(object cache,uint[] packed,int offset,byte[] expected,byte[] previo
     Check(Value(cache,"ChangedCount")==changes,"exact changed count");Check(Value(cache,"ExaminedWords")==words.Count,"exact examined-word count");
     Array.Copy(expected,previous,expected.Length);
 }
-// All16 masks and all256 combinations of four raw states, with varying reason bits.
-for(int mask=0;mask<16;mask++)
+// All 256 combinations of four raw states, with varying reason bits.
 {
-    var cache=Cache(4);var previous=new byte[4];for(int lane=0;lane<4;lane++)Ignore(cache,lane,(mask&(1<<lane))!=0);
+    var cache=Cache(4);var previous=new byte[4];
     for(int raw=0;raw<256;raw++)
     {
-        var states=new byte[4];var expected=new byte[4];for(int lane=0;lane<4;lane++){states[lane]=(byte)((raw>>(lane*2))&3);expected[lane]=Canonical(states[lane],(mask&(1<<lane))!=0);}
-        Observe(cache,Pack(states,4,raw+mask),4,expected,previous,raw==0);
+        var states=new byte[4];for(int lane=0;lane<4;lane++)states[lane]=(byte)((raw>>(lane*2))&3);
+        Observe(cache,Pack(states,4,raw),4,states,previous,raw==0);
     }
 }
 // Multiword/tail counts, every lane, empty caches, alternative offsets and invalid indices.
 for(int n=0;n<=9;n++)for(int pattern=0;pattern<3;pattern++)
 {
-    var cache=Cache(n);var previous=new byte[n];var ignored=new bool[n];int offset=pattern==0?0:pattern==1?4:7;
-    foreach(int invalidIndex in new[]{int.MinValue,-1,n,int.MaxValue}){Ignore(cache,invalidIndex,true);Ignore(cache,invalidIndex,false);Invalid(cache,invalidIndex);}
-    for(int i=0;i<n;i++){ignored[i]=pattern==0||pattern==1&&(i&1)==0;Ignore(cache,i,ignored[i]);}
+    var cache=Cache(n);var previous=new byte[n];int offset=pattern==0?0:pattern==1?4:7;
+    foreach(int invalidIndex in new[]{int.MinValue,-1,n,int.MaxValue})Invalid(cache,invalidIndex);
     for(int raw=0;raw<12;raw++)
     {
-        var states=new byte[n];var expected=new byte[n];for(int i=0;i<n;i++){states[i]=(byte)((raw+i)%4);expected[i]=Canonical(states[i],ignored[i]);}
-        Observe(cache,Pack(states,offset,raw*7),offset,expected,previous,raw==0);
+        var states=new byte[n];for(int i=0;i<n;i++)states[i]=(byte)((raw+i)%4);
+        Observe(cache,Pack(states,offset,raw*7),offset,states,previous,raw==0);
     }
 }
-// Toggling forces one lane even when its effective state is already visible; duplicate calls do not.
+// Invalidation forces one lane even when its state is unchanged; duplicate calls and repeat observations do not.
 for(int raw=0;raw<4;raw++)for(int lane=0;lane<7;lane++)
 {
-    var cache=Cache(7);var previous=new byte[7];var states=Enumerable.Repeat((byte)raw,7).ToArray();var expected=(byte[])states.Clone();
-    Observe(cache,Pack(states,4,0),4,expected,previous,true);
-    Ignore(cache,lane,true);expected[lane]=Canonical(raw,true);Observe(cache,Pack(states,4,1),4,expected,previous,false,new HashSet<int>{lane});
-    Ignore(cache,lane,true);Observe(cache,Pack(states,4,17),4,expected,previous,false);
-    Invalid(cache,lane);Observe(cache,Pack(states,4,18),4,expected,previous,false,new HashSet<int>{lane});
-    Ignore(cache,lane,false);expected[lane]=(byte)raw;Observe(cache,Pack(states,4,19),4,expected,previous,false,new HashSet<int>{lane});
-    Ignore(cache,lane,false);Observe(cache,Pack(states,4,20),4,expected,previous,false);
-    Ignore(cache,lane,true);Ignore(cache,lane,false);Observe(cache,Pack(states,4,21),4,expected,previous,false,new HashSet<int>{lane});
+    var cache=Cache(7);var previous=new byte[7];var states=Enumerable.Repeat((byte)raw,7).ToArray();
+    Observe(cache,Pack(states,4,0),4,states,previous,true);
+    Observe(cache,Pack(states,4,1),4,states,previous,false);
+    Invalid(cache,lane);Observe(cache,Pack(states,4,18),4,states,previous,false,new HashSet<int>{lane});
+    Invalid(cache,lane);Invalid(cache,lane);Observe(cache,Pack(states,4,19),4,states,previous,false,new HashSet<int>{lane});
+    Observe(cache,Pack(states,4,20),4,states,previous,false);
 }
-// Guards must remain 2/3 while ignored; transitions into them still reach the consumer immediately.
+// Guard states 2/3 and transitions into them reach the consumer immediately.
 {
-    var cache=Cache(5);var previous=new byte[5];bool first=true;for(int i=0;i<5;i++)Ignore(cache,i,true);
-    foreach(byte raw in new byte[]{1,0,2,3,1,3,2,0}){var states=Enumerable.Repeat(raw,5).ToArray();var expected=Enumerable.Repeat(Canonical(raw,true),5).ToArray();Observe(cache,Pack(states,4,raw),4,expected,previous,first);first=false;}
+    var cache=Cache(5);var previous=new byte[5];bool first=true;
+    foreach(byte raw in new byte[]{1,0,2,3,1,3,2,0}){var states=Enumerable.Repeat(raw,5).ToArray();Observe(cache,Pack(states,4,raw),4,states,previous,first);first=false;}
 }
-// Reset clears ignore masks and publishes a complete fresh uncanonicalized result.
+// Reset publishes a complete fresh result.
 {
-    var cache=Cache(5);var previous=new byte[5];var states=Enumerable.Repeat((byte)1,5).ToArray();for(int i=0;i<5;i++)Ignore(cache,i,true);
-    Observe(cache,Pack(states,4,0),4,new byte[5],previous,true);reset.Invoke(cache,null);Check(Value(cache,"ChangedCount")==0&&Value(cache,"ExaminedWords")==0,"reset counters");
+    var cache=Cache(5);var previous=new byte[5];var states=Enumerable.Repeat((byte)1,5).ToArray();
+    Observe(cache,Pack(states,4,0),4,states,previous,true);reset.Invoke(cache,null);Check(Value(cache,"ChangedCount")==0&&Value(cache,"ExaminedWords")==0,"reset counters");
     Observe(cache,Pack(states,4,1),4,states,previous,true);Observe(cache,Pack(states,4,2),4,states,previous,false);
     var tail=Pack(states,4,3);tail[5]^=0xFCFCFC00u;Observe(cache,tail,4,states,previous,false);
 }
@@ -97,7 +90,7 @@ for(int raw=0;raw<4;raw++)for(int lane=0;lane<7;lane++)
         Set(h,"BoundsScale",Config(1.05f));Set(h,"BoundsPadding",Config(.75f));Set(h,"HideBudget",Config(256));Set(h,"DisabledCheckBudget",Config(32));
         var e=Empty(engineType);Set(e,"host",h);Set(e,"pc",Activator.CreateInstance(assembly.GetType("FuckThisCulling.PcGeometryGate"),true));
         Set(e,"mask",-1);Set(e,"registryReady",true);Set(e,"generation",7);Set(e,"pendingHead",-1);Set(e,"pendingTail",-1);Set(e,"budgetFrame",-1);Set(e,"coverageFrame",-1);
-        foreach(string name in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline","stableVisible"})
+        foreach(string name in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline"})
         {var field=engineType.GetField(name,flags);field.SetValue(e,Activator.CreateInstance(field.FieldType));}
         foreach(string name in new[]{"Eligible","InFrustum","Suppressed","AlreadyDisabled"})Set(e,name,new int[3]);
         Set(e,"boxes",Array.CreateInstance(boxType,260));Set(e,"applyQueue",new int[260]);Set(e,"slots",Array.CreateInstance(slotType,3));Set(e,"snapshot",Activator.CreateInstance(slotType,true));
@@ -132,8 +125,7 @@ for(int raw=0;raw<4;raw++)for(int lane=0;lane<7;lane++)
             Check((int)Get(cache,"tinyHeld")==1&&(int)Get(cache,"tinyTouchedCount")>0,"policy "+policy+" seeds contradicted tiny-hole history");
             Call(engine,"AddDesired",1);Set(queuedEntry,"admitted",true);Call(engine,"QueueHide",1);
             Call(engine,"AddDesired",2);Call(engine,"AddWaiting",2);
-            ((List<int>)Get(engine,"stableVisible")).Add(2);Set(stableEntry,"stabilityIndex",0);Ignore(cache,2,true);
-            Set(engine,"stabilityViewValid",true);Set(engine,"stabilityEnabled",true);Set(engine,"stableViewSamples",12);Set(engine,"tinyViewValid",true);
+            Set(engine,"tinyViewValid",true);
             Call(cache,"MarkGpuRepair",0);Call(cache,"AdvanceGpuRepairs");Call(cache,"MarkGpuRepair",4);
             var slots=(Array)Get(engine,"slots");var busyPacket=Packet(100);Set(oldPacket,"ready",true);Set(busyPacket,"ready",true);Set(busyPacket,"busy",true);
             slots.SetValue(oldPacket,0);slots.SetValue(busyPacket,1);
@@ -151,7 +143,7 @@ for(int raw=0;raw<4;raw++)for(int lane=0;lane<7;lane++)
                 Check((int)Get(engine,"generation")==7&&!(bool)Get(engine,"classificationInvalid")&&ReferenceEquals(Get(engine,"retained"),oldPacket),stage+" keeps packet generation/classification");
                 Check((bool)Get(oldPacket,"ready")&&(bool)Get(busyPacket,"ready")&&(int)Get(engine,"lastDecodedToken")==99&&(int)Get(engine,"lastConsumed")==99&&(bool)Get(engine,"applied"),stage+" keeps ready/predecessor/applied state");
                 Check((bool)Get(engine,"snapshotActive")&&ReferenceEquals(Get(engine,"rangeNeedsScan"),ranges)&&ranges.All(x=>!x)&&(int)Get(engine,"nextSlice")==2,stage+" keeps staged scans without replacement");
-                Check((bool)Get(queuedEntry,"pending")&&(int)Get(engine,"pendingCount")==1&&((List<int>)Get(engine,"stableVisible")).Count==1&&(int)Get(cache,"tinyHeld")==1,stage+" keeps pending/stability/tiny-hole evidence");
+                Check((bool)Get(queuedEntry,"pending")&&(int)Get(engine,"pendingCount")==1&&(int)Get(cache,"tinyHeld")==1,stage+" keeps pending/tiny-hole evidence");
                 Check(ReferenceEquals(Get(engine,"phaseLastSeen"),phases)&&phases.SequenceEqual(new long[]{41,42,43})&&(long)Get(engine,"phaseCoverageFloor")==41&&(int)Get(engine,"nextQueryFrame")==Time.frameCount+100&&commands.sizeInBytes==oldCommandBytes,stage+" keeps phase/cadence/commands");
             }
             Call(engine,"SyncDecalPolicy");Unchanged("first observation "+policy);
@@ -166,7 +158,6 @@ for(int raw=0;raw<4;raw++)for(int lane=0;lane<7;lane++)
             Check(!(bool)Get(engine,"snapshotActive")&&(int)Get(engine,"nextSlice")==0&&((HashSet<int>)Get(snapshot,"invalidatedEntries")).Count==0,"policy "+policy+" aborts staged source and clears its invalidations");
             Check((int)Get(engine,"consumedCycle")==-1&&(int)Get(engine,"consumedSliceMask")==0&&(int)Get(engine,"consumedSliceCount")==0&&!(bool)Get(engine,"consumedCycleValid")&&(int)Get(engine,"lastRangeConsumeFrame")==-1,"policy "+policy+" rejects old staged-cycle evidence");
             Check(ReferenceEquals(Get(engine,"rangeNeedsScan"),ranges)&&ranges.All(x=>x),"policy "+policy+" forces every staged range to scan");
-            Check(((List<int>)Get(engine,"stableVisible")).Count==0&&(int)Get(stableEntry,"stabilityIndex")==-1&&!(bool)Get(engine,"stabilityViewValid")&&!(bool)Get(engine,"stabilityEnabled")&&(int)Get(engine,"stableViewSamples")==0&&(int)Get(cache,"ignoredWordCount")==0,"policy "+policy+" clears stationary stability and its ignore mask");
             Check((int)Get(cache,"tinyHeld")==0&&(int)Get(cache,"tinyTouchedCount")==0&&!(bool)Get(engine,"tinyViewValid"),"policy "+policy+" clears sparse tiny-hole history and view");
             Check(phases.All(x=>x==0)&&(long)Get(engine,"phaseCoverageFloor")==0&&(bool)Get(engine,"holdNewOcclusion")&&(int)Get(engine,"nextQueryFrame")==Time.frameCount,"policy "+policy+" requires fresh coverage and schedules an immediate query");
             Check(!(bool)Get(queuedEntry,"pending")&&(int)Get(queuedEntry,"pendingPrevious")==-1&&(int)Get(queuedEntry,"pendingNext")==-1&&(int)Get(engine,"pendingCount")==0&&(int)Get(engine,"pendingHead")==-1&&(int)Get(engine,"pendingTail")==-1,"policy "+policy+" cancels the old pending hide");
@@ -231,5 +222,5 @@ for(int raw=0;raw<4;raw++)for(int lane=0;lane<7;lane++)
         finally{Call(engine,"RestoreAll");commands.Release();foreach(var obj in objects)if(obj!=null)Object.DestroyImmediate(obj);}
     }
 }
-var result="VISIBILITY_STABILITY_CACHE_FIXTURE_PASS checks="+checks+" version="+assembly.GetName().Version+"; exhaustive masks/states, guards, tails, reasons, immutable input, toggles/idempotence/invalidation/reset; live share/distance first-observation/idempotence, single-generation cutover/reset, retained/ready/staged/predecessor/stability/tiny/queue invalidation, real retained hold recovery, preserved owned flags, unchanged reason33/reason39 three-sample admission across CPU packed/empty GPU masks, duplicate-token proof rejection, immediate all-owned reveal and intentional later tiny-hole disproof. CPU-only; no client performance claim.";
+var result="VISIBILITY_STABILITY_CACHE_FIXTURE_PASS checks="+checks+" version="+assembly.GetName().Version+"; exhaustive states, guards, tails, reasons, immutable input, invalidation forcing/idempotence/reset; live share/distance first-observation/idempotence, single-generation cutover/reset, retained/ready/staged/predecessor/tiny/queue invalidation, real retained hold recovery, preserved owned flags, unchanged reason33/reason39 three-sample admission across CPU packed/empty GPU masks, duplicate-token proof rejection, immediate all-owned reveal and intentional later tiny-hole disproof. CPU-only; no client performance claim.";
 System.IO.File.WriteAllText("@@OUT@@/visibility-stability-cache-fixture.txt",result);return result;

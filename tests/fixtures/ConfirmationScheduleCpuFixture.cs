@@ -63,4 +63,4 @@ try
     string result="CONFIRMATION_SCHEDULE_CPU_PASS checks="+checks+"; large cohort, due clock, no waiting scan, budgeted maturity, head/middle/tail cancellation, FIFO order, retained token/frame budget, geometry reproof, stale holds and reset. CPU-only.";
     System.IO.File.WriteAllText("@@OUT@@/confirmation-schedule-cpu.txt",result);return result;
 }
-finally{Call(engine,"RestoreAll");Call(engine,"ResetVisibilityStability");}
+finally{Call(engine,"RestoreAll");}

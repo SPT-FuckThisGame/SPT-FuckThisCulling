@@ -39,7 +39,7 @@ object Engine(bool preserve,float threshold,int mask=-1)
     Set(host,"BoundsScale",Config(1.05f));Set(host,"BoundsPadding",Config(.75f));
     Set(host,"<Mode>k__BackingField",Enum.Parse(assembly.GetType("FuckThisCulling.TestMode",true),"D"));
     var engine=Empty(et);Set(engine,"host",host);Set(engine,"pc",Activator.CreateInstance(gt,true));engines.Add(engine);
-    foreach(string n in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","coverageAuditEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline","stableVisible"})
+    foreach(string n in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","coverageAuditEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline"})
     {var f=et.GetField(n,flags);f.SetValue(engine,Activator.CreateInstance(f.FieldType));}
     foreach(string n in new[]{"Eligible","InFrustum","Suppressed","AlreadyDisabled"})Set(engine,n,new int[3]);
     Set(engine,"mask",mask);Set(engine,"registryReady",true);Set(engine,"generation",1);Set(engine,"pendingHead",-1);Set(engine,"pendingTail",-1);

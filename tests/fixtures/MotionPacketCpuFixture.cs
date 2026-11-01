@@ -83,4 +83,4 @@ try
     string result="MOTION_PACKET_CPU_PASS checks="+checks+"; cut reconfirmation without full decode, offscreen ownership, immediate visible/uncertain restoration, sparse busy/ready/retained invalidation, late membership/reuse, zero dynamic sweep. No client FPS claim.";
     System.IO.File.WriteAllText("@@OUT@@/motion-packet-cpu.txt",result);return result;
 }
-finally{Call(engine,"RestoreAll");Call(engine,"ResetVisibilityStability");foreach(var obj in objects)if(obj!=null)Object.DestroyImmediate(obj);}
+finally{Call(engine,"RestoreAll");foreach(var obj in objects)if(obj!=null)Object.DestroyImmediate(obj);}

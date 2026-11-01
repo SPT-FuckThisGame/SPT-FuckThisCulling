@@ -17,7 +17,7 @@ namespace FuckThisCulling
         void ConfigureClassification(int index)
         {
             if(deltaCache==null||boxes==null)return;
-            deltaCache.Configure(index,entries[index].kind,boxes[index].valid==1);
+            deltaCache.Configure(index,entries[index].kind,boxes[index].valid==1);SyncPcFollow(index);
             CopyFrustumCounts();
         }
         void EnsureClassificationCache()
@@ -27,7 +27,7 @@ namespace FuckThisCulling
             // Uninitialized isolated fixtures initialize once on first consume.
             for(int i=0;i<entries.Count;i++)
             {
-                deltaCache.Configure(i,entries[i].kind,boxes[i].valid==1);
+                deltaCache.Configure(i,entries[i].kind,boxes[i].valid==1);SyncPcFollow(i);
                 deltaCache.SetOwned(i,entries[i].owned);
             }
             deltaCache.EnableActionFiltering();classificationCacheReady=true;
@@ -37,7 +37,7 @@ namespace FuckThisCulling
         {
             DecodeSetupMs=PackedScanMs=ClassificationMs=ConfirmationMs=DiagnosticDecodeMs=RestoreMs=HideApplyMs=0;
             ActionableRenderers=ScannedWords=0;
-            ScanPath=-1;ScanForcedWords=ScanIgnoredWords=ScanRepairWords=0;
+            ScanPath=-1;ScanForcedWords=ScanRepairWords=0;
         }
         void DrainTimedConfirmations()
         {

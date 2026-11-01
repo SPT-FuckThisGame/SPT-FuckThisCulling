@@ -23,7 +23,7 @@ namespace FuckThisCulling
             // Iterating dense bit lists can cost more than the existing linear
             // scan. Keep the complete packet as an inexpensive dense fallback.
             if(dirty>Math.Max(32,words/8)){Update(packed,offset);LastScanMode=3;return false;}
-            LastScanMode=2;LastForcedWords=forcedWordCount;LastIgnoredWords=ignoredWordCount;
+            LastScanMode=2;LastForcedWords=forcedWordCount;
             ChangedCount=RawChangedCount=ExaminedWords=ScannedWords=0;
             for(int group=0;group<maskWords;group++)
             {
@@ -34,7 +34,6 @@ namespace FuckThisCulling
                     int word=group*32+lane;ScannedWords++;
                     ref var metadata=ref wordMetadata[word];
                     uint current=packed[offset+word]&(word==words-1?lastWordMask:StateMask);
-                    if(ignoredWordCount!=0){uint ignored=metadata.Ignored;current&=~(ignored&~(current>>1));}
                     uint forced=metadata.Forced;if(forced!=0)ConsumeForce(word);
                     // Reason-only transitions out of tiny-hole occlusion can clear
                     // a canonical held-visible decision; the GPU marks those too.

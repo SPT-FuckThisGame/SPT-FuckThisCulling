@@ -61,7 +61,7 @@ object Engine(bool enabled=true,int capacity=32,bool keep=false)
     Set(host,"DisableHiddenLodGroups",Config(enabled));
     Set(host,"<Mode>k__BackingField",Enum.Parse(assembly.GetType("FuckThisCulling.TestMode",true),"D"));
     var engine=Empty(et);Set(engine,"host",host);Set(engine,"pc",Activator.CreateInstance(gt,true));engines.Add(engine);
-    foreach(string n in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","coverageAuditEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline","stableVisible","lodGroups","disabledLodQueue","disabledLodActive","disabledLodRenderers","disabledLodMembers","disabledLodShadowMembers"})
+    foreach(string n in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","coverageAuditEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline","lodGroups","disabledLodQueue","disabledLodActive","disabledLodRenderers","disabledLodMembers","disabledLodShadowMembers"})
     {var field=et.GetField(n,flags)??throw new Exception("Missing engine field "+n);field.SetValue(engine,Activator.CreateInstance(field.FieldType));}
     foreach(string n in new[]{"Eligible","InFrustum","Suppressed","AlreadyDisabled"})Set(engine,n,new int[3]);
     Set(engine,"mask",-1);Set(engine,"registryReady",true);Set(engine,"generation",1);Set(engine,"pendingHead",-1);Set(engine,"pendingTail",-1);

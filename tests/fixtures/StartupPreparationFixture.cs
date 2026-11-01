@@ -369,6 +369,48 @@ try
         Drain((System.Collections.IEnumerator)Call(gateMaintenance,"RefreshSteps"));
     }
     Check(overlapRejected&&(bool)Prop(gate,"TopologyValid"),"genuine detail/proxy overlap is rejected and valid gate-only refresh recovers");
+    // PerfectCullingCrossSceneSampler.Start/OnDestroy only wire/tear down worker, camera and grid-switcher state (never bake groups,
+    // renderers or switchers), so the FPS camera's sampler start must not redo GateTopology/ShadowTopology: only the prepared writer arrays refresh.
+    var samplerHost=Node("late FPS camera sampler",gateRoot.transform);var lateSampler=(Behaviour)samplerHost.AddComponent(worker);
+    int generationBeforeSampler=(int)gt.GetProperty("TopologyGeneration",statics).GetValue(null);
+    int writersBeforeSampler=(int)gt.GetProperty("WriterGeneration",statics).GetValue(null);
+    var ownedBeforeSampler=new HashSet<Renderer>(RendererSet(gate,"Owned"));
+    Call(gate,"RefreshPreparedWriters"); // Earlier fixture lifecycle events may already have bumped WriterGeneration; settle once, then require a no-op.
+    Check(!(bool)Call(gate,"RefreshPreparedWriters")&&!((System.Collections.IEnumerable)Get(gate,"preparedSamplers")).Cast<object>().Contains(lateSampler),"prepared writers are current and predate the late sampler");
+    recordTopology.Invoke(null,new object[]{lateSampler,"Start"});
+    Check((int)gt.GetProperty("TopologyGeneration",statics).GetValue(null)==generationBeforeSampler&&(bool)Prop(gate,"TopologyValid"),"sampler Start on an unchanged layout never invalidates map topology");
+    Check((int)gt.GetProperty("WriterGeneration",statics).GetValue(null)==writersBeforeSampler+1,"sampler Start marks the prepared camera/sampler arrays stale");
+    Check((bool)Call(gate,"RefreshPreparedWriters")&&((System.Collections.IEnumerable)Get(gate,"preparedSamplers")).Cast<object>().Contains(lateSampler),"stale writer refresh re-discovers the late sampler cheaply");
+    Check(!(bool)Call(gate,"RefreshPreparedWriters")&&RendererSet(gate,"Owned").SetEquals(ownedBeforeSampler)&&(bool)Prop(gate,"TopologyValid"),"writer refresh is idempotent and leaves bake membership untouched");
+    recordTopology.Invoke(null,new object[]{lateSampler,"OnDestroy"});
+    Check((int)gt.GetProperty("TopologyGeneration",statics).GetValue(null)==generationBeforeSampler&&(bool)Prop(gate,"TopologyValid"),"sampler OnDestroy never invalidates map topology");
+    // Active D: a sampler started during handoff joins snapshot.Writers without touching topology, and the prepared arrays
+    // are refreshable before Restore's PauseDrain (which calls RefreshPreparedWriters first) so its later jobs are drained.
+    var activeField=gt.GetField("activeGate",statics);var previousActive=activeField.GetValue(null);
+    var handoffGate=Activator.CreateInstance(gt,true);Drain((System.Collections.IEnumerator)Call(handoffGate,"PrepareTopology"));
+    var activeSnapshot=Activator.CreateInstance(gt.GetNestedType("Snapshot",BindingFlags.NonPublic),true);
+    try
+    {
+        Set(handoffGate,"snapshot",activeSnapshot);activeField.SetValue(null,handoffGate);
+        var handoffSamplerHost=Node("sampler started during active D",gateRoot.transform);var handoffSampler=(Behaviour)handoffSamplerHost.AddComponent(worker);
+        Call(handoffGate,"RefreshPreparedWriters");
+        recordTopology.Invoke(null,new object[]{handoffSampler,"Start"});
+        Check(((System.Collections.IDictionary)Get(activeSnapshot,"Writers")).Contains(handoffSampler)&&(bool)Prop(handoffGate,"TopologyValid"),"active-D sampler Start joins snapshot writers without invalidating topology");
+        Check(!((System.Collections.IEnumerable)Get(handoffGate,"preparedSamplers")).Cast<object>().Contains(handoffSampler),"active-D prepared sampler array is stale until refreshed");
+        Check((bool)Call(handoffGate,"RefreshPreparedWriters")&&((System.Collections.IEnumerable)Get(handoffGate,"preparedSamplers")).Cast<object>().Contains(handoffSampler),"refresh before Restore drain includes the active-D sampler");
+    }
+    finally { activeField.SetValue(null,previousActive);Set(handoffGate,"snapshot",null); }
+    // Genuine membership changes still invalidate: cross-scene group/switcher lifecycle and bake-group renderer lists.
+    recordTopology.Invoke(null,new object[]{component,"Start"});
+    Check((int)gt.GetProperty("TopologyGeneration",statics).GetValue(null)==generationBeforeSampler+1&&!(bool)Prop(gate,"TopologyValid")&&
+        ((string)gt.GetProperty("TopologyMutationSource",statics).GetValue(null)).EndsWith(".Start",StringComparison.Ordinal),"cross-scene group Start on the map still invalidates topology with its source");
+    Drain((System.Collections.IEnumerator)Call(gate,"PrepareTopology"));
+    Check((bool)Prop(gate,"TopologyValid"),"topology revalidates after a genuine group lifecycle change");
+    recordTopology.Invoke(null,new object[]{group,"PushRuntimeRenderer"});
+    Check((int)gt.GetProperty("TopologyGeneration",statics).GetValue(null)==generationBeforeSampler+2&&!(bool)Prop(gate,"TopologyValid")&&
+        ((string)gt.GetProperty("TopologyMutationSource",statics).GetValue(null)).Contains("PushRuntimeRenderer"),"bake-group renderer-list change still invalidates topology after sampler lifecycle events");
+    Drain((System.Collections.IEnumerator)Call(gate,"PrepareTopology"));
+    Check((bool)Prop(gate,"TopologyValid"),"topology revalidates after a genuine bake-group change");
     var lootPass=Preparation();Call(lootPass,"AddRoot",gateRoot.transform,false);Finish(lootPass);int beforeLoot=(int)Prop(lootPass,"Count");
     Check(!(bool)Call(lootPass,"BeginLootPass",false)&&!(bool)Get(lootPass,"lootScanned"),"loot scan cannot run before spawn readiness");
     Check((bool)Call(lootPass,"BeginLootPass",true)&&!(bool)Prop(lootPass,"Complete"),"post-spawn loot pass resumes completed map preparation");

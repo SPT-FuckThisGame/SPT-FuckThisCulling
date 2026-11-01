@@ -60,22 +60,20 @@ namespace FuckThisCulling
             }
             if(!initialized&&initializedWordBits==null&&previousWords.Length!=0)
                 initializedWordBits=new uint[(previousWords.Length+31)/32];
-            LastRepairWords=0;LastForcedWords=LastIgnoredWords=0;
+            LastRepairWords=0;LastForcedWords=0;
             ChangedCount=RawChangedCount=ExaminedWords=ScannedWords=0;
-            bool hasForced=forcedWordCount!=0,hasIgnored=ignoredWordCount!=0;
+            bool hasForced=forcedWordCount!=0;
             int dirty=0;bool unseen=false;
             // A fully initialized, ordinary linear scan needs no metadata
             // discovery pass: it visits every word anyway. As with N1 Update,
             // LastRepairWords is zero when no GPU bitmap is being repaired.
-            if(maskOffset>=0||!initialized||hasForced||hasIgnored)
+            if(maskOffset>=0||!initialized||hasForced)
             for(int local=0,group=firstGroup;local<groups;local++,group+=groupStride)
             {
                 int remaining=wordCount-local*32;
                 uint valid=remaining>=32?uint.MaxValue:(1u<<remaining)-1u;
                 uint forced=hasForced?forcedWordBits[group]&valid:0u;
-                uint ignored=hasIgnored?ignoredWordBits[group]&valid:0u;
                 if(forced!=0)LastForcedWords+=PopCount(forced);
-                if(ignored!=0)LastIgnoredWords+=PopCount(ignored);
                 uint repair=0;
                 if(maskOffset>=0)
                 {
@@ -90,11 +88,11 @@ namespace FuckThisCulling
                 }
             }
             bool sparse=maskOffset>=0&&!unseen&&dirty<=Math.Max(32,wordCount/8);
-            LastScanMode=sparse?2:maskOffset>=0&&!unseen?3:unseen||LastForcedWords!=0||LastIgnoredWords!=0?1:0;
+            LastScanMode=sparse?2:maskOffset>=0&&!unseen?3:unseen||LastForcedWords!=0?1:0;
             if(!sparse)
             {
                 ScannedWords=wordCount;
-                bool observeTiny=tinyHoleFiltering,special=LastForcedWords!=0||LastIgnoredWords!=0;
+                bool observeTiny=tinyHoleFiltering,special=LastForcedWords!=0;
                 fixed(uint* packetBase=packed)
                 fixed(uint* previous=previousWords)
                 for(int local=0,group=firstGroup;local<groups;local++,group+=groupStride)
@@ -106,7 +104,7 @@ namespace FuckThisCulling
                     if(!unseen)
                     {
                         int full=first+length==previousWords.Length?length-1:length;
-                        uint specialBits=special?forcedWordBits[group]|ignoredWordBits[group]:0u;
+                        uint specialBits=special?forcedWordBits[group]:0u;
                         for(;offset+3<full;offset+=4)
                         {
                             int word=first+offset;
@@ -154,7 +152,6 @@ namespace FuckThisCulling
                     // tiny history even when its raw state bits did not change.
                     ref var metadata=ref wordMetadata[word];uint raw=packed[packetOffset+lane];
                     uint current=raw&(word==previousWords.Length-1?lastWordMask:StateMask);
-                    if(hasIgnored){uint ignored=metadata.Ignored;current&=~(ignored&~(current>>1));}
                     uint forced=hasForced?metadata.Forced:0u;if(forced!=0)ConsumeForce(word);
                     if(current!=previousWords[word]||forced!=0||tinyHoleFiltering)ProcessWord(word,current,forced,raw);
                 }

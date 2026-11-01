@@ -396,8 +396,52 @@ try
         Check(Retained(gate).Count==0&&!string.IsNullOrEmpty((string)Get(gate,"retainedFailure")),"camera-loss fail-open records failure and releases active ownership");
         Call(gate,"Restore");Flags(r,true,false,"camera-loss exit restores native visible baseline");
     }
+    {
+        // Readiness fail-open is a suspension: exact baselines are released, then retention resumes on completed matching decode.
+        var logs=new List<string>();
+        var gate=Gate();Set(gate,"RetainedLog",(Action<string>)(text=>logs.Add(text)));
+        var steady=Detail("resume steady");var released=Detail("resume lifecycle release");var adopted=Detail("resume engine adoption");var external=Detail("resume external write");
+        foreach(var item in new[]{steady,released,adopted,external})Save(gate,item,false,true,false,true);
+        Retain(gate);
+        var owner=((Array)Get(gate,"preparedComponents")).GetValue(0);Set(owner,"AllowAdaptiveGridMapping",true);
+        ReadyCamera(gate);decodedGroups[owner]=17;
+        var group=Get(((System.Collections.IList)Get(Retained(gate)[steady],"Sources"))[0],"Group");
+        Call(gate,"UpdateRetainedDetails",10d);
+        Check(Retained(gate).Count==4&&Get(gate,"retainedFailure")==null,"ready retention holds all four hidden details");
+        Field(pt,"decodedEpoch",statics).SetValue(null,990);
+        Call(gate,"UpdateRetainedDetails",20d);Flags(steady,false,true,"readiness loss keeps the hide inside the grace period");
+        Call(gate,"UpdateRetainedDetails",25d);
+        foreach(var item in new[]{steady,released,adopted,external})Flags(item,true,false,"readiness fail-open reveals every retained detail");
+        Check((bool)Get(gate,"retainedSuspended")&&!(bool)Get(gate,"retainedStopped")&&Retained(gate).Count==0&&!string.IsNullOrEmpty((string)Get(gate,"retainedFailure")),"readiness fail-open is a resumable suspension, not a permanent stop");
+        Check(logs.Exists(t=>t.Contains("retention suspended")),"suspension is logged as resumable");
+        Call(gate,"UpdateRetainedDetails",26d);
+        Check(Retained(gate).Count==0&&(long)Get(gate,"retainedResumptions")==0,"fail-open while readiness is still lost stays revealed and does not resume");
+        // Hi-Z adoption, lifecycle release and external writes made while suspended must survive resumption.
+        var engine=Engine(gate,adopted,true,false);Call(engine,"SeedStartupVisibility",0);
+        Check(!(bool)Get(Entry(engine),"owned"),"eligible Hi-Z entry adopts a drawn suspended detail without hiding it");
+        Call(gate,"ReleaseRetainedForMutation",released);external.enabled=false;
+        Field(pt,"decodedEpoch",statics).SetValue(null,991);decodedGroups[owner]=16;
+        Call(gate,"UpdateRetainedDetails",30d);
+        Check((bool)Get(gate,"retainedSuspended")&&Retained(gate).Count==0&&!logs.Exists(t=>t.Contains("resumed")),"ready decode without the owner group decoded keeps retention suspended and silent");
+        decodedGroups[owner]=17;Field(pt,"decodeGeneration",statics).SetValue(null,124L);
+        Call(gate,"UpdateRetainedDetails",31d);
+        Check(!(bool)Get(gate,"retainedSuspended")&&(long)Get(gate,"retainedResumptions")==1&&Get(gate,"retainedFailure")==null,"completed matching decode resumes retention");
+        Check(Retained(gate).Count==1&&Retained(gate).Contains(steady),"resumption re-derives only still-unclaimed, owned, unchanged details");
+        Flags(steady,false,false,"resumed paced refresh re-hides per live bake-group decision with enabled=false");
+        Flags(adopted,true,false,"engine-adopted detail is not re-hidden");Flags(released,true,false,"lifecycle-released detail is not re-hidden");Flags(external,false,false,"externally written detail is not touched");
+        Check(logs.Exists(t=>t.Contains("retained details resumed")),"resumption is logged distinctly");
+        Check(((string)gt.GetProperty("Status",flags).GetValue(gate,null)).Contains("resumed=1"),"gate status exposes resumptions");
+        Set(group,"updateCounter",17);Field(pt,"decodeGeneration",statics).SetValue(null,125L);Call(gate,"UpdateRetainedDetails",32d);
+        Flags(steady,true,false,"resumed retention reveals when the live group becomes visible");
+        Set(gate,"decodeCamera",null);Call(gate,"UpdateRetainedDetails",33d);
+        Check((bool)Get(gate,"retainedStopped"),"camera loss still stops retention permanently");
+        ReadyCamera(gate);Field(pt,"decodeGeneration",statics).SetValue(null,126L);Call(gate,"UpdateRetainedDetails",34d);
+        Check(Retained(gate).Count==0&&(long)Get(gate,"retainedResumptions")==1,"permanent stop never resumes");
+        Call(gate,"Restore");Flags(steady,false,true,"restore returns the exact baseline after a suspend/resume cycle");
+        Flags(adopted,false,true,"adopted detail restores its exact baseline");decodedGroups.Remove(owner);
+    }
     Check(EditorApplication.isPaused&&!EditorApplication.isPlaying,"Editor remains in paused Edit mode");
-    return "PC_RETAINED_DETAILS_FIXTURE_PASS checks="+checks+"; bake-backed unclaimed retention, startup all-source AND versus live bake-only refresh, veto-only handoff reveals/counts, shared-bake AND and same-step reveal, cached source lock identity and live owner/group counter changes, fixed refresh budget, mid-cursor GroupDecoded and final DesiredReady abort/retry at unchanged generation, completed reveals preserved and unfinished reveal/rehide suppressed, exact baseline restore, fallback legacy reveal, late startup claim, invalid-to-valid retained engine adoption, unique claims/counts, external-property relinquish, fail-open history/status, five-second decode-readiness grace, immediate camera-loss safety, CanDisable desired-only seeds and rehides written as enabled=false (ExpectedEnabled tracked, reveal re-enables, external enable relinquished) versus force-off for externally written details. Synthetic post-drain snapshots and reflected production operations; no native decode, scene step, jobs, GPU, in-game visuals or performance exercised.";
+    return "PC_RETAINED_DETAILS_FIXTURE_PASS checks="+checks+"; bake-backed unclaimed retention, startup all-source AND versus live bake-only refresh, veto-only handoff reveals/counts, shared-bake AND and same-step reveal, cached source lock identity and live owner/group counter changes, fixed refresh budget, mid-cursor GroupDecoded and final DesiredReady abort/retry at unchanged generation, completed reveals preserved and unfinished reveal/rehide suppressed, exact baseline restore, fallback legacy reveal, late startup claim, invalid-to-valid retained engine adoption, unique claims/counts, external-property relinquish, fail-open history/status, five-second decode-readiness grace, readiness fail-open as a resumable suspension (fail-open while not ready, silent while the owner group decode is incomplete, resume on completed matching decode skipping Hi-Z-adopted/lifecycle-released/externally written details, paced re-hide, distinct log/status, camera loss still permanent), immediate camera-loss safety, CanDisable desired-only seeds and rehides written as enabled=false (ExpectedEnabled tracked, reveal re-enables, external enable relinquished) versus force-off for externally written details. Synthetic post-drain snapshots and reflected production operations; no native decode, scene step, jobs, GPU, in-game visuals or performance exercised.";
 }
 finally
 {

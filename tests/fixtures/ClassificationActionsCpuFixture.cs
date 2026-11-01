@@ -108,7 +108,7 @@ try
             long stableWrites=(long)Get(resetEngine,"StateWrites");ResetPacket(0);ResetPacket(0);
             Check(seededRenderers.All(Drawn)&&seededEntries.All(entry=>!(bool)Get(entry,"owned"))&&(long)Get(resetEngine,"StateWrites")==stableWrites&&(int)Get(resetEngine,"ActionableRenderers")==0,"repeated visible packets require no additional native writes");
         }
-        finally{Call(resetEngine,"RestoreAll");Call(resetEngine,"ResetVisibilityStability");}
+        finally{Call(resetEngine,"RestoreAll");}
     }
     Packet(1);Check((bool)Get(e,"owned")&&(bool)Get(e,"desired")&&(bool)Get(e,"admitted"),"startup-owned unchanged occlusion retains reapplication metadata");
     Check((int)Get(engine,"ChangedRenderers")==1&&(int)Get(engine,"ActionableRenderers")==0,"startup raw outside-to-occluded skips renderer bookkeeping");Phases();
@@ -136,4 +136,4 @@ try
     string result="CLASSIFICATION_ACTIONS_CPU_PASS checks="+checks+"; startup N1-to-N3 classification reset: first visible/uncertain reveal, first outside/occluded ownership, following visible reveal, repeated-visible no writes, full word/partial tail and native flag/shadow restoration; held-mask desired proof/owned hold/visible clear and dirty-word bounds (GPU upload/reset not exercised); startup reapply, owned frustum-only changes, forced outside metadata, outside new-hide refusal, fresh proof, visible/uncertain actions and phase attribution including debug/expiry/fault/cached token. Native renderer flags tested; CPU full-scan only, no frame/GPU claim.";
     System.IO.File.WriteAllText("@@OUT@@/classification-actions-cpu.txt",result);return result;
 }
-finally{Call(engine,"RestoreAll");Call(engine,"ResetVisibilityStability");foreach(var obj in objects)if(obj!=null)Object.DestroyImmediate(obj);Object.DestroyImmediate(otherObject);}
+finally{Call(engine,"RestoreAll");foreach(var obj in objects)if(obj!=null)Object.DestroyImmediate(obj);Object.DestroyImmediate(otherObject);}

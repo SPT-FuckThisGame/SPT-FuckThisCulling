@@ -48,7 +48,7 @@ foreach(int count in new[]{0,1,5,127,128,129,257,513,1031})foreach(int cadence i
     for(int cycle=0;cycle<8;cycle++)
     {
         for(int i=0;i<count;i++){uint value=(uint)((i*13+cycle*7)%4);if(i%3==0&&cycle%4==0)value=133;else if(i%3==0&&cycle%4==1)value=0;else if(i%3==0&&cycle%4==2)value=133;int shift=(i&3)*8;raw[i/4]=(raw[i/4]&~(255u<<shift))|(value<<shift);}
-        Lane("SetOwned",0,(cycle&1)==0);Lane("SetOcclusionIgnored",Math.Min(130,count-1),cycle%3==0);Lane("Invalidate",Math.Min(260,count-1));if(cycle==3)Lane("Configure",count-1,(byte)2,false);if(cycle==4)Lane("Configure",count-1,(byte)1,true);
+        Lane("SetOwned",0,(cycle&1)==0);Lane("Invalidate",Math.Min(260,count-1));if(cycle==3)Lane("Configure",count-1,(byte)2,false);if(cycle==4)Lane("Configure",count-1,(byte)1,true);
         var needsFull=new bool[slices];if(cycle==5){Array.Copy(raw,gpu,words);for(int s=0;s<slices;s++)needsFull[s]=true;}
         for(int slice=0;slice<slices;slice++)
         {
@@ -84,5 +84,5 @@ foreach(int count in new[]{0,1,5,127,128,129,257,513,1031})foreach(int cadence i
     foreach(uint raw in new uint[]{133,1,0,133}){var packet=new uint[]{0,0,0,0,raw,0,Dirty(raw,prior)?1u:0u};Call(linear,"Update",packet,4);Call(sparse,"UpdateGpuMask",packet,6,4);Call(rangeLinear,"UpdateRange",packet,0,1,-1);Call(rangeSparse,"UpdateRange",packet,0,1,6);Check((byte)Call(rangeLinear,"GetRawState",0)==(byte)Call(linear,"GetRawState",0),"bounded legacy linear parity");Check((byte)Call(rangeSparse,"GetRawState",0)==(byte)Call(sparse,"GetRawState",0),"bounded legacy GPU sparse parity");prior=raw;}
     Check((byte)Call(linear,"GetRawState",0)==0&&(byte)Call(sparse,"GetRawState",0)==1,"documented bounded legacy tiny-history divergence remains unchanged");
 }
-string result="STAGED_RANGE_CPU_PASS checks="+checks+"; actual runtime range cache vs corresponding legacy full APIs per packed word; N1..4 contiguous/interleaved cohorts, zero/tails, repeated cycles, partial/full/reset/prime, ownership/ignore/force, unprocessed partitions, repairs/dense/sparse modes. LEGACY_TINY_HISTORY_LINEAR_GPU_DIVERGENCE_PRESERVED: reason33->definite1->visible0->reason33 yields linear0 versus GPU-sparse1; staged paths match their respective old APIs. No GPU/frame/performance claim.";
+string result="STAGED_RANGE_CPU_PASS checks="+checks+"; actual runtime range cache vs corresponding legacy full APIs per packed word; N1..4 contiguous/interleaved cohorts, zero/tails, repeated cycles, partial/full/reset/prime, ownership/force, unprocessed partitions, repairs/dense/sparse modes. LEGACY_TINY_HISTORY_LINEAR_GPU_DIVERGENCE_PRESERVED: reason33->definite1->visible0->reason33 yields linear0 versus GPU-sparse1; staged paths match their respective old APIs. No GPU/frame/performance claim.";
 System.IO.Directory.CreateDirectory("@@OUT@@");System.IO.File.WriteAllText("@@OUT@@/staged-range-cpu.txt",result);return result;

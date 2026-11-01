@@ -52,6 +52,7 @@
     <File Path="tests/fixtures/PcDynamicGridFixture.cs" />
     <File Path="tests/fixtures/PcLightChunkedFixture.cs" />
     <File Path="tests/fixtures/PcLightHandoffFixture.cs" />
+    <File Path="tests/fixtures/PcUncertainFollowFixture.cs" />
     <File Path="tests/fixtures/QueryCadenceCpuFixture.cs" />
     <File Path="tests/fixtures/RuntimeMetricsEngineFixture.cs" />
     <File Path="tests/fixtures/RuntimeMetricsRecorderFixture.cs" />
@@ -106,7 +107,6 @@
     <File Path="docs/architecture.md" />
     <File Path="docs/development.md" />
     <File Path="docs/history.md" />
-    <File Path="docs/known-issues.md" />
     <File Path="docs/migration.md" />
     <File Path="docs/performance-correctness-handoff.md" />
     <File Path="docs/unityplayer-layout.md" />

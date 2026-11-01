@@ -72,6 +72,7 @@ PcLightChunkedFixture|playmode|PC_LIGHT_CHUNKED_NATIVE_PASS|
 PcLightHandoffFixture|playmode|PC_LIGHT_HANDOFF_NATIVE_PASS|
 PcLodGroupOwnershipFixture|safe|PC_LOD_GROUP_OWNERSHIP_PASS|
 PcRetainedDetailsFixture|safe|PC_RETAINED_DETAILS_FIXTURE_PASS|
+PcUncertainFollowFixture|safe|PC_UNCERTAIN_FOLLOW_FIXTURE_PASS|
 QueryCadenceCpuFixture|safe|QUERY_CADENCE_CPU_PASS|
 RuntimeMetricsEngineFixture|safe|RUNTIME_METRICS_ENGINE_PASS|
 RuntimeMetricsRecorderFixture|safe|RUNTIME_METRICS_RECORDER_PASS|
@@ -88,7 +89,6 @@ StartupVisibilityCpuFixture|safe|STARTUP_VISIBILITY_CPU_PASS|
 TargetedCacheCpuFixture|safe|TARGETED_CACHE_CPU_FIXTURE_PASS|
 TinyHoleSparseCpuFixture|safe|TINY_HOLE_SPARSE_CPU_PASS|
 VisibilityStabilityCacheFixture|safe|VISIBILITY_STABILITY_CACHE_FIXTURE_PASS|
-VisibilityStabilityCpuFixture|safe|VISIBILITY_STABILITY_CPU_PASS|
 '@
 $fixtures = @($definitions -split '\r?\n' | Where-Object { $_ } | ForEach-Object {
     $fields = $_.Split('|')

@@ -104,4 +104,4 @@ try
     string result="OPTIC_CAMERA_CPU_PASS checks="+checks+"; unsupported optic legacy restoration, live unmerged reveal-only consumption, merged/inactive confirmation, merged ring 3/34 owned hold and waiting/pending cancellation, 0/34 immediate restoration, rising-edge-only pending-hide clear without owned restoration. CPU-only; no rendering, shader dispatch or GPU/client-performance claim.";
     System.IO.File.WriteAllText("@@OUT@@/optic-camera-cpu.txt",result);return result;
 }
-finally{Call(engine,"RestoreAll");Call(engine,"ResetVisibilityStability");foreach(var go in objects)if(go!=null)Object.DestroyImmediate(go);Object.DestroyImmediate(cameraObject);}
+finally{Call(engine,"RestoreAll");foreach(var go in objects)if(go!=null)Object.DestroyImmediate(go);Object.DestroyImmediate(cameraObject);}

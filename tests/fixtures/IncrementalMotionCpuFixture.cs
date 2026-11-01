@@ -67,4 +67,4 @@ try
     string result="INCREMENTAL_MOTION_CPU_PASS checks="+checks+"; retained native flags through normal turn/walk/projection lag, only visible/uncertain deltas reveal, no stale new hides or confirmation progress, fresh incremental admission, bounded aged recovery, real fault restoration and outside priming. No client visual/frame claim.";
     System.IO.File.WriteAllText("@@OUT@@/incremental-motion-cpu.txt",result);return result;
 }
-finally{Call(engine,"RestoreAll");Call(engine,"ResetVisibilityStability");foreach(var obj in objects)if(obj!=null)Object.DestroyImmediate(obj);}
+finally{Call(engine,"RestoreAll");foreach(var obj in objects)if(obj!=null)Object.DestroyImmediate(obj);}

@@ -9,17 +9,18 @@ namespace FuckThisCulling
         private const uint LaneMask = 0x01010101u;
         private readonly int count;
         private readonly uint[] previousWords;
-        private readonly uint[] forcedWordBits, ignoredWordBits, dirtyWordBits;
+        private readonly uint[] forcedWordBits, dirtyWordBits;
         private uint[] gpuRepairs, previousGpuRepairs;
         [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
         private struct WordMetadata
         {
-            // Eight uints, 32-byte stride. Category k occupies bit k in each byte.
-            internal uint Eligible, Owned, Action, Forced, Ignored, Tiny, Kinds, Counted;
+            // Nine uints, 36-byte stride. Category k occupies bit k in each byte.
+            // Follow marks PC-follow lanes; FollowAction is the last emitted "uncertain/outside while unowned" bit.
+            internal uint Eligible, Owned, Action, Forced, Tiny, Kinds, Counted, Follow, FollowAction;
         }
         private readonly WordMetadata[] wordMetadata;
         private readonly uint lastWordMask;
-        private int forcedWordCount, ignoredWordCount;
+        private int forcedWordCount;
         private bool initialized, actionFiltering;
 
         internal readonly int[] ChangedIndices;
@@ -31,7 +32,6 @@ namespace FuckThisCulling
         internal int ScannedWords { get; private set; }
         internal int LastScanMode { get; private set; }
         internal int LastForcedWords { get; private set; }
-        internal int LastIgnoredWords { get; private set; }
         internal int PackedWordCapacity=>previousWords.Length;
 
         internal VisibilityDeltaCache(int count)
@@ -41,7 +41,7 @@ namespace FuckThisCulling
             int words = count / 4 + (count % 4 == 0 ? 0 : 1);
             previousWords = new uint[words];wordMetadata = new WordMetadata[words];
             forcedWordBits=new uint[(words+31)/32];gpuRepairs=new uint[forcedWordBits.Length];previousGpuRepairs=new uint[forcedWordBits.Length];
-            ignoredWordBits=new uint[forcedWordBits.Length];dirtyWordBits=new uint[forcedWordBits.Length];
+            dirtyWordBits=new uint[forcedWordBits.Length];
             int tail = count & 3;
             lastWordMask = tail == 0 ? StateMask : StateMask & ((1u << (tail * 8)) - 1u);
             ChangedIndices = new int[count]; PreviousStates = new byte[count]; CurrentStates = new byte[count];
@@ -65,6 +65,18 @@ namespace FuckThisCulling
             Force(word, bit * 3u);
         }
 
+        // Marks lanes whose unowned uncertain/outside state is a consumer action (PC detail hand-back).
+        // The flag only adds follow transitions to ChangedIndices; ordinary action mapping is unchanged.
+        internal void SetFollow(int index, bool follow)
+        {
+            if (index < 0 || index >= count) return;
+            int word = index / 4, shift = (index & 3) * 8; uint bit = 1u << shift;
+            ref var metadata=ref wordMetadata[word];
+            if (((metadata.Follow & bit) != 0) == follow) return;
+            if (follow) metadata.Follow |= bit; else metadata.Follow &= ~bit;
+            if (IsWordInitialized(word)) Force(word, bit * 3u);
+        }
+
         internal void SetOwned(int index, bool owned)
         {
             if (index < 0 || index >= count) return;
@@ -73,7 +85,7 @@ namespace FuckThisCulling
             if (((metadata.Owned & bit) != 0) == owned) return;
             if (owned) metadata.Owned |= bit; else metadata.Owned &= ~bit;
             // Ownership changes the mapping only for outside-frustum state.
-            if (IsWordInitialized(word) && ((previousWords[word] >> shift) & 3u) == 3u) Force(word, bit * 3u);
+            if (IsWordInitialized(word) && (((previousWords[word] >> shift) & 3u) == 3u || (metadata.Follow & bit) != 0 && ((previousWords[word] >> shift) & 2u) != 0)) Force(word, bit * 3u);
         }
 
         internal byte GetRawState(int index)
@@ -90,17 +102,17 @@ namespace FuckThisCulling
             int words = previousWords.Length;
             bool observeTiny=tinyHoleFiltering;
             LastRepairWords=0;
-            LastForcedWords=forcedWordCount;LastIgnoredWords=ignoredWordCount;
-            LastScanMode=initialized&&forcedWordCount==0&&ignoredWordCount==0?0:1;
+            LastForcedWords=forcedWordCount;
+            LastScanMode=initialized&&forcedWordCount==0?0:1;
             if (words > packed.Length - offset) throw new ArgumentException("Packed visibility buffer is too short.", nameof(packed));
             ChangedCount = RawChangedCount = ExaminedWords = 0;
             ScannedWords = words;
             if (words == 0) { initialized = true; return; }
             if (initialized)
             {
-                // Only bitmap-marked blocks need ignore/force array loads. Keep
+                // Only bitmap-marked blocks need force array loads. Keep
                 // ordinary blocks on the unrolled compare path even while stationary.
-                bool special=forcedWordCount!=0||ignoredWordCount!=0;
+                bool special=forcedWordCount!=0;
                 fixed (uint* packetBase = packed)
                 fixed (uint* previous = previousWords)
                 {
@@ -110,7 +122,7 @@ namespace FuckThisCulling
                     {
                         uint ra=packet[word],rb=packet[word+1],rc=packet[word+2],rd=packet[word+3];
                         uint a=ra&StateMask,b=rb&StateMask,c=rc&StateMask,d=rd&StateMask;
-                        if(special&&(((forcedWordBits[word/32]|ignoredWordBits[word/32])>>(word&31))&15u)!=0)
+                        if(special&&((forcedWordBits[word/32]>>(word&31))&15u)!=0)
                         {
                             ScanWord(word,ra,StateMask,observeTiny);ScanWord(word+1,rb,StateMask,observeTiny);
                             ScanWord(word+2,rc,StateMask,observeTiny);ScanWord(word+3,rd,StateMask,observeTiny);
@@ -160,7 +172,6 @@ namespace FuckThisCulling
             uint current=raw&mask;
             uint bit=1u<<(word&31);int group=word/32;
             ref var metadata=ref wordMetadata[word];
-            if((ignoredWordBits[group]&bit)!=0){uint ignored=metadata.Ignored;current&=~(ignored&~(current>>1));}
             uint forced=0;
             if((forcedWordBits[group]&bit)!=0){forced=metadata.Forced;ConsumeForce(word);}
             if(!IsWordInitialized(word)||current!=previousWords[word]||forced!=0||(observeTiny&&NeedsTinyHoleObservation(word,raw)))
@@ -192,10 +203,12 @@ namespace FuckThisCulling
             // Raw 1 always requests hiding; raw 3 does so only while owned.
             uint actions = current & ~(current >> 1) & LaneMask;
             actions |= current & (current >> 1) & metadata.Owned & LaneMask;
+            // Follow lanes additionally report unowned uncertain (2) / outside (3) transitions.
+            uint follows = (current >> 1) & LaneMask & metadata.Follow & ~metadata.Owned;
             // A reset retains ownership, so every eligible first observation must
             // reach the consumer before action deltas can suppress zero actions.
-            uint changes = actionFiltering ? (wasInitialized ? (actions ^ metadata.Action) | forced : valid) & metadata.Eligible & valid : rawChanges;
-            metadata.Action = actions;
+            uint changes = actionFiltering ? (wasInitialized ? (actions ^ metadata.Action) | (follows ^ metadata.FollowAction) | forced : valid) & metadata.Eligible & valid : rawChanges;
+            metadata.Action = actions;metadata.FollowAction = follows;
             // Frustum-only raw changes finish above without visiting entries.
             if (changes == 0) return;
             int first = word * 4;
@@ -239,10 +252,10 @@ namespace FuckThisCulling
             for (int i = 0; i < previousWords.Length; i++)
             {
                 previousWords[i] = i == previousWords.Length - 1 ? lastWordMask : StateMask;
-                ref var metadata=ref wordMetadata[i];metadata.Action=metadata.Owned;
-                metadata.Forced=metadata.Ignored=0;
+                ref var metadata=ref wordMetadata[i];metadata.Action=metadata.Owned;metadata.FollowAction=metadata.Follow&~metadata.Owned&LaneMask;
+                metadata.Forced=0;
             }
-            forcedWordCount = ignoredWordCount = 0; ClearCounts(); initialized = true;
+            forcedWordCount = 0; ClearCounts(); initialized = true;
             ClearSparseMetadata();
             ChangedCount = RawChangedCount = ExaminedWords = ScannedWords = 0;
         }
@@ -252,21 +265,10 @@ namespace FuckThisCulling
             ResetRangeInitialization();
             for(int word=0;word<wordMetadata.Length;word++)
             {
-                ref var metadata=ref wordMetadata[word];metadata.Forced=metadata.Ignored=metadata.Action=0;
+                ref var metadata=ref wordMetadata[word];metadata.Forced=metadata.Action=metadata.FollowAction=0;
             }
-            forcedWordCount = ignoredWordCount = 0; ClearCounts();
+            forcedWordCount = 0; ClearCounts();
             ClearSparseMetadata();
-        }
-        internal void SetOcclusionIgnored(int index, bool ignored)
-        {
-            if (index < 0 || index >= count) return;
-            int word = index / 4; uint bit = 1u << ((index & 3) * 8);
-            ref var metadata=ref wordMetadata[word];uint old=metadata.Ignored;
-            if (((old & bit) != 0) == ignored) return;
-            uint next = ignored ? old | bit : old & ~bit;
-            if (old == 0) { ignoredWordCount++;ignoredWordBits[word/32]|=1u<<(word&31); }
-            else if (next == 0) { ignoredWordCount--;ignoredWordBits[word/32]&=~(1u<<(word&31)); }
-            metadata.Ignored = next; Force(word, bit * 3u);
         }
         internal void Invalidate(int index)
         {
@@ -275,7 +277,7 @@ namespace FuckThisCulling
             ClearTinyHoleLane(word,bit);RemoveCount(word, bit); Force(word, bit * 3u);
         }
         void ClearSparseMetadata()
-        {Array.Clear(forcedWordBits,0,forcedWordBits.Length);Array.Clear(ignoredWordBits,0,ignoredWordBits.Length);Array.Clear(gpuRepairs,0,gpuRepairs.Length);Array.Clear(previousGpuRepairs,0,previousGpuRepairs.Length);ResetTinyHoleHistory(false);}
+        {Array.Clear(forcedWordBits,0,forcedWordBits.Length);Array.Clear(gpuRepairs,0,gpuRepairs.Length);Array.Clear(previousGpuRepairs,0,previousGpuRepairs.Length);ResetTinyHoleHistory(false);}
     }
 }
 

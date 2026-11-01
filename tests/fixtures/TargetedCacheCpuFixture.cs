@@ -65,17 +65,13 @@ for(int owned=0;owned<2;owned++)for(byte before=0;before<4;before++)for(byte aft
     Call(c,"Configure",1,(byte)2,false);Counts(c,1,1,1);Update(c,new byte[]{0,1,2,3,0},0,0,1);
     Call(c,"Configure",1,(byte)0,true);Call(c,"Invalidate",1);Update(c,new byte[]{0,1,2,3,0},1,1,1);Counts(c,2,1,1);
 }
-// Empty caches, tail masking, alternate offsets, repeated resets and ignored-state masks.
+// Empty caches, tail masking, alternate offsets and repeated resets.
 for(int n=0;n<=17;n++)for(int offset=0;offset<=7;offset+=7)
 {
     var c=Cache(n);Call(c,"PrimeOutside");var states=Enumerable.Repeat((byte)3,n).ToArray();Update(c,states,0,0,0,offset);
     var p=Pack(states,offset);if(n%4!=0)p[p.Length-1]^=0xFCFCFCFCu&~((1u<<((n%4)*8))-1u);
     Call(c,"Update",p,offset);Check(Value(c,"ChangedCount")==0&&Value(c,"RawChangedCount")==0,"unused tail lanes ignored");
     for(int i=0;i<n;i++)Call(c,"Invalidate",i);Update(c,states,n,n,(n+3)/4,offset);
-    for(int i=0;i<n;i++)Call(c,"SetOcclusionIgnored",i,true);
-    Call(c,"Update",Pack(Enumerable.Repeat((byte)1,n).ToArray(),offset),offset);
-    for(int i=0;i<n;i++)Check((byte)Call(c,"GetRawState",i)==0,"ignored occlusion canonicalizes raw1");
-    Check(Value(c,"ChangedCount")==n,"ignore toggles force every eligible lane");
     Call(c,"Reset");Counts(c,0,0,0);Check((byte)Call(c,"GetRawState",0)==255,"reset uninitialized raw state");
     states=Enumerable.Repeat((byte)1,n).ToArray();Update(c,states,n,n,(n+3)/4,offset);
     Update(c,states,0,0,0,offset);Call(c,"PrimeOutside");Counts(c,0,0,0);

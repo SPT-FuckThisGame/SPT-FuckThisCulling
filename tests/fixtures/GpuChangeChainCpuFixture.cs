@@ -58,12 +58,9 @@ try
     }
     var bad=(uint[])baseline.Clone();bad[maskOffset+2]=2;
     bool refused=false;try{Call(cache,"UpdateGpuMask",bad,maskOffset,4);}catch(TargetInvocationException ex){refused=ex.InnerException is ArgumentException;}Check(refused,"dirty bits outside last word capacity are rejected before processing");
-    Call(cache,"Reset");Call(cache,"Update",baseline,4);Call(cache,"SetOcclusionIgnored",0,true);var same=(uint[])baseline.Clone();
-    Check((bool)Call(cache,"UpdateGpuMask",same,maskOffset,4)&&(byte)Call(cache,"GetRawState",0)==0,"pending ignore force merges into sparse mask");
-    Check((bool)Call(cache,"UpdateGpuMask",same,maskOffset,4)&&(byte)Call(cache,"GetRawState",0)==0,"unchanged GPU words preserve canonical ignored visibility");
     Call(cache,"Reset");Call(cache,"Update",baseline,4);var dense=new uint[72];dense[maskOffset]=dense[maskOffset+1]=uint.MaxValue;dense[maskOffset+2]=1;
     Check(!(bool)Call(cache,"UpdateGpuMask",dense,maskOffset,4)&&(int)ct.GetProperty("LastScanMode",flags).GetValue(cache)==3&&(int)ct.GetProperty("ChangedCount",flags).GetValue(cache)==260,"dense dirty lists safely choose full scan and preserve every change");
-    string result="GPU_CHANGE_CHAIN_CPU_PASS checks="+checks+"; predecessor gaps/reversions, current and previous geometry guards, ownership forces, chain resume, all65 mask-bit positions, packet immutability, tails and ignored visibility. Native renderer flags tested; no GPU performance claim.";
+    string result="GPU_CHANGE_CHAIN_CPU_PASS checks="+checks+"; predecessor gaps/reversions, current and previous geometry guards, ownership forces, chain resume, all65 mask-bit positions, packet immutability and tails. Native renderer flags tested; no GPU performance claim.";
     System.IO.File.WriteAllText("@@OUT@@/gpu-change-chain-cpu.txt",result);return result;
 }
 finally{Call(engine,"RestoreAll");foreach(var obj in objects)if(obj!=null)Object.DestroyImmediate(obj);}

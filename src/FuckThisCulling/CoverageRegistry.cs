@@ -205,7 +205,7 @@ namespace FuckThisCulling
             // WindowBreaker mutates only its own Renderer and spawns pieces after damage; sibling panes under
             // the same intact owner are untouched and restore with the owner before any break.
             if(e.window!=null&&(!host.CullWindows.Value||e.window.IsDamaged||e.window.BrakeByDefault)){metrics?.Add(RuntimeMetrics.Counter.CoverageWindow);return AuditReason.Window;}
-            if(e.loot!=null&&(!host.CullLoot.Value||e.loot.IsPhysicsOn||e.loot.RigidBody!=null||e.loot.Platform!=null||e.loot.GetType().Name=="Corpse")){metrics?.Add(RuntimeMetrics.Counter.CoverageLoot);return AuditReason.Loot;}
+            if(e.loot!=null&&(!host.CullLoot.Value||e.loot.IsPhysicsOn||e.loot.RigidBody!=null||e.loot.Platform!=null||e.loot is EFT.Interactive.Corpse)){metrics?.Add(RuntimeMetrics.Counter.CoverageLoot);return AuditReason.Loot;}
             if(e.dynamic&&e.loot==null&&e.window==null&&!host.CullMovables.Value){metrics?.Add(RuntimeMetrics.Counter.CoverageMovable);return AuditReason.Movable;}
             return AuditReason.Eligible;
         }
@@ -254,7 +254,6 @@ namespace FuckThisCulling
         void InvalidateEntry(int index)
         {
             WakeColdRecovery(index);
-            ClearVisibilityStability(index);
             var e=entries[index];bool wasOwned=e.owned;Restore(index);if(wasOwned)CoverageRestorations++;CancelHide(index);RemoveDesired(index);RemoveWaiting(index);RemoveRetry(index);
             auditStudy?.Change(e,0);
             e.lastState=255;e.coldAuditRemaining=0;
@@ -266,6 +265,7 @@ namespace FuckThisCulling
             var e=entries[index];if(e.dynamic)return;
             pc?.ReleaseRetainedForMutation(e.renderer);
             InvalidateEntry(index);e.dynamic=true;e.dynamicIndex=dynamicEntries.Count;dynamicEntries.Add(index);
+            SyncPcFollow(index);
             SyncCoverageAudit(index);
             if((boxes[index].tag&512u)!=0)
             {

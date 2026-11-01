@@ -27,7 +27,7 @@ namespace FuckThisCulling
         internal int SourceJitterPhase=>retained?.jitterPhase??-1;
         internal int SourceJitterPhases=>retained?.jitterPhases??1;
         internal bool SubmittedThisFrame=>lastSubmissionFrame==Time.frameCount;
-        internal int ScanPath,ScanForcedWords,ScanIgnoredWords;
+        internal int ScanPath,ScanForcedWords;
         internal int ScanRepairWords;
         bool NeedsPhaseCoverage=>queryInterval>1&&(host.CoverJitterCycle?.Value??false);
         internal bool PhaseCoverageReady=>!NeedsPhaseCoverage||phaseCoverageFloor>0;
@@ -137,7 +137,7 @@ namespace FuckThisCulling
             var metrics=Metrics;
             if(metrics!=null&&retained!=null&&lastDecodedToken>=0&&retained.token-lastDecodedToken>1){metrics.Add(RuntimeMetrics.Counter.DecoderTokenGapEvents);metrics.Add(RuntimeMetrics.Counter.DecoderSkippedTokens,retained.token-lastDecodedToken-1);}
             if(metrics!=null)metrics.Add(!gpuChanges?RuntimeMetrics.Counter.ScanCpuPolicy:diagnostics?RuntimeMetrics.Counter.ScanDiagnosticFallback:!chain?(lastDecodedToken<0?RuntimeMetrics.Counter.ScanInitialFallback:RuntimeMetrics.Counter.ScanTokenGapFallback):used?RuntimeMetrics.Counter.ScanGpuSparse:deltaCache.LastScanMode==3?RuntimeMetrics.Counter.ScanDenseFallback:RuntimeMetrics.Counter.ScanInitialFallback);
-            ScanPath=deltaCache.LastScanMode;ScanForcedWords=deltaCache.LastForcedWords;ScanIgnoredWords=deltaCache.LastIgnoredWords;
+            ScanPath=deltaCache.LastScanMode;ScanForcedWords=deltaCache.LastForcedWords;
             ScanRepairWords=deltaCache.LastRepairWords;
             if(gpuChanges)deltaCache.AdvanceGpuRepairs();
             if(retained!=null)lastDecodedToken=retained.token;
@@ -156,7 +156,7 @@ namespace FuckThisCulling
             var metrics=Metrics;
             if(metrics!=null&&lastDecodedToken>=0&&slot.token-lastDecodedToken>1){metrics.Add(RuntimeMetrics.Counter.DecoderTokenGapEvents);metrics.Add(RuntimeMetrics.Counter.DecoderSkippedTokens,slot.token-lastDecodedToken-1);}
             metrics?.Add(!gpuChanges?RuntimeMetrics.Counter.ScanCpuPolicy:!chain?(lastDecodedToken<0?RuntimeMetrics.Counter.ScanInitialFallback:RuntimeMetrics.Counter.ScanTokenGapFallback):used?RuntimeMetrics.Counter.ScanGpuSparse:force?RuntimeMetrics.Counter.ScanInitialFallback:RuntimeMetrics.Counter.ScanDenseFallback);
-            ScanPath=deltaCache.LastScanMode;ScanForcedWords=deltaCache.LastForcedWords;ScanIgnoredWords=deltaCache.LastIgnoredWords;ScanRepairWords=deltaCache.LastRepairWords;
+            ScanPath=deltaCache.LastScanMode;ScanForcedWords=deltaCache.LastForcedWords;ScanRepairWords=deltaCache.LastRepairWords;
             if(gpuChanges)deltaCache.AdvanceGpuRepairsRange(slot.firstWord,slot.wordCount,slot.groupStride);
             lastDecodedToken=slot.token;
         }

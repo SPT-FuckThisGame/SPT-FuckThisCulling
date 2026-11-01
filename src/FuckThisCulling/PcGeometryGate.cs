@@ -63,6 +63,7 @@ namespace FuckThisCulling
             if(camera==null||ReferenceEquals(camera,decodeCamera))return;
             dynamicGrid.Observe();
             var layout=preparedLayout??new Layout();
+            RefreshPreparedWriters();
             var samplers=preparedSamplers??Resources.FindObjectsOfTypeAll<PerfectCullingCrossSceneSampler>();
             foreach(var sampler in samplers)
                 if(SceneObject(sampler)&&layout.RecomputeJob.GetValue(sampler) is JobHandle pending&&!pending.IsCompleted)return;
@@ -105,21 +106,37 @@ namespace FuckThisCulling
         readonly HashSet<CullingObject> preparedLights=new HashSet<CullingObject>();
         int preparedGeneration=-1;
         internal static int TopologyGeneration { get; private set; }
+        // Camera/sampler lifecycle never changes baked map membership: it only makes the prepared writer arrays stale.
+        internal static int WriterGeneration { get; private set; }
         internal static string TopologyMutationSource { get; private set; }="explicit topology invalidation";
         static readonly HashSet<PerfectCullingBakeGroup> mapGroups=new HashSet<PerfectCullingBakeGroup>();
         static PcGeometryGate activeGate;
+        int preparedWriterGeneration=-1;
         internal static void TopologyChanged() { unchecked { TopologyGeneration++; } }
+        // Cheap refresh of the prepared camera/sampler arrays after writer lifecycle events; never touches bake topology.
+        internal bool RefreshPreparedWriters()
+        {
+            if(preparedLayout==null||preparedWriterGeneration==WriterGeneration)return false;
+            preparedWriterGeneration=WriterGeneration;
+            preparedCameras=Resources.FindObjectsOfTypeAll<PerfectCullingCamera>();
+            preparedSamplers=Resources.FindObjectsOfTypeAll<PerfectCullingCrossSceneSampler>();
+            return true;
+        }
         internal static void RecordTopologyMutation(object instance,string method)
         {
             // CullingObject/light/player lifetimes do not change baked map membership.
-            // Camera writers are journalled but stay live: Update feeds the dynamic grid's observation point.
-            if(instance is PerfectCullingCamera writer)
+            // Camera/sampler writers are journalled but stay live: Update feeds the dynamic grid's observation point,
+            // and sampler Start only wires its camera/worker state. Neither changes bake groups, renderers or switchers.
+            if(instance is PerfectCullingCamera||instance is PerfectCullingCrossSceneSampler)
             {
-                if(activeGate?.snapshot!=null&&SceneObject(writer))
+                unchecked { WriterGeneration++; }
+                if(activeGate?.snapshot!=null&&instance is Behaviour writer&&SceneObject(writer)&&method!="OnDestroy")
                 {
                     var saved=activeGate.snapshot;
                     if(!saved.Writers.ContainsKey(writer))saved.Writers.Add(writer,writer.enabled);
-                    Complete(writer,activeGate.preparedLayout.CameraJob);
+                    var layout=activeGate.preparedLayout;
+                    if(writer is PerfectCullingCamera)Complete(writer,layout.CameraJob);
+                    else{Complete(writer,layout.WorkerJob);Complete(writer,layout.RecomputeJob);}
                 }
                 return;
             }
@@ -132,7 +149,7 @@ namespace FuckThisCulling
                 TopologyMutationSource=group.GetType().Name+"."+method+": "+example;
             }
             else if(instance is Component component&&
-                (component is PerfectCullingCrossSceneSampler||component is PerfectCullingCrossSceneGroup||component is ScreenDistanceSwitcher)&&MapComponent(component))
+                (component is PerfectCullingCrossSceneGroup||component is ScreenDistanceSwitcher)&&MapComponent(component))
                 TopologyMutationSource=CoverageLifecycle.Describe(component)+"."+method;
             else return;
             TopologyChanged();
@@ -435,6 +452,7 @@ namespace FuckThisCulling
             int generation=TopologyGeneration;
             preparedLayout=new Layout();yield return null;
             _=NativeLightLayout.Worker;yield return null;
+            preparedWriterGeneration=WriterGeneration;
             preparedCameras=Resources.FindObjectsOfTypeAll<PerfectCullingCamera>();yield return null;
             preparedSamplers=Resources.FindObjectsOfTypeAll<PerfectCullingCrossSceneSampler>();yield return null;
             preparedComponents=Resources.FindObjectsOfTypeAll<PerfectCullingCrossSceneGroup>();yield return null;
@@ -624,6 +642,7 @@ namespace FuckThisCulling
             if(!TopologyValid)Discover();
             // Camera Awake/OnEnable is intentionally not a bake topology mutation.
             // Capture the live writer set at the actual ownership boundary.
+            preparedWriterGeneration=WriterGeneration;
             preparedCameras=Resources.FindObjectsOfTypeAll<PerfectCullingCamera>();
             preparedSamplers=Resources.FindObjectsOfTypeAll<PerfectCullingCrossSceneSampler>();
             var layout=preparedLayout;
@@ -702,7 +721,13 @@ namespace FuckThisCulling
         private void AddDesiredMembership(Renderer renderer,bool visible,bool bakeGroup=false,RetainedSource source=default)
         {
             if(renderer==null||!details.Contains(renderer))return;
-            if(buildingRetainedSources&&retainedDetails.TryGetValue(renderer,out var retained))retained.Sources.Add(source);
+            if(buildingRetainedSources)
+            {
+                if(retainedDetails.TryGetValue(renderer,out var retained))retained.Sources.Add(source);
+                AddFollowSource(renderer,source);
+            }
+            // Membership-only capture (retained/follower sources) must never rewrite the seed's desired map or counters.
+            if(buildingRetainedSources)return;
             if(desiredVisibility.TryGetValue(renderer,out bool previous))
             {
                 if(bakeGroup&&previous!=visible)seedSharedMixed.Add(renderer);
@@ -722,20 +747,23 @@ namespace FuckThisCulling
 
         private void CaptureDesiredVisibility(PerfectCullingCrossSceneGroup[] components,ScreenDistanceSwitcher[] switchers,Layout layout)
         {
-            desiredVisibility.Clear();seedSharedMixed.Clear();seedGroupsVisible=seedGroupsTotal=0;
+            if(!buildingRetainedSources){desiredVisibility.Clear();seedSharedMixed.Clear();seedGroupsVisible=seedGroupsTotal=0;}
             foreach(var component in components??Array.Empty<PerfectCullingCrossSceneGroup>())
             {
                 if(!SceneObject(component))continue;
                 lock(layout.VisibilityLock.GetValue(component))
                 {
                     int counter=(int)layout.GroupCounter.GetValue(component);
-                    if(useDesiredSeed&&component.AllowAdaptiveGridMapping&&!PcDynamicGridPassthrough.GroupDecoded(component,counter))
-                    { useDesiredSeed=false;seedFallback="cross-scene group has no matching completed decode"; }
+                    if(component.AllowAdaptiveGridMapping&&(buildingRetainedSources||useDesiredSeed)&&!PcDynamicGridPassthrough.GroupDecoded(component,counter))
+                    {
+                        if(buildingRetainedSources)membershipUndecoded=true;
+                        else{useDesiredSeed=false;seedFallback="cross-scene group has no matching completed decode";}
+                    }
                     foreach(var group in component.bakeGroups??Array.Empty<PerfectCullingBakeGroup>())
                     {
                         if(group==null)continue;
                         bool visible=group.updateCounter==counter;
-                        seedGroupsTotal++;if(visible)seedGroupsVisible++;
+                        if(!buildingRetainedSources){seedGroupsTotal++;if(visible)seedGroupsVisible++;}
                         AddDesiredGroup(group,visible,true,new RetainedSource{Component=component,Group=group});
                     }
                 }
@@ -929,7 +957,13 @@ namespace FuckThisCulling
         private IEnumerator ReconcileGeometrySteps(Snapshot saved,bool keepVisibility)
         {
             restoredDetails=0;int appliedHidden=0,seedHidden=0,desiredHidden=0,desiredOnlyHidden=0;
-            if(!keepVisibility&&retainedDetails.Count>0)FailOpenRetained("PC topology reconciliation");
+            if(!keepVisibility)
+            {
+                // Startup retention (active or suspended) stops for this boundary; followers only lose their stale index:
+                // they are revealed and a later valid preparation re-derives the membership.
+                if(retainedSuspended||AnyStartupActive())FailOpenRetained("PC topology reconciliation");
+                else if(followOrder.Count>0||followHeads.Count>0||retainedDetails.Count>0)ClearFollowers();
+            }
             foreach(var renderer in details)
             {
                 if(renderer!=null)
@@ -1003,7 +1037,7 @@ namespace FuckThisCulling
                 // Keep interception active until they settle and the final native renderer flags are restored.
                 if(liveGrid)
                 {
-                    try { PauseDrain(saved,preparedCameras,preparedSamplers,preparedLayout); }
+                    try { RefreshPreparedWriters();PauseDrain(saved,preparedCameras,preparedSamplers,preparedLayout); }
                     catch(Exception) { failures++; }
                 }
                 // Restore native eligibility before final renderer flags, and always before PC writers resume.

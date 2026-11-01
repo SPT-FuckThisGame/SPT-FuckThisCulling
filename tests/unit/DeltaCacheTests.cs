@@ -34,11 +34,10 @@ namespace FuckThisCulling.UnitTests
                     int index=random.Next(count);
                     if(pending!=null&&!pending.Contains(index/4)&&pending.Count>=cap)continue;
                     pending?.Add(index/4);
-                    switch(random.Next(4))
+                    switch(random.Next(3))
                     {
                         case 0:Configure(consumers,index,(byte)random.Next(5),random.NextDouble()<.7);break;
                         case 1:Own(consumers,index,random.Next(2)==0);break;
-                        case 2:bool ignored=random.Next(2)==0;foreach(var c in consumers){c.Cache.SetOcclusionIgnored(index,ignored);c.Reference.SetOcclusionIgnored(index,ignored);}break;
                         default:foreach(var c in consumers){c.Cache.Invalidate(index);c.Reference.Invalidate(index);}break;
                     }
                 }

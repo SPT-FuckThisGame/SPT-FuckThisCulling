@@ -447,7 +447,7 @@ namespace FuckThisCulling
             e.startupCandidate=pc.HasStartupHidden(e.renderer)||pc.HasRetainedHidden(e.renderer);
             boxes[i]=MakeBox(e,e.rawBounds);e.lastState=3;
             if(mesh==null)boxes[i].valid=0;
-            deltaCache.Configure(i,e.kind,boxes[i].valid==1);
+            deltaCache.Configure(i,e.kind,boxes[i].valid==1);SyncPcFollow(i);
             if(boxes[i].valid==1){Eligible[e.kind]++;eligibleLayerMask|=1<<e.gameObject.layer;}
             SeedStartupVisibility(i);SyncAuditLane(i);e.handoffSeeded=true;
         }
@@ -552,7 +552,6 @@ namespace FuckThisCulling
         {
             lastDecodedToken=-1;
             ResetStagedQueries();
-            ResetVisibilityStability();
             generation++;
             classificationInvalid|=resetClassification;
             foreach(var slot in slots)if(slot!=null)slot.ready=false;
@@ -589,7 +588,6 @@ namespace FuckThisCulling
         void ResetClassification()
         {
             ClassificationResets++;
-            ResetVisibilityStability();
             classificationInvalid=false;
             reconfirmDesired=false;
             deltaCache?.Reset();
@@ -870,8 +868,6 @@ namespace FuckThisCulling
             }
             // Tokens identify accepted samples; gaps never count as additional evidence.
             if(freshSample)admissionToken=retained==null?-1:retained.token;
-            if(retained!=null&&retained.ranged)PrepareVisibilityStabilityCore(freshSample,completedObservation,debugVisible);
-            else PrepareVisibilityStability(validConfirmationSample,debugVisible);
             PrepareTinyHoleStability(debugVisible);
             DecodeSetupMs=MillisecondsSince(start);long phaseStart=Stopwatch.GetTimestamp();
             UpdateVisibilityCache(data);
@@ -883,14 +879,15 @@ namespace FuckThisCulling
             if(trace!=null)for(int i=0;i<entries.Count;i++)
                 if(boxes[i].valid==1&&TryPacketRaw(retained,i,out int traceRaw))TraceClassification(i,(byte)traceRaw);
             DiagnosticDecodeMs=MillisecondsSince(phaseStart);phaseStart=Stopwatch.GetTimestamp();
+            PcFollowBeginConsume(debugVisible);
             for(int change=0;change<deltaCache.ChangedCount;change++)
             {
                 int i=deltaCache.ChangedIndices[change];
                 if(i>=entries.Count||boxes[i].valid!=1)continue;
                 ActionableRenderers++;
-                var e=entries[i];byte previous=deltaCache.PreviousStates[change],state=deltaCache.CurrentStates[change];
-                ObserveVisibilityInstability(i,previous==255?e.lastState:previous,state);
+                var e=entries[i];byte state=deltaCache.CurrentStates[change];
                 e.lastState=state;
+                if(e.pcFollow&&!debugVisible)PcFollowTransition(i,e,state);
                 if(state==1)
                 {
                     AddDesired(i);
@@ -921,7 +918,7 @@ namespace FuckThisCulling
             DrainTimedConfirmations();
             DecodeMs=MillisecondsSince(start);start=Stopwatch.GetTimestamp();
             metrics?.Duration(RuntimeMetrics.Counter.DecodeMs,DecodeMs);metrics?.Add(RuntimeMetrics.Counter.DecodeCalls);
-            for(int i=0;i<count;i++)Restore(-applyQueue[i]-1);
+            for(int i=0;i<count;i++){int restored=-applyQueue[i]-1;Restore(restored);if(!debugVisible)PcFollowAfterRestore(restored);}
             RestoreMs=MillisecondsSince(start);
             Metrics?.Duration(RuntimeMetrics.Counter.RestoreMs,RestoreMs);
             Metrics?.Add(RuntimeMetrics.Counter.RestoreCalls);

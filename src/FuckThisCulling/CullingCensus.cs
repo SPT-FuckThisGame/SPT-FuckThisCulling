@@ -142,7 +142,7 @@ namespace FuckThisCulling
                 if(e.loot==null&&e.interactive==null&&e.window==null&&(e.body!=null||e.animator!=null||e.animation!=null))reasons.Add("ineligible physics/animation driver");
                 if(e.kind==2&&nativeGlassActive)reasons.Add("native glass active");
                 if(e.window!=null&&(!host.CullWindows.Value||e.window.IsDamaged||e.window.BrakeByDefault))reasons.Add("window policy/native state");
-                if(e.loot!=null&&(!host.CullLoot.Value||e.loot.IsPhysicsOn||e.loot.RigidBody!=null||e.loot.Platform!=null||e.loot.GetType().Name=="Corpse"))reasons.Add("loot policy/native state");
+                if(e.loot!=null&&(!host.CullLoot.Value||e.loot.IsPhysicsOn||e.loot.RigidBody!=null||e.loot.Platform!=null||e.loot is EFT.Interactive.Corpse))reasons.Add("loot policy/native state");
                 if(e.dynamic&&e.loot==null&&e.window==null&&!host.CullMovables.Value)reasons.Add("movables policy");
             }
             if(host.Mode==TestMode.D&&e.kind==2&&!host.IncludePanes.Value)reasons.Add("panes excluded");
