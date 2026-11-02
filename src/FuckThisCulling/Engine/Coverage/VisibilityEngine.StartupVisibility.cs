@@ -1,3 +1,4 @@
+using FuckThisCulling.Diagnostics;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -25,10 +26,10 @@ internal sealed partial class VisibilityEngine
         e.startupCandidate = false;
         if (_pc == null || e.owned || _boxes[index].valid != 1 || r == null)
             return;
-        if (!(candidate && _pc.ClaimStartupHidden(r)) && !_pc.ClaimRetainedHidden(r))
+        if (!(candidate && _pc.ClaimStartupHidden(r)) && !_pc.Retained.ClaimRetainedHidden(r))
         {
             // Eligible visible details enter ordinary Hi-Z ownership, not retained PC control.
-            _pc.ReleaseRetainedVisible(r);
+            _pc.Retained.ReleaseRetainedVisible(r);
             return;
         }
         e.startupDisabled = !r.enabled;
@@ -60,24 +61,28 @@ internal sealed partial class VisibilityEngine
             if (r.shadowCastingMode != e.appliedShadow)
             {
                 r.shadowCastingMode = e.appliedShadow;
+                NativeWriteTrace.Record(r, NativeWriteTrace.ShadowCastingMode, (int)e.appliedShadow);
                 StateWrites++;
             }
             if (e.startupDisabled)
             {
                 r.enabled = true;
+                NativeWriteTrace.Record(r, NativeWriteTrace.RendererEnabled, 1);
                 StateWrites++;
                 e.startupDisabled = false;
             }
             if (e.startupForced)
             {
                 r.forceRenderingOff = false;
+                NativeWriteTrace.Record(r, NativeWriteTrace.ForceRenderingOff, 0);
                 StateWrites++;
                 e.startupForced = false;
             }
         }
-        else if (_host.KeepShadows.Value && !PreserveEntryShadows(e) && !r.forceRenderingOff)
+        else if (_settings.KeepShadows.Value && !PreserveEntryShadows(e) && !r.forceRenderingOff)
         {
             r.forceRenderingOff = true;
+            NativeWriteTrace.Record(r, NativeWriteTrace.ForceRenderingOff, 1);
             StateWrites++;
         }
     }
@@ -86,15 +91,17 @@ internal sealed partial class VisibilityEngine
     {
         // As with ordinary HiZ ownership, only undo properties still bearing
         // our hidden value. Another writer changing a flag relinquishes it.
-        _pc?.RelinquishRetainedStartupFlags(r, e.startupDisabled && r.enabled, e.startupForced && !r.forceRenderingOff);
+        _pc?.Retained.RelinquishRetainedStartupFlags(r, e.startupDisabled && r.enabled, e.startupForced && !r.forceRenderingOff);
         if (e.startupDisabled && !r.enabled)
         {
             r.enabled = true;
+            NativeWriteTrace.Record(r, NativeWriteTrace.RendererEnabled, 1);
             StateWrites++;
         }
         if (e.startupForced && r.forceRenderingOff)
         {
             r.forceRenderingOff = false;
+            NativeWriteTrace.Record(r, NativeWriteTrace.ForceRenderingOff, 0);
             StateWrites++;
         }
         e.startupDisabled = e.startupForced = false;

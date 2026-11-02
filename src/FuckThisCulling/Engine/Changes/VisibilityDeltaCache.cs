@@ -323,7 +323,7 @@ internal sealed partial class VisibilityDeltaCache
         uint difference = wasInitialized ? current ^ previous : valid * 3u;
         uint rawChanges = (difference | (difference >> 1) | forced) & valid;
         RawChangedCount += CountLanes(_actionFiltering ? rawChanges & metadata.Eligible : rawChanges);
-        var metrics = Plugin.ActiveRuntimeMeasurement;
+        var metrics = RuntimeMeasurement.Active;
         if (metrics != null && wasInitialized)
             metrics.Add(RuntimeMetrics.Counter.CanonicalStateTransitions,
                 CountLanes((difference | (difference >> 1)) & valid & (_actionFiltering ? metadata.Eligible : LaneMask)));

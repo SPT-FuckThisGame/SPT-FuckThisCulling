@@ -7,6 +7,7 @@
 //   slow:    continuous 45 deg/s
 // One row per frame to @@OUT@@/measurement/spin-<stamp>/frames.csv. Poll SpinSweepStatus.cs; the run removes its own callback.
 // Optional args file @@OUT@@/measurement/spin-sweep.args (key=value): label, seed, patterns (comma list), patternSeconds, settleSeconds.
+@@FIXTURE_KIT@@
 const string root="@@OUT@@/measurement";
 const string key="FuckThisCulling.SpinSweep";
 const BindingFlags F=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
@@ -16,7 +17,7 @@ if(!EditorApplication.isPlaying)throw new InvalidOperationException("Play Mode r
 var loader=AppDomain.CurrentDomain.GetData("FuckThisCulling.MeasurementPlugin") as Dictionary<string,object>;
 if(loader==null)throw new InvalidOperationException("LoadMeasurementPlugin.cs first");
 var plugin=loader["plugin"];var pt=plugin.GetType();
-var engineField=pt.GetField("_engine",F);
+var api=KitPluginApi(pt.Assembly);var readEngine=KitApiGet<Func<object,Func<object>>>(api,"readEngine")(plugin);var settings=KitApiGet<Func<object,object>>(api,"settings")(plugin);
 var args=new Dictionary<string,string>();
 if(System.IO.File.Exists(root+"/spin-sweep.args"))foreach(var line in System.IO.File.ReadAllLines(root+"/spin-sweep.args")){var l=line.Trim();if(l.Length==0||l[0]=='#')continue;int eq=l.IndexOf('=');if(eq>0)args[l.Substring(0,eq).Trim()]=l.Substring(eq+1).Trim();}
 string Arg(string k,string d)=>args.TryGetValue(k,out var v)?v:d;
@@ -26,11 +27,11 @@ int seed=int.Parse(Arg("seed","1"));float patternSeconds=float.Parse(Arg("patter
 var patterns=Arg("patterns","stepped,fast,slow").Split(',').Select(s=>s.Trim()).Where(s=>s.Length>0).ToArray();
 bool census=Arg("census","false")=="true",traces=Arg("trace","false")=="true";
 float fastSpeed=float.Parse(Arg("fastDegreesPerSecond","360"),inv),slowSpeed=float.Parse(Arg("slowDegreesPerSecond","45"),inv);
-// override.<Plugin ConfigEntry field>=<value>: set live for the run, restored on finish (installed config is never saved).
+// override.<setting name>=<value>: a PluginSettings entry (a Plugin ConfigEntry field on the aac2d6a baseline), set live for the run, restored on finish (installed config is never saved).
 var restores=new List<Action>();
 foreach(var kv in args.Where(a=>a.Key.StartsWith("override.")))
 {
-    var fi=pt.GetField(kv.Key.Substring(9),F)??throw new ArgumentException("No config field "+kv.Key);var entry=fi.GetValue(plugin);var vp=entry.GetType().GetProperty("Value");
+    var entry=KitSettingEntryOrNull(settings,kv.Key.Substring(9))??throw new ArgumentException("No config field "+kv.Key);var vp=entry.GetType().GetProperty("Value");
     var old=vp.GetValue(entry);vp.SetValue(entry,Convert.ChangeType(kv.Value,vp.PropertyType,inv));restores.Add(()=>vp.SetValue(entry,old));
 }
 var notes=new System.Text.StringBuilder();
@@ -92,7 +93,7 @@ tick=()=>
         lastFrame=Time.frameCount;float dt=Time.unscaledDeltaTime,step=Mathf.Min(dt,0.1f);
         if(!EditorApplication.isPlaying||player==null){Finish("aborted: play/player lost");return;}
         if(state.ContainsKey("stop")){Finish("stopped");return;}
-        var e=engineField.GetValue(plugin);if(!ReferenceEquals(e,cachedEngine))Bind(e);TracePump();
+        var e=readEngine();if(!ReferenceEquals(e,cachedEngine))Bind(e);TracePump();
         var cam=Camera.main!=null?Camera.main.transform:null;
         int hidden=-1,eligible=-1;
         if(get!=null){var sup=(int[])get("Suppressed");var el=(int[])get("Eligible");if(sup!=null)hidden=sup[0]+sup[1]+sup[2];if(el!=null)eligible=el[0]+el[1]+el[2];}

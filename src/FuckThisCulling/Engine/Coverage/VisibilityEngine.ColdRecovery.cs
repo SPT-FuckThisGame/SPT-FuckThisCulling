@@ -23,7 +23,7 @@ internal sealed partial class VisibilityEngine
     internal int ColdRecoveryCount => _coldRecovery?.Count ?? 0;
     internal bool ColdRecoveryEnabled { get; private set; }
     internal bool ColdRecoveryPolicyInitialized => _coldRecovery != null;
-    internal double DynamicAuditBudgetMilliseconds => _host == null ? double.NaN : _host.MaxDynamicAuditMilliseconds?.Value ?? SettingDefaults.MaxDynamicAuditMilliseconds;
+    internal double DynamicAuditBudgetMilliseconds => _settings.MaxDynamicAuditMilliseconds.Value;
     internal double ColdRecoverySweepSeconds => _coldRecovery?.SweepSeconds ?? SettingDefaults.ColdRecoverySweepSeconds;
     internal double ColdRecoveryPauseSeconds => _coldRecovery?.PauseSeconds ?? SettingDefaults.ColdRecoveryPauseSeconds;
     internal ColdRecoveryPhase ColdRecoveryPhase => _coldRecovery?.Phase ?? FuckThisCulling.Engine.ColdRecoveryPhase.Idle;
@@ -36,8 +36,8 @@ internal sealed partial class VisibilityEngine
     }
     private void InitializeAuditLanes()
     {
-        ColdRecoveryEnabled = _host.SlowUnsupportedRecovery?.Value ?? SettingDefaults.SlowUnsupportedRecovery;
-        double sweep = _host.ColdRecoverySweepSeconds?.Value ?? SettingDefaults.ColdRecoverySweepSeconds, pause = _host.ColdRecoveryPauseSeconds?.Value ?? SettingDefaults.ColdRecoveryPauseSeconds;
+        ColdRecoveryEnabled = _settings.SlowUnsupportedRecovery.Value;
+        double sweep = _settings.ColdRecoverySweepSeconds.Value, pause = _settings.ColdRecoveryPauseSeconds.Value;
         if (double.IsNaN(sweep) || double.IsInfinity(sweep) || sweep <= 0)
             sweep = SettingDefaults.ColdRecoverySweepSeconds;
         if (double.IsNaN(pause) || double.IsInfinity(pause) || pause < 0)
@@ -145,10 +145,10 @@ internal sealed partial class VisibilityEngine
             if (_coldRecovery.Phase == FuckThisCulling.Engine.ColdRecoveryPhase.Pause)
                 Metrics?.Add(RuntimeMetrics.Counter.ColdRecoveryPauseFrames);
         }
-        int available = Math.Max(0, (_host.MaxUnownedDynamicRefreshesPerFrame?.Value ?? SettingDefaults.MaxUnownedDynamicRefreshesPerFrame) - _unownedRefreshes);
+        int available = Math.Max(0, _settings.MaxUnownedDynamicRefreshesPerFrame.Value - _unownedRefreshes);
         int inspect = Math.Min(FastAuditCount, available);
         int coldLimit = Math.Min(ColdRecoverySchedule.PerFrameCap - _coldRecoveryFrameVisits, available - inspect);
-        double auditLimit = _host.MaxDynamicAuditMilliseconds?.Value ?? SettingDefaults.MaxDynamicAuditMilliseconds;
+        double auditLimit = _settings.MaxDynamicAuditMilliseconds.Value;
         if (_coverageAuditMs >= auditLimit || available == 0 || inspect == 0 && (coldLimit <= 0 || _coldRecovery.Due(now) == 0))
         {
             RecordColdRecoveryOverrun(now);
@@ -177,7 +177,7 @@ internal sealed partial class VisibilityEngine
             }
             // Fast work always owns the original safety budget. Cold work
             // may consume only what remains of both its count and time caps.
-            coldLimit = Math.Min(ColdRecoverySchedule.PerFrameCap - _coldRecoveryFrameVisits, Math.Max(0, (_host.MaxUnownedDynamicRefreshesPerFrame?.Value ?? SettingDefaults.MaxUnownedDynamicRefreshesPerFrame) - _unownedRefreshes));
+            coldLimit = Math.Min(ColdRecoverySchedule.PerFrameCap - _coldRecoveryFrameVisits, Math.Max(0, _settings.MaxUnownedDynamicRefreshesPerFrame.Value - _unownedRefreshes));
             for (int n = 0; n < coldLimit && _coldRecovery.Due(now) > 0; n++)
             {
                 if (_coverageAuditMs + MillisecondsSince(auditStart) >= auditLimit)

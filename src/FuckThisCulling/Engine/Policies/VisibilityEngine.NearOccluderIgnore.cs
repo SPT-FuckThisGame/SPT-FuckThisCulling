@@ -21,9 +21,9 @@ internal sealed partial class VisibilityEngine
         bool on = false;
         if (!optic && _host.Mode == TestMode.D)
         {
-            float metres = ClampSetting(_host.NearIgnoreDepth?.Value ?? 0f, 0f, 1.5f, 0f);
-            float widthPercent = ClampSetting(_host.NearIgnoreWidth?.Value ?? 0f, 0f, 100f, 0f);
-            float heightPercent = ClampSetting(_host.NearIgnoreHeight?.Value ?? 0f, 0f, 100f, 0f);
+            float metres = ClampSetting(_settings.NearIgnoreDepth.Value, 0f, 1.5f, 0f);
+            float widthPercent = ClampSetting(_settings.NearIgnoreWidth.Value, 0f, 100f, 0f);
+            float heightPercent = ClampSetting(_settings.NearIgnoreHeight.Value, 0f, 100f, 0f);
             on = TryNearIgnore(slot.sourceDepthProjection, SystemInfo.usesReversedZBuffer, metres, widthPercent, heightPercent, _width, _height, _nearIgnoreRect, out raw);
         }
         if (!on)

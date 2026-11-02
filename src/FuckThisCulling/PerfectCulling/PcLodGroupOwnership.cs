@@ -1,12 +1,13 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using FuckThisCulling.Diagnostics;
 using Koenigz.PerfectCulling.EFT;
 using UnityEngine;
 
 namespace FuckThisCulling.PerfectCulling;
 
-internal sealed partial class PcGeometryGate
+internal sealed class PcLodGroupOwnership
 {
     // Captured only with native static writers paused. A disabled LODGroup stops Unity's level selection;
     // renderer hides are independent: CanDisable PC details hide via enabled=false, all other renderers via forceRenderingOff.
@@ -15,8 +16,9 @@ internal sealed partial class PcGeometryGate
     private int _restoredLodGroups;
     private int _relinquishedLodGroups;
     private int _destroyedLodGroups;
-    private string LodGroupStatus => $"; lodGroups owned {_writtenLodGroups.Count}, restored {_restoredLodGroups}, " +
+    internal string LodGroupStatus => $"; lodGroups owned {_writtenLodGroups.Count}, restored {_restoredLodGroups}, " +
         $"relinquished {_relinquishedLodGroups}, destroyed {_destroyedLodGroups}";
+    internal bool IsCaptured(LODGroup group) => _lodGroupOriginals.ContainsKey(group);
     // Shared walk over the native static-content list (null before PrepareStaticContent and after Dispose, which walks as empty): yields
     // each AutocullLODGroupCell. Census, ownership capture and desired-visibility capture share only this traversal and keep their own
     // filtering, counting and slicing. Allocation-free; a mutable struct, so never store it in a readonly field.
@@ -57,7 +59,7 @@ internal sealed partial class PcGeometryGate
                 continue;
             foreach (var group in cell._lodGroups)
             {
-                if (!SceneObject(group))
+                if (!PcGeometryGate.SceneObject(group))
                     continue;
                 groups++;
                 if (!group.enabled)
@@ -70,7 +72,7 @@ internal sealed partial class PcGeometryGate
             ",list_state:" + (content == null ? "null" : content.Count == 0 ? "empty" : "populated");
     }
 
-    private IEnumerator CaptureLodGroupsSteps()
+    internal IEnumerator CaptureLodGroupsSteps()
     {
         if (_lodGroupOriginals.Count == 0)
             _restoredLodGroups = _relinquishedLodGroups = _destroyedLodGroups = 0;
@@ -79,7 +81,7 @@ internal sealed partial class PcGeometryGate
             if (cell._lodGroups != null)
                 foreach (var group in cell._lodGroups)
                 {
-                    if (SceneObject(group) && !_lodGroupOriginals.ContainsKey(group))
+                    if (PcGeometryGate.SceneObject(group) && !_lodGroupOriginals.ContainsKey(group))
                         _lodGroupOriginals.Add(group, group.enabled);
                     yield return null;
                 }
@@ -87,7 +89,7 @@ internal sealed partial class PcGeometryGate
         }
     }
 
-    private IEnumerator EnableLodGroupsSteps()
+    internal IEnumerator EnableLodGroupsSteps()
     {
         foreach (var pair in _lodGroupOriginals)
         {
@@ -97,12 +99,13 @@ internal sealed partial class PcGeometryGate
             {
                 _writtenLodGroups.Add(group); // Journal before writing, including failed setters.
                 group.enabled = true;
+                NativeWriteTrace.Record(group, NativeWriteTrace.LodGroupEnabled, 1);
             }
             yield return null;
         }
     }
 
-    private int RestoreLodGroups()
+    internal int RestoreLodGroups()
     {
         int failures = 0;
         foreach (var group in _writtenLodGroups)
@@ -121,7 +124,9 @@ internal sealed partial class PcGeometryGate
                 }
                 // Only originally disabled groups are written. Restore exactly: the
                 // native queue compares its cached cell bool and may never rewrite it.
-                group.enabled = _lodGroupOriginals[group];
+                bool originalEnabled = _lodGroupOriginals[group];
+                group.enabled = originalEnabled;
+                NativeWriteTrace.Record(group, NativeWriteTrace.LodGroupEnabled, originalEnabled ? 1 : 0);
                 _restoredLodGroups++;
             }
             catch (Exception)

@@ -265,7 +265,7 @@ internal sealed partial class VisibilityEngine
 
     private void CaptureOpticView()
     {
-        if (_disposed || _invalid || Frozen || !_host.EngineLive || !_host.SuppressionMode || !EnsureOpticResources())
+        if (_disposed || _invalid || Frozen || !_host.EngineLive || _host.Mode != TestMode.D || !EnsureOpticResources())
             return;
         var projection = _opticCamera.projectionMatrix;
         var view = _opticCamera.worldToCameraMatrix;
@@ -366,7 +366,7 @@ internal sealed partial class VisibilityEngine
             cb.SetComputeTextureParam(_shader, kernel, HizIds[i], _opticLevels[Math.Min(i, _opticLevels.Count - 1)]);
         // Occlusion from an unchanged eye position is independent of view direction:
         // pre-ADS proof stays valid behind the eyepiece; farther movement falls back to reveal.
-        bool ringHold = _opticRingAnchorValid && Vector3.Distance(slot.position, _opticRingAnchor) <= _host.MotionDistance.Value;
+        bool ringHold = _opticRingAnchorValid && Vector3.Distance(slot.position, _opticRingAnchor) <= _settings.MotionDistance.Value;
         cb.SetComputeIntParam(_shader, OpticRingHoldId, ringHold ? 1 : 0);
         BindDecalPolicy(cb, true);
         BindNearZone(cb, slot, true);

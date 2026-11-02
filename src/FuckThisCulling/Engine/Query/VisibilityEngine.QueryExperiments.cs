@@ -26,8 +26,8 @@ internal sealed partial class VisibilityEngine
     internal int ScanRepairWords;
     private void SyncDecalPolicy()
     {
-        float percent = _host.DecalVisibleSharePercent?.Value ?? 0f;
-        float distance = _host.DecalMinimumDistanceMetres?.Value ?? SettingDefaults.DecalMinimumDistanceMetres;
+        float percent = _settings.DecalVisibleSharePercent.Value;
+        float distance = _settings.DecalMinimumDistanceMetres.Value;
         if (_decalPolicyObserved && percent.Equals(_decalVisibleSharePercent) && distance.Equals(_decalMinimumDistanceMetres))
             return;
         bool changed = _decalPolicyObserved;
@@ -47,20 +47,20 @@ internal sealed partial class VisibilityEngine
     }
     private void BindDecalPolicy(UnityEngine.Rendering.CommandBuffer cb, bool optic)
     {
-        cb.SetComputeFloatParam(_shader, DecalVisibleSharePercentId, !optic && _host.Mode == TestMode.D ? _host.DecalVisibleSharePercent?.Value ?? 0f : 0f);
-        cb.SetComputeFloatParam(_shader, DecalMinimumDistanceMetresId, _host.DecalMinimumDistanceMetres?.Value ?? SettingDefaults.DecalMinimumDistanceMetres);
+        cb.SetComputeFloatParam(_shader, DecalVisibleSharePercentId, !optic && _host.Mode == TestMode.D ? _settings.DecalVisibleSharePercent.Value : 0f);
+        cb.SetComputeFloatParam(_shader, DecalMinimumDistanceMetresId, _settings.DecalMinimumDistanceMetres.Value);
     }
     private static float ClampSetting(float value, float min, float max, float fallback) => float.IsNaN(value) ? fallback : Mathf.Clamp(value, min, max);
-    // Zone is bound disabled (distance 0, identity matrix) for optic evaluation, outside mode D, without settings or with a non-finite/degenerate matrix.
+    // Zone is bound disabled (distance 0, identity matrix) for optic evaluation, outside mode D, or with a non-finite/degenerate matrix.
     private void BindNearZone(UnityEngine.Rendering.CommandBuffer cb, Slot slot, bool optic)
     {
         float distance = 0;
         float below = 0;
         float above = 0;
         var vp = Matrix4x4.identity;
-        if (!optic && _host.Mode == TestMode.D && _host.NearZoneDistance != null)
+        if (!optic && _host.Mode == TestMode.D)
         {
-            distance = ClampSetting(_host.NearZoneDistance.Value, 0f, 15f, 0f);
+            distance = ClampSetting(_settings.NearZoneDistance.Value, 0f, 15f, 0f);
             if (distance > 0)
             {
                 var p = slot.queryProjection;
@@ -69,7 +69,7 @@ internal sealed partial class VisibilityEngine
                     distance = 0;
                 else
                 {
-                    float pad = ClampSetting(_host.NearZoneSidePadding?.Value ?? 15f, 5f, 25f, 15f) * Mathf.Deg2Rad;
+                    float pad = ClampSetting(_settings.NearZoneSidePadding.Value, 5f, 25f, 15f) * Mathf.Deg2Rad;
                     float width = Mathf.Min(Mathf.Atan(1f / focal) + pad, 89f * Mathf.Deg2Rad);
                     float scale = 1f / Mathf.Tan(width) / focal;
                     p.m00 *= scale;
@@ -84,8 +84,8 @@ internal sealed partial class VisibilityEngine
                     }
                 if (distance > 0)
                 {
-                    below = ClampSetting(_host.NearZoneBandBelow?.Value ?? 2f, 0f, 5f, 2f);
-                    above = ClampSetting(_host.NearZoneBandAbove?.Value ?? 1f, 0f, 5f, 1f);
+                    below = ClampSetting(_settings.NearZoneBandBelow.Value, 0f, 5f, 2f);
+                    above = ClampSetting(_settings.NearZoneBandAbove.Value, 0f, 5f, 1f);
                 }
                 else
                     vp = Matrix4x4.identity;

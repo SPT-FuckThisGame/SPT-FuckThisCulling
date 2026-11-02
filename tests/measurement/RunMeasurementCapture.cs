@@ -8,6 +8,7 @@
 // directory/metadataPath/benchmarkPath/error/reason, statusReader Func<string>, requestStop Action,
 // restore Action, preCull/postRender CameraCallback, editorTick CallbackFunction. Loader retains baselineRestore.
 // One bounded arm per invocation, never another raid. Timed frames use actual Plugin lifecycle and Benchmark.
+@@FIXTURE_KIT@@
 const string root="@@OUT@@/measurement";
 const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
 var prior=AppDomain.CurrentDomain.GetData("FuckThisCulling.MeasurementCapture") as Dictionary<string,object>;
@@ -34,28 +35,27 @@ double duration=args.ContainsKey("durationSeconds")?Convert.ToDouble(args["durat
 double warmup=args.ContainsKey("warmupSeconds")?Convert.ToDouble(args["warmupSeconds"],System.Globalization.CultureInfo.InvariantCulture):5;
 if(double.IsNaN(duration)||double.IsInfinity(duration)||duration<=0||duration>120||double.IsNaN(warmup)||double.IsInfinity(warmup)||warmup<0||warmup>30)throw new ArgumentException("durationSeconds: (0,120]; warmupSeconds: [0,30]");
 if(args.ContainsKey("metrics")&&!(bool)args["metrics"])throw new NotSupportedException("metrics=false prerequisite: supported Benchmark arm that retains legacy frame/local measurements without StartRuntimeMeasurement; existing Toggle always starts recorders. No fake recorder-off result.");
-var type=plugin.GetType();var benchmark=type.GetField("_benchmark",flags).GetValue(plugin);var bt=benchmark.GetType();
+var api=KitPluginApi(assembly);var type=plugin.GetType();var benchmark=KitApiGet<Func<object,object>>(api,"benchmark")(plugin);var bt=benchmark.GetType();
 var active=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),benchmark,bt.GetProperty("Active",flags).GetGetMethod(true));
 var toggle=(Action)Delegate.CreateDelegate(typeof(Action),benchmark,bt.GetMethod("Toggle",flags));
 var stopWithReason=(Action<string>)Delegate.CreateDelegate(typeof(Action<string>),benchmark,bt.GetMethod("Stop",flags));
 Action stop=()=>stopWithReason("measurement harness stop");
-if(active()||type.GetField("ActiveRuntimeMeasurement",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public).GetValue(null)!=null)throw new InvalidOperationException("An existing Benchmark/runtime measurement is active");
-var modeMethod=type.GetMethod("SetMode",flags);var enumType=modeMethod.GetParameters()[0].ParameterType;
-var argument=System.Linq.Expressions.Expression.Parameter(typeof(int),"mode");
-var setMode=System.Linq.Expressions.Expression.Lambda<Action<int>>(System.Linq.Expressions.Expression.Call(System.Linq.Expressions.Expression.Constant(plugin,type),modeMethod,System.Linq.Expressions.Expression.Convert(argument,enumType)),argument).Compile();
-var hostExpression=System.Linq.Expressions.Expression.Constant(plugin,type);
-var readMode=System.Linq.Expressions.Expression.Lambda<Func<int>>(System.Linq.Expressions.Expression.Convert(System.Linq.Expressions.Expression.Property(hostExpression,type.GetProperty("Mode",flags)),typeof(int))).Compile();
-var engineField=type.GetField("_engine",flags);var engineExpression=System.Linq.Expressions.Expression.Field(hostExpression,engineField);
-var readEngine=System.Linq.Expressions.Expression.Lambda<Func<object>>(System.Linq.Expressions.Expression.Convert(engineExpression,typeof(object))).Compile();
-var invalidProperty=engineField.FieldType.GetProperty("Invalid",flags);
-var engineInvalid=System.Linq.Expressions.Expression.Lambda<Func<bool>>(System.Linq.Expressions.Expression.AndAlso(System.Linq.Expressions.Expression.NotEqual(engineExpression,System.Linq.Expressions.Expression.Constant(null,engineField.FieldType)),System.Linq.Expressions.Expression.Property(engineExpression,invalidProperty))).Compile();
+if(active()||KitApiGet<Func<object>>(api,"activeMeasurement")()!=null)throw new InvalidOperationException("An existing Benchmark/runtime measurement is active");
+var setMode=KitApiGet<Func<object,Action<int>>>(api,"setMode")(plugin);
+var readMode=KitApiGet<Func<object,Func<int>>>(api,"readMode")(plugin);
+var engineType=KitApiGet<Type>(api,"engineType");var readEngine=KitApiGet<Func<object,Func<object>>>(api,"readEngine")(plugin);
+var engineParameter=System.Linq.Expressions.Expression.Parameter(typeof(object),"engine");
+var readInvalid=System.Linq.Expressions.Expression.Lambda<Func<object,bool>>(System.Linq.Expressions.Expression.Property(System.Linq.Expressions.Expression.Convert(engineParameter,engineType),engineType.GetProperty("Invalid",flags)),engineParameter).Compile();
+Func<bool> engineInvalid=()=>{var current=readEngine();return current!=null&&readInvalid(current);};
 var countField=bt.GetField("_count",flags);
 var readCount=System.Linq.Expressions.Expression.Lambda<Func<int>>(System.Linq.Expressions.Expression.Field(System.Linq.Expressions.Expression.Constant(benchmark,bt),countField)).Compile();
 var config=type.BaseType.GetProperty("Config",flags).GetValue(plugin,null);var saveProperty=config.GetType().GetProperty("SaveOnConfigSet");
 if((bool)saveProperty.GetValue(config,null))throw new InvalidOperationException("Loader Config.SaveOnConfigSet must already be false");
-var names=new[]{"_overlaySetting","_debugSetting","GpuTimers"};
+// Settings owner: Plugin.Settings (PluginSettings) or, for the aac2d6a baseline DLL, the Plugin itself; each runner-controlled entry lists its legacy name first.
+var settings=KitApiGet<Func<object,object>>(api,"settings")(plugin);
+var names=new[]{new[]{"_overlaySetting","Overlay"},new[]{"_debugSetting","KeepAllResearchGeometryVisible"},new[]{"GpuTimers"}};
 var entries=new object[names.Length];var properties=new PropertyInfo[names.Length];var originals=new object[names.Length];
-for(int i=0;i<names.Length;i++){entries[i]=type.GetField(names[i],flags).GetValue(plugin);properties[i]=entries[i].GetType().GetProperty("Value");originals[i]=properties[i].GetValue(entries[i],null);}
+for(int i=0;i<names.Length;i++){entries[i]=KitSettingEntry(settings,names[i]);properties[i]=entries[i].GetType().GetProperty("Value");originals[i]=properties[i].GetValue(entries[i],null);}
 if((bool)originals[1])throw new InvalidOperationException("Installed runtime policy must already disable geometry-visibility debug; runner does not override that policy");
 var position=camera.transform.position;var rotation=camera.transform.rotation;bool wasEnabled=plugin.enabled;
 string directory=root+"/"+label;if(System.IO.Directory.Exists(directory))throw new InvalidOperationException("Capture label directory already exists: "+directory);
@@ -81,7 +81,7 @@ metadata.AppendLine("unity="+Application.unityVersion).AppendLine("device="+Syst
 metadata.AppendLine("camera="+camera.name+";id="+camera.GetInstanceID()+";pixels="+camera.pixelWidth+"x"+camera.pixelHeight).AppendLine("originalPosition="+position.ToString("R")).AppendLine("originalRotation="+rotation.ToString("R"));
 metadata.AppendLine("SPT_DIR="+Environment.GetEnvironmentVariable("SPT_DIR")).AppendLine("extraBundle="+Environment.GetEnvironmentVariable("TARKOVREBUILD_EXTRA_SHADER_BUNDLE")).AppendLine("sceneViewCulling="+SessionState.GetBool("TarkovRebuild.CullingFollowsSceneView",false));
 metadata.AppendLine("qpc.frequency="+System.Diagnostics.Stopwatch.Frequency).AppendLine("arm.utc="+DateTime.UtcNow.ToString("O")).AppendLine("arm.qpc="+System.Diagnostics.Stopwatch.GetTimestamp());
-foreach(var field in type.GetFields(flags))if(field.FieldType.IsGenericType&&field.FieldType.GetGenericTypeDefinition().FullName=="BepInEx.Configuration.ConfigEntry`1"){var entry=field.GetValue(plugin);metadata.AppendLine("installedPolicy."+field.Name+"="+field.FieldType.GetProperty("Value").GetValue(entry,null));}
+foreach(var setting in KitSettingEntries(settings))metadata.AppendLine("installedPolicy."+setting.name+"="+setting.type.GetProperty("Value").GetValue(setting.entry,null));
 var state=new Dictionary<string,object>{{"active",true},{"status","arming"},{"label",label},{"classification","editor-real-map-no-bots"},{"scenario",scenario},{"directory",directory},{"metadataPath",metadataPath},{"benchmarkPath","not started"},{"error",""},{"reason",""}};
 int firstPoseFrame=-1,lastPoseFrame=-1,poseFrames=0,lastPostFrame=-1,observedFrames=0,captureStartFrame=-1,phase=0; // 0 warmup,1 capture,2 pause pending,3 cleaned
 long warmupStart=0,captureStart=0,endQpc=0;double frequency=System.Diagnostics.Stopwatch.Frequency;
@@ -161,13 +161,17 @@ state["requestStop"]=new Action(()=>{stopRequested=true;});state["restore"]=rest
 AppDomain.CurrentDomain.SetData("FuckThisCulling.MeasurementCapture",state);
 try{
     // Explicit arm overrides only. All eligibility/shadows/jitter/detail policy values stay installed.
-    setMode(0);properties[0].SetValue(entries[0],overlay,null);
+    // SetMode(D) only activates a completed preparation, and SetMode(A) cancels it, so a D arm adopts the engine the plugin
+    // already activated (EnableHiZCulling on, raid unpaused until Mode==D). Its own preCull then precedes the pose callback.
+    bool adoptD=mode=="D"&&readMode()==3&&readEngine()!=null;
+    if(!adoptD)setMode(0);properties[0].SetValue(entries[0],overlay,null);
     properties[2].SetValue(entries[2],gpuTimers,null);
-    Camera.onPreCull+=pre; // MUST precede engine registration, including repeated arms.
-    setMode(mode=="D"?3:0);expectedEngine=readEngine();
-    if(mode=="D"&&expectedEngine==null)throw new InvalidOperationException("Actual mode D engine missing");
+    Camera.onPreCull+=pre; // MUST precede engine registration, including repeated arms (not possible for an adopted D engine).
+    if(!adoptD)setMode(mode=="D"?3:0);expectedEngine=readEngine();
+    if(mode=="D"&&expectedEngine==null)throw new InvalidOperationException("Actual mode D engine missing; enable EnableHiZCulling and let the raid run until Mode==D before arming");
+    metadata.AppendLine("engineAdopted="+(adoptD?1:0));
     Camera.onPostRender+=post;EditorApplication.update+=tick;
-    foreach(var field in type.GetFields(flags))if(field.FieldType.IsGenericType&&field.FieldType.GetGenericTypeDefinition().FullName=="BepInEx.Configuration.ConfigEntry`1"){var entry=field.GetValue(plugin);metadata.AppendLine("armPolicy."+field.Name+"="+field.FieldType.GetProperty("Value").GetValue(entry,null));}
+    foreach(var setting in KitSettingEntries(settings))metadata.AppendLine("armPolicy."+setting.name+"="+setting.type.GetProperty("Value").GetValue(setting.entry,null));
     System.IO.File.WriteAllText(metadataPath,metadata.ToString());
     warmupStart=System.Diagnostics.Stopwatch.GetTimestamp();watchdogStart=warmupStart;state["status"]="warmup";loader["status"]="capture active";
     EditorApplication.isPaused=false;

@@ -5,7 +5,10 @@ using FuckThisCulling.Overlay;
 
 namespace FuckThisCulling;
 
-public sealed partial class Plugin
+// Every config bind, in the order ConfigurationManager discovers categories. Persisted sections and keys are stable;
+// only display metadata may change. Binding has no side effects beyond the ConfigFile: subscriptions and the native
+// manager configuration stay with the Plugin.
+internal sealed class PluginSettings
 {
     // Categories render in this order (bind order), numbered by importance; Debug is always last.
     private const string GeneralCategory = "1. General";
@@ -16,32 +19,18 @@ public sealed partial class Plugin
     private const string NativeCullingCategory = "6. Native CullingManager";
     private const string DebugCategory = "9. Debug";
 
-    internal ConfigEntry<int> MatchedArmSeconds;
-    internal ConfigEntry<int> MatchedWarmupSeconds;
-    internal ConfigEntry<int> MatchedRepeats;
-    internal ConfigEntry<bool> DebugLogging;
-
-    // Display metadata only: persisted sections and keys intentionally retain their original names.
-    private static ConfigDescription SettingDescription(
-        string category,
-        string name,
-        int order,
-        string description,
-        AcceptableValueBase range = null,
-        bool advanced = false,
-        Action<ConfigEntryBase> drawer = null)
+    // ConfigurationManager consumes tag fields by name. No dependency on its
+    // assembly: the plugin and overlay still work if that menu is absent.
+    private sealed class ConfigurationManagerAttributes
     {
-        return new ConfigDescription(description, range, new ConfigurationManagerAttributes
-        {
-            Category = category,
-            DispName = name,
-            Order = order,
-            Description = description,
-            IsAdvanced = advanced,
-            CustomDrawer = drawer,
-            HideDefaultButton = drawer != null,
-            HideSettingName = drawer != null
-        });
+        public Action<ConfigEntryBase> CustomDrawer;
+        public bool HideDefaultButton;
+        public bool HideSettingName;
+        public string Category;
+        public string DispName;
+        public string Description;
+        public bool? IsAdvanced;
+        public int Order;
     }
 
     // Keys of settings that no longer exist (section, key). Never rename a persisted key; delete a setting by listing it here.
@@ -66,33 +55,127 @@ public sealed partial class Plugin
         ("Instrumentation", "OpticDepthProbe"),
     };
 
+    internal ConfigEntry<bool> EnableHiZCulling { get; }
+    internal ConfigEntry<bool> Overlay { get; }
+    internal ConfigEntry<OverlayCorner> OverlayCorner { get; }
+    internal ConfigEntry<float> OverlayScale { get; }
+    internal ConfigEntry<bool> IncludePanes { get; }
+    internal ConfigEntry<bool> CullWindows { get; }
+    internal ConfigEntry<bool> CullLoot { get; }
+    internal ConfigEntry<bool> CullMovables { get; }
+    internal ConfigEntry<bool> KeepShadows { get; }
+    internal ConfigEntry<float> PreservedShadowMinDiameter { get; }
+    internal ConfigEntry<bool> SmallObjectDistanceCull { get; }
+    internal ConfigEntry<float> SmallObjectDiameter { get; }
+    internal ConfigEntry<float> SmallObjectDistance { get; }
+    internal ConfigEntry<DistantDetailPolicy> DetailPolicy { get; }
+    internal ConfigEntry<float> DetailDistance { get; }
+    internal ConfigEntry<float> DetailDiameter { get; }
+    internal ConfigEntry<float> DetailVisibleArea { get; }
+    internal ConfigEntry<float> HeldGlimpseArea { get; }
+    internal ConfigEntry<float> DecalVisibleSharePercent { get; }
+    internal ConfigEntry<float> DecalMinimumDistanceMetres { get; }
+    internal ConfigEntry<int> StableQueries { get; }
+    internal ConfigEntry<bool> CoverJitterCycle { get; }
+    internal ConfigEntry<bool> StabilizeTinyHoles { get; }
+    internal ConfigEntry<float> BoundsPadding { get; }
+    internal ConfigEntry<float> StaticBoundsPadding { get; }
+    internal ConfigEntry<float> BoundsScale { get; }
+    internal ConfigEntry<bool> OrientedBounds { get; }
+    internal ConfigEntry<float> MotionDistance { get; }
+    internal ConfigEntry<float> MotionAngle { get; }
+    internal ConfigEntry<int> MaxAge { get; }
+    internal ConfigEntry<float> NearZoneDistance { get; }
+    internal ConfigEntry<float> NearZoneSidePadding { get; }
+    internal ConfigEntry<float> NearZoneBandBelow { get; }
+    internal ConfigEntry<float> NearZoneBandAbove { get; }
+    internal ConfigEntry<float> NearIgnoreDepth { get; }
+    internal ConfigEntry<float> NearIgnoreWidth { get; }
+    internal ConfigEntry<float> NearIgnoreHeight { get; }
+    internal ConfigEntry<bool> IgnoreActors { get; }
+    internal ConfigEntry<bool> DisableHiddenLodGroups { get; }
+    internal ConfigEntry<bool> OffscreenBehindHides { get; }
+    internal ConfigEntry<int> OffscreenBehindHidesPerFrame { get; }
+    internal ConfigEntry<float> OffscreenBehindMinDistanceMetres { get; }
+    internal ConfigEntry<int> HideBudget { get; }
+    internal ConfigEntry<int> HideQueueVisitBudget { get; }
+    internal ConfigEntry<float> StartupHideWarmupSeconds { get; }
+    internal ConfigEntry<int> StartupMaxNewHidesPerFrame { get; }
+    internal ConfigEntry<int> MaxExternalStatusChecksPerFrame { get; }
+    internal ConfigEntry<int> MaxUnownedDynamicRefreshesPerFrame { get; }
+    internal ConfigEntry<float> MaxDynamicAuditMilliseconds { get; }
+    internal ConfigEntry<bool> SlowUnsupportedRecovery { get; }
+    internal ConfigEntry<float> ColdRecoverySweepSeconds { get; }
+    internal ConfigEntry<float> ColdRecoveryPauseSeconds { get; }
+    internal ConfigEntry<int> DynamicReserve { get; }
+    internal ConfigEntry<bool> DebugLogging { get; }
+    internal ConfigEntry<bool> KeepAllResearchGeometryVisible { get; }
+    internal ConfigEntry<bool> FlipDepthY { get; }
+    internal ConfigEntry<float> DepthBias { get; }
+    internal ConfigEntry<float> DepthBiasMaxMetres { get; }
+    internal ConfigEntry<bool> GpuTimers { get; }
+    internal ConfigEntry<int> MatchedArmSeconds { get; }
+    internal ConfigEntry<int> MatchedWarmupSeconds { get; }
+    internal ConfigEntry<int> MatchedRepeats { get; }
+    private readonly ConfigEntry<bool> _nativeMeasure;
+    private readonly ConfigEntry<bool> _nativeLog;
+    private readonly ConfigEntry<bool> _nativeMirror;
+    private readonly ConfigEntry<bool> _nativeValidate;
+
+    // Drawers may be null (fixtures bind a plain ConfigFile without a menu).
+    internal static PluginSettings Bind(ConfigFile config, Action<ConfigEntryBase> drawStatus, Action<ConfigEntryBase> drawActions)
+        => new PluginSettings(config, drawStatus, drawActions);
+
+    // Display metadata only: persisted sections and keys intentionally retain their original names.
+    private static ConfigDescription SettingDescription(
+        string category,
+        string name,
+        int order,
+        string description,
+        AcceptableValueBase range = null,
+        bool advanced = false,
+        Action<ConfigEntryBase> drawer = null)
+    {
+        return new ConfigDescription(description, range, new ConfigurationManagerAttributes
+        {
+            Category = category,
+            DispName = name,
+            Order = order,
+            Description = description,
+            IsAdvanced = advanced,
+            CustomDrawer = drawer,
+            HideDefaultButton = drawer != null,
+            HideSettingName = drawer != null
+        });
+    }
+
     // ConfigFile.Remove only drops bound entries; a key that was parsed from the file but never bound sits in the private
     // OrphanedEntries and survives it. Binding the key adopts the orphan, and removing the adopted entry then drops it from
     // the file on the next save. A key that is not in the file is bound and removed without ever being written.
-    private void RemoveObsoleteSettings()
+    private static void RemoveObsoleteSettings(ConfigFile config)
     {
-        bool saveOnSet = Config.SaveOnConfigSet;
-        Config.SaveOnConfigSet = false;
+        bool saveOnSet = config.SaveOnConfigSet;
+        config.SaveOnConfigSet = false;
         try
         {
             foreach (var (section, key) in RemovedSettings)
             {
                 var definition = new ConfigDefinition(section, key);
-                Config.Bind(definition, "");
-                Config.Remove(definition);
+                config.Bind(definition, "");
+                config.Remove(definition);
             }
         }
         finally
         {
-            Config.SaveOnConfigSet = saveOnSet;
+            config.SaveOnConfigSet = saveOnSet;
         }
     }
 
-    private void BindSettings()
+    private PluginSettings(ConfigFile config, Action<ConfigEntryBase> drawStatus, Action<ConfigEntryBase> drawActions)
     {
-        RemoveObsoleteSettings();
+        RemoveObsoleteSettings(config);
         // ConfigurationManager discovers categories in bind order, then sorts settings by descending Order.
-        _hiZSetting = Config.Bind(
+        EnableHiZCulling = config.Bind(
             "Controls",
             "EnableHiZCulling",
             true,
@@ -104,7 +187,7 @@ public sealed partial class Plugin
                 "Ending the raid returns to vanilla visibility, and a runtime failure turns this setting off. " +
                 "Turning it on in a running raid runs the whole startup handoff in one blocking call and can cause a noticeable hitch. " +
                 "Applies live."));
-        Config.Bind(
+        config.Bind(
             "Controls",
             "Status",
             "",
@@ -113,11 +196,8 @@ public sealed partial class Plugin
                 "Status",
                 90,
                 "Current Hi-Z state, depth mapping and latest action result. Check here when culling is waiting to start or an action fails.",
-                drawer: _ => UnityEngine.GUILayout.Label(
-                    "Hi-Z culling: " + (SuppressionMode ? "on" : _hiZSetting.Value ? "enabled; waiting for a started raid" : "off")
-                    + "\nDepth Y: " + (FlipDepthY.Value ? "flipped (test)" : "original")
-                    + "\n" + _notice)));
-        Config.Bind(
+                drawer: drawStatus));
+        config.Bind(
             "Controls",
             "Actions",
             "",
@@ -127,8 +207,8 @@ public sealed partial class Plugin
                 80,
                 "Freeze or resume visibility, record frame timings, capture renderer changes, export a culling census or resolve captured JIT addresses. " +
                 "Buttons run once on the next game update; diagnostics add measurement overhead.",
-                drawer: _ => DrawActionMenu()));
-        _overlaySetting = Config.Bind(
+                drawer: drawActions));
+        Overlay = config.Bind(
             "General",
             "Overlay",
             false,
@@ -138,16 +218,16 @@ public sealed partial class Plugin
                 70,
                 "Show read-only performance graphs and recent statistics; controls remain in this menu. " +
                 "Turn it off for final performance benchmarks. Applies live."));
-        _overlayCorner = Config.Bind(
+        OverlayCorner = config.Bind(
             "General",
             "OverlayCorner",
-            OverlayCorner.BottomLeft,
+            FuckThisCulling.Overlay.OverlayCorner.BottomLeft,
             SettingDescription(
                 GeneralCategory,
                 "Overlay corner",
                 60,
                 "Choose the screen corner for the read-only performance panel. Mode and capture controls stay in this menu. Applies live."));
-        _overlayScale = Config.Bind(
+        OverlayScale = config.Bind(
             "General",
             "OverlayScale",
             1f,
@@ -158,7 +238,7 @@ public sealed partial class Plugin
                 "Adjust panel size relative to automatic screen-height scaling. The panel is clamped to fit the screen. Applies live.",
                 new AcceptableValueRange<float>(.65f, 1.75f)));
 
-        IncludePanes = Config.Bind(
+        IncludePanes = config.Bind(
             "Eligibility",
             "IncludePanesInD",
             true,
@@ -169,7 +249,7 @@ public sealed partial class Plugin
                 "Include ordinary glass panes in Hi-Z culling; intact breakable windows also need the setting below. " +
                 "Procedurally rendered glass keeps its own visibility system, and transparent glass is not guaranteed to block objects behind it. " +
                 "Changing it rebuilds Hi-Z preparation. Applies live."));
-        CullWindows = Config.Bind(
+        CullWindows = config.Bind(
             "Eligibility",
             "CullIntactWindowsInD",
             true,
@@ -180,7 +260,7 @@ public sealed partial class Plugin
                 "Include ordinary intact breakable windows when Glass panes is enabled. " +
                 "Windows are restored before damage or mesh changes; procedurally rendered windows keep their own visibility system. " +
                 "Changing it rebuilds Hi-Z preparation. Applies live."));
-        CullLoot = Config.Bind(
+        CullLoot = config.Bind(
             "Eligibility",
             "CullLootInD",
             true,
@@ -191,7 +271,7 @@ public sealed partial class Plugin
                 "Include settled ordinary loot in Hi-Z culling. " +
                 "Motion releases its hidden state, and pickup or other lifecycle changes restore it before it changes. " +
                 "Changing it rebuilds Hi-Z preparation. Applies live."));
-        CullMovables = Config.Bind(
+        CullMovables = config.Bind(
             "Eligibility",
             "CullMovablesInD",
             true,
@@ -202,7 +282,7 @@ public sealed partial class Plugin
                 "Include supported interactive objects whose movement and lifecycle changes can be tracked. " +
                 "Objects with unknown physics or animation drivers stay visible; known movement releases the hidden state. " +
                 "Changing it rebuilds Hi-Z preparation. Applies live."));
-        KeepShadows = Config.Bind(
+        KeepShadows = config.Bind(
             "Suppression",
             "PreserveShadows",
             false,
@@ -212,7 +292,7 @@ public sealed partial class Plugin
                 60,
                 "Keep shadows drawing when Hi-Z hides an object. Turning this off can remove shadows that are still visible. " +
                 "Objects that are already hidden keep their current shadow state until they are revealed. Applies live."));
-        PreservedShadowMinDiameter = Config.Bind(
+        PreservedShadowMinDiameter = config.Bind(
             "Suppression",
             "PreservedShadowMinDiameterMetres",
             3f,
@@ -224,7 +304,7 @@ public sealed partial class Plugin
                 "0 keeps every shadow. Increasing this can remove visible shadows. Applies when Hi-Z starts.",
                 new AcceptableValueRange<float>(0f, 20f)));
 
-        SmallObjectDistanceCull = Config.Bind(
+        SmallObjectDistanceCull = config.Bind(
             "Distance culling",
             "CullSmallObjectsByDistance",
             true,
@@ -233,7 +313,7 @@ public sealed partial class Plugin
                 "Cull small objects by distance",
                 100,
                 "Hide small distant objects without checking whether they are occluded; this can hide visible objects. Applies when Hi-Z starts."));
-        SmallObjectDiameter = Config.Bind(
+        SmallObjectDiameter = config.Bind(
             "Distance culling",
             "MaximumSmallObjectDiameterMetres",
             .5f,
@@ -244,7 +324,7 @@ public sealed partial class Plugin
                 "Maximum unpadded bounding-sphere diameter for distance-only removal. " +
                 "Larger values allow larger visible objects to disappear. Applies when Hi-Z starts.",
                 new AcceptableValueRange<float>(.01f, 2f)));
-        SmallObjectDistance = Config.Bind(
+        SmallObjectDistance = config.Bind(
             "Distance culling",
             "SmallObjectMinimumDistanceMetres",
             75f,
@@ -255,7 +335,7 @@ public sealed partial class Plugin
                 "Minimum distance from the expanded object bounds for distance-only removal. " +
                 "Lower values can hide visible objects closer to you. Applies when Hi-Z starts.",
                 new AcceptableValueRange<float>(10f, 1000f)));
-        DetailPolicy = Config.Bind(
+        DetailPolicy = config.Bind(
             "Distant details",
             "Policy",
             DistantDetailPolicy.TinyBoundsAndTinyVisibilityHoles,
@@ -267,7 +347,7 @@ public sealed partial class Plugin
                 "and TinyBoundsAndTinyVisibilityHoles additionally tolerates tiny visible gaps. " +
                 "Approximate policies can hide visible distant details, but leave collisions and gameplay active. " +
                 "Changing it rebuilds Hi-Z preparation. Applies live."));
-        DetailDistance = Config.Bind(
+        DetailDistance = config.Bind(
             "Distant details",
             "MinimumDistanceMetres",
             50f,
@@ -279,7 +359,7 @@ public sealed partial class Plugin
                 "Lower values can hide visible details closer to you; nearby objects still require full occlusion. " +
                 "Changing it rebuilds Hi-Z preparation. Applies live.",
                 new AcceptableValueRange<float>(25f, 1000f)));
-        DetailDiameter = Config.Bind(
+        DetailDiameter = config.Bind(
             "Distant details",
             "MaximumBoundsDiameterPixels",
             16f,
@@ -290,7 +370,7 @@ public sealed partial class Plugin
                 "Maximum projected width and height for hiding distant details without full occlusion, measured in display pixels regardless of render scale. " +
                 "Higher values can hide larger visible details. Changing it rebuilds Hi-Z preparation. Applies live.",
                 new AcceptableValueRange<float>(.5f, 32f)));
-        DetailVisibleArea = Config.Bind(
+        DetailVisibleArea = config.Bind(
             "Distant details",
             "MaximumVisibleAreaPixels",
             8f,
@@ -302,7 +382,7 @@ public sealed partial class Plugin
                 "Higher values can hide more visible detail; large or expensive tests still require full occlusion. " +
                 "Changing it rebuilds Hi-Z preparation. Applies live.",
                 new AcceptableValueRange<float>(0f, 64f)));
-        HeldGlimpseArea = Config.Bind(
+        HeldGlimpseArea = config.Bind(
             "Distant details",
             "HeldGlimpseAreaPixels",
             32f,
@@ -315,7 +395,7 @@ public sealed partial class Plugin
                 "Higher values cut reveal/hide flicker but can hide small visible slivers. " +
                 "Changing it rebuilds Hi-Z preparation. Applies live.",
                 new AcceptableValueRange<float>(0f, 64f)));
-        DecalVisibleSharePercent = Config.Bind(
+        DecalVisibleSharePercent = config.Bind(
             "Distant details",
             "DecalVisibleSharePercent",
             50f,
@@ -329,7 +409,7 @@ public sealed partial class Plugin
                 "0 disables this policy; other culling policies still apply. " +
                 "Takes effect on the next query without a Hi-Z restart or preparation rebuild. Applies live.",
                 new AcceptableValueRange<float>(0f, 100f)));
-        DecalMinimumDistanceMetres = Config.Bind(
+        DecalMinimumDistanceMetres = config.Bind(
             "Distant details",
             "DecalMinimumDistanceMetres",
             SettingDefaults.DecalMinimumDistanceMetres,
@@ -343,7 +423,7 @@ public sealed partial class Plugin
                 "Takes effect on the next query without a Hi-Z restart or preparation rebuild. Applies live.",
                 new AcceptableValueRange<float>(0f, 1000f)));
 
-        StableQueries = Config.Bind(
+        StableQueries = config.Bind(
             "Visibility",
             "OccludedConfirmationQueries",
             8,
@@ -354,7 +434,7 @@ public sealed partial class Plugin
                 "Require this many successive accepted occluded results before hiding; any visible or uncertain result restores immediately, " +
                 "and jitter-cycle coverage can raise the requirement. Applies live.",
                 new AcceptableValueRange<int>(1, 256)));
-        CoverJitterCycle = Config.Bind(
+        CoverJitterCycle = config.Bind(
             "Visibility",
             "CoverNativeJitterCycle",
             true,
@@ -364,7 +444,7 @@ public sealed partial class Plugin
                 170,
                 "Raise the required checks to cover the game's active TAA, DLSS or FSR jitter cycle. " +
                 "Disable only for an aggressive comparison, as fewer checks may increase unstable hides. Applies live."));
-        StabilizeTinyHoles = Config.Bind(
+        StabilizeTinyHoles = config.Bind(
             "Visibility",
             "RememberDisprovedTinyHoleHides",
             true,
@@ -374,7 +454,7 @@ public sealed partial class Plugin
                 160,
                 "Stop retrying an approximate tiny-gap hide after visibility disproves it at a stationary view, until the view or geometry changes. " +
                 "Definite occlusion remains eligible; this does not loosen the pixel limit or hide additional objects. Applies live."));
-        BoundsPadding = Config.Bind(
+        BoundsPadding = config.Bind(
             "Visibility",
             "BoundsPaddingMetres",
             .75f,
@@ -385,7 +465,7 @@ public sealed partial class Plugin
                 "Expand object bounds to allow for wind and motion; this is not a guaranteed wind-motion limit. " +
                 "Larger padding keeps more objects visible. Applies when Hi-Z starts.",
                 new AcceptableValueRange<float>(0f, 10f)));
-        StaticBoundsPadding = Config.Bind(
+        StaticBoundsPadding = config.Bind(
             "Visibility",
             "StaticMeshBoundsPaddingMetres",
             .1f,
@@ -396,7 +476,7 @@ public sealed partial class Plugin
                 "Padding for static non-tree meshes and panes; -1 uses Bounds padding, which trees and moving objects always use. " +
                 "Smaller values make small static objects behind walls easier to hide. Applies when Hi-Z starts.",
                 new AcceptableValueRange<float>(-1f, 10f)));
-        BoundsScale = Config.Bind(
+        BoundsScale = config.Bind(
             "Visibility",
             "BoundsScale",
             1.05f,
@@ -408,7 +488,7 @@ public sealed partial class Plugin
                 "Larger values are more conservative and keep more geometry visible. Applies when Hi-Z starts.",
                 new AcceptableValueRange<float>(1f, 2f),
                 advanced: true));
-        OrientedBounds = Config.Bind(
+        OrientedBounds = config.Bind(
             "Visibility",
             "OrientedBounds",
             true,
@@ -420,7 +500,7 @@ public sealed partial class Plugin
                 "Static-batched, sheared or invalid bounds fall back to world-axis boxes. " +
                 "False restores axis-aligned boxes exactly. Applies when Hi-Z starts.",
                 advanced: true));
-        MotionDistance = Config.Bind(
+        MotionDistance = config.Bind(
             "Visibility",
             "MotionToleranceMetres",
             1.5f,
@@ -431,7 +511,7 @@ public sealed partial class Plugin
                 "After the camera moves farther than this from a query's view, use that result only to reveal objects, not create new hides. " +
                 "Existing hides remain while fresh matching results arrive; lower values delay new hides more often. Applies live.",
                 new AcceptableValueRange<float>(.01f, 10f)));
-        MotionAngle = Config.Bind(
+        MotionAngle = config.Bind(
             "Visibility",
             "MotionToleranceDegrees",
             8f,
@@ -442,7 +522,7 @@ public sealed partial class Plugin
                 "After the camera turns farther than this from a query's view, use that result only to reveal objects, not create new hides. " +
                 "Existing hides remain while fresh matching results arrive; lower values delay new hides more often. Applies live.",
                 new AcceptableValueRange<float>(.1f, 45f)));
-        MaxAge = Config.Bind(
+        MaxAge = config.Bind(
             "Visibility",
             "MaxResultAgeFrames",
             6,
@@ -454,7 +534,7 @@ public sealed partial class Plugin
                 "Existing visibility recovers gradually under the per-frame hide budget while fresh GPU results arrive. Applies live.",
                 new AcceptableValueRange<int>(1, 12),
                 advanced: true));
-        NearZoneDistance = Config.Bind(
+        NearZoneDistance = config.Bind(
             "Near zone",
             "DistanceMetres",
             0f,
@@ -466,7 +546,7 @@ public sealed partial class Plugin
                 "This avoids visible pop-in of nearby items when peeking doors and openings, at the cost of less culling near you. " +
                 "0 disables the near zone. Shrinking it lets objects hide again through the normal confirmation path. Applies live.",
                 new AcceptableValueRange<float>(0f, 15f)));
-        NearZoneSidePadding = Config.Bind(
+        NearZoneSidePadding = config.Bind(
             "Near zone",
             "SidePaddingDegrees",
             15f,
@@ -477,7 +557,7 @@ public sealed partial class Plugin
                 "Widens the near zone horizontally only, beyond each side of the view, so hidden objects are also revealed just before they turn into view. " +
                 "Larger values keep more nearby objects drawn. Has no effect while the near zone distance is 0. Applies live.",
                 new AcceptableValueRange<float>(5f, 25f)));
-        NearZoneBandBelow = Config.Bind(
+        NearZoneBandBelow = config.Bind(
             "Near zone",
             "BandBelowEyeMetres",
             2f,
@@ -488,7 +568,7 @@ public sealed partial class Plugin
                 "How far below eye height the near zone reaches to keep objects on your floor; measured from the camera's eye height, so lowering it excludes floors below you. " +
                 "Has no effect while the near zone distance is 0. Applies live.",
                 new AcceptableValueRange<float>(0f, 5f)));
-        NearZoneBandAbove = Config.Bind(
+        NearZoneBandAbove = config.Bind(
             "Near zone",
             "BandAboveEyeMetres",
             1f,
@@ -499,7 +579,7 @@ public sealed partial class Plugin
                 "How far above eye height the near zone reaches, measured from the camera's eye height, so rooms on floors above you are not kept drawn. " +
                 "Has no effect while the near zone distance is 0. Applies live.",
                 new AcceptableValueRange<float>(0f, 5f)));
-        NearIgnoreDepth = Config.Bind(
+        NearIgnoreDepth = config.Bind(
             "Near occluders",
             "IgnoreDepthMetres",
             .75f,
@@ -510,7 +590,7 @@ public sealed partial class Plugin
                 "Ignore geometry closer than this depth in the centre of the screen as an occluder, so the nearby wall or door frame you are probing past does not hide what lies behind it. " +
                 "Reduces pop-in on rapid peeks at the cost of some culling while standing close to walls. 0 disables. Applies live.",
                 new AcceptableValueRange<float>(0f, 1.5f)));
-        NearIgnoreWidth = Config.Bind(
+        NearIgnoreWidth = config.Bind(
             "Near occluders",
             "IgnoreWidthPercent",
             33f,
@@ -522,7 +602,7 @@ public sealed partial class Plugin
                 "Larger values keep more of the view free of near occluders and cost more culling. 0 disables. " +
                 "Has no effect while the ignore depth is 0. Applies live.",
                 new AcceptableValueRange<float>(0f, 100f)));
-        NearIgnoreHeight = Config.Bind(
+        NearIgnoreHeight = config.Bind(
             "Near occluders",
             "IgnoreHeightPercent",
             33f,
@@ -534,7 +614,7 @@ public sealed partial class Plugin
                 "Larger values keep more of the view free of near occluders and cost more culling. 0 disables. " +
                 "Has no effect while the ignore depth is 0. Applies live.",
                 new AcceptableValueRange<float>(0f, 100f)));
-        IgnoreActors = Config.Bind(
+        IgnoreActors = config.Bind(
             "Near occluders",
             "IgnoreActors",
             true,
@@ -547,7 +627,7 @@ public sealed partial class Plugin
                 "Actors also never reveal geometry that is already hidden: a hidden object behind your weapon or a character stays hidden until non-actor pixels show it. " +
                 "Costs a little culling behind characters. If the stencil pass is unavailable the setting has no effect. Applies live."));
 
-        DisableHiddenLodGroups = Config.Bind(
+        DisableHiddenLodGroups = config.Bind(
             "Experiments",
             "DisableHiddenLodGroups",
             true,
@@ -561,7 +641,7 @@ public sealed partial class Plugin
                 "Any reveal of a disabled group re-enables it first, immediately; at most 128 new groups are disabled per frame. " +
                 "Groups with shadow-only members (Keep shadows of hidden objects) or members outside Hi-Z ownership, and Perfect Culling static cell groups, are skipped. " +
                 "Applies when Hi-Z starts."));
-        OffscreenBehindHides = Config.Bind(
+        OffscreenBehindHides = config.Bind(
             "Experiments",
             "OffscreenBehindHides",
             true,
@@ -576,7 +656,7 @@ public sealed partial class Plugin
                 "Anything that comes back toward your view reveals immediately, but a fast turn of more than about 30 degrees between one result and the next can show pop-in, " +
                 "and hidden shadow casters behind you lose their shadows unless Keep shadows of hidden objects applies. " +
                 "Turning this off reveals everything it hid at once. Applies live."));
-        OffscreenBehindHidesPerFrame = Config.Bind(
+        OffscreenBehindHidesPerFrame = config.Bind(
             "Experiments",
             "OffscreenBehindHidesPerFrame",
             SettingDefaults.OffscreenBehindHidesPerFrame,
@@ -588,7 +668,7 @@ public sealed partial class Plugin
                 "higher values clear the area behind you faster. Reveals are never limited. Applies live.",
                 new AcceptableValueRange<int>(1, 512),
                 advanced: true));
-        OffscreenBehindMinDistanceMetres = Config.Bind(
+        OffscreenBehindMinDistanceMetres = config.Bind(
             "Experiments",
             "OffscreenBehindMinDistanceMetres",
             SettingDefaults.OffscreenBehindMinDistanceMetres,
@@ -601,7 +681,7 @@ public sealed partial class Plugin
                 "becomes visible or follows any other restore path. Gates new hides on the next query. Applies live.",
                 new AcceptableValueRange<float>(0f, 500f),
                 advanced: true));
-        HideBudget = Config.Bind(
+        HideBudget = config.Bind(
             "Suppression",
             "MaxNewHidesPerFrame",
             SettingDefaults.MaxNewHidesPerFrame,
@@ -614,7 +694,7 @@ public sealed partial class Plugin
                 "Revealing visible or uncertain objects is immediate and uncapped, and newer results cancel queued hides. Applies live.",
                 new AcceptableValueRange<int>(1, 4096),
                 advanced: true));
-        HideQueueVisitBudget = Config.Bind(
+        HideQueueVisitBudget = config.Bind(
             "Suppression",
             "MaxHideQueueVisitsPerFrame",
             SettingDefaults.MaxHideQueueVisitsPerFrame,
@@ -627,7 +707,7 @@ public sealed partial class Plugin
                 "Never below the effective new-hide budget. Applies live.",
                 new AcceptableValueRange<int>(256, 4096),
                 advanced: true));
-        StartupHideWarmupSeconds = Config.Bind(
+        StartupHideWarmupSeconds = config.Bind(
             "Suppression",
             "StartupHideWarmupSeconds",
             5f,
@@ -640,7 +720,7 @@ public sealed partial class Plugin
                 "Confirmations are not reduced; visible or uncertain objects reveal immediately. Applies live.",
                 new AcceptableValueRange<float>(0f, 30f),
                 advanced: true));
-        StartupMaxNewHidesPerFrame = Config.Bind(
+        StartupMaxNewHidesPerFrame = config.Bind(
             "Suppression",
             "StartupMaxNewHidesPerFrame",
             SettingDefaults.StartupMaxNewHidesPerFrame,
@@ -653,7 +733,7 @@ public sealed partial class Plugin
                 "Confirmations are not reduced; visible or uncertain objects reveal immediately. Applies live.",
                 new AcceptableValueRange<int>(1, 4096),
                 advanced: true));
-        MaxExternalStatusChecksPerFrame = Config.Bind(
+        MaxExternalStatusChecksPerFrame = config.Bind(
             "Suppression",
             "MaxExternalStatusChecksPerFrame",
             SettingDefaults.MaxExternalStatusChecksPerFrame,
@@ -665,7 +745,7 @@ public sealed partial class Plugin
                 "Objects that remain disabled are not hidden again or counted as visibility changes. Applies live.",
                 new AcceptableValueRange<int>(0, 256),
                 advanced: true));
-        MaxUnownedDynamicRefreshesPerFrame = Config.Bind(
+        MaxUnownedDynamicRefreshesPerFrame = config.Bind(
             "Suppression",
             "MaxUnownedDynamicRefreshesPerFrame",
             SettingDefaults.MaxUnownedDynamicRefreshesPerFrame,
@@ -677,7 +757,7 @@ public sealed partial class Plugin
                 "Settled loot and supported doors or windows use event hooks instead of periodic checks; this does not sweep every hidden object. Applies live.",
                 new AcceptableValueRange<int>(1, 4096),
                 advanced: true));
-        MaxDynamicAuditMilliseconds = Config.Bind(
+        MaxDynamicAuditMilliseconds = config.Bind(
             "Suppression",
             "MaxDynamicAuditMilliseconds",
             SettingDefaults.MaxDynamicAuditMilliseconds,
@@ -689,7 +769,7 @@ public sealed partial class Plugin
                 "Native lifecycle events and validation immediately before hiding use separate work. Applies live.",
                 new AcceptableValueRange<float>(.01f, 2f),
                 advanced: true));
-        SlowUnsupportedRecovery = Config.Bind(
+        SlowUnsupportedRecovery = config.Bind(
             "Suppression",
             "SlowUnsupportedRecovery",
             SettingDefaults.SlowUnsupportedRecovery,
@@ -702,7 +782,7 @@ public sealed partial class Plugin
                 "Shadow groups containing such visible objects may take longer to recover, while actively hidden objects keep fast checks. " +
                 "Applies when Hi-Z starts.",
                 advanced: true));
-        ColdRecoverySweepSeconds = Config.Bind(
+        ColdRecoverySweepSeconds = config.Bind(
             "Suppression",
             "ColdRecoverySweepSeconds",
             SettingDefaults.ColdRecoverySweepSeconds,
@@ -714,7 +794,7 @@ public sealed partial class Plugin
                 "heavy load can extend it and new objects wait for the next sweep. Applies when Hi-Z starts.",
                 new AcceptableValueRange<float>(.1f, 300f),
                 advanced: true));
-        ColdRecoveryPauseSeconds = Config.Bind(
+        ColdRecoveryPauseSeconds = config.Bind(
             "Suppression",
             "ColdRecoveryPauseSeconds",
             SettingDefaults.ColdRecoveryPauseSeconds,
@@ -725,7 +805,7 @@ public sealed partial class Plugin
                 "Pause after a recovery sweep actually finishes; 0 starts the next paced sweep without a pause or catch-up bursts. Applies when Hi-Z starts.",
                 new AcceptableValueRange<float>(0f, 300f),
                 advanced: true));
-        DynamicReserve = Config.Bind(
+        DynamicReserve = config.Bind(
             "Eligibility",
             "DynamicRendererReserve",
             2086,
@@ -738,7 +818,7 @@ public sealed partial class Plugin
                 new AcceptableValueRange<int>(256, 32768),
                 advanced: true));
 
-        var nativeMirror = Config.Bind(
+        var nativeMirror = config.Bind(
             "NativeCullingManager",
             "StateMirrorLoop",
             false,
@@ -749,7 +829,7 @@ public sealed partial class Plugin
                 "Use a state-mirror loop for the native EFT distance/frustum light and object CullingManager.Update in both A and D, preserving native visibility policy. " +
                 "Skip unchanged visibility calls for verified exact types and keep light counters virtual between native firing ticks; unknown types stay native. " +
                 "Applies live."));
-        Config.Bind(
+        config.Bind(
             "NativeCullingManager",
             "UpdateTimings",
             "",
@@ -761,7 +841,7 @@ public sealed partial class Plugin
                 "Logging implies measuring. Measurement and logging options are under 9. Debug; all options apply live without restarting Hi-Z.",
                 drawer: _ => UnityEngine.GUILayout.Label(NativeCullingManager.Status)));
 
-        DebugLogging = Config.Bind(
+        DebugLogging = config.Bind(
             "Debug",
             "Logging",
             false,
@@ -771,7 +851,7 @@ public sealed partial class Plugin
                 160,
                 "Enable extra rate-limited diagnostic log lines in the BepInEx log. Errors and warnings are always logged. Applies live.",
                 advanced: true));
-        _debugSetting = Config.Bind(
+        KeepAllResearchGeometryVisible = config.Bind(
             "Controls",
             "KeepAllResearchGeometryVisible",
             false,
@@ -783,9 +863,8 @@ public sealed partial class Plugin
                 "Always resets to off when the plugin starts. Applies live.",
                 advanced: true));
         // Intentional: a left-over "on" must never silently disable culling in the next session, so the saved value is discarded at every plugin start.
-        _debugSetting.Value = false;
-        _previousDebug = false;
-        FlipDepthY = Config.Bind(
+        KeepAllResearchGeometryVisible.Value = false;
+        FlipDepthY = config.Bind(
             "Visibility",
             "FlipDepthYForTesting",
             false,
@@ -796,7 +875,7 @@ public sealed partial class Plugin
                 "Mirror depth rows used for projected object tests; this is a diagnostic override, not the game's DLSS output flip. " +
                 "Changing it restores hidden objects and discards old results, including frozen results; an incorrect mapping can hide visible objects. Applies live.",
                 advanced: true));
-        DepthBias = Config.Bind(
+        DepthBias = config.Bind(
             "Visibility",
             "DepthBias",
             .00001f,
@@ -808,7 +887,7 @@ public sealed partial class Plugin
                 "Leave at the default unless comparing depth behavior; an unsuitable bias can make visibility tests inaccurate. Applies live.",
                 new AcceptableValueRange<float>(0f, .01f),
                 advanced: true));
-        DepthBiasMaxMetres = Config.Bind(
+        DepthBiasMaxMetres = config.Bind(
             "Visibility",
             "DepthBiasMaxMetres",
             .5f,
@@ -820,7 +899,7 @@ public sealed partial class Plugin
                 "A smaller DepthBias still applies near the camera. Reducing the margin can make visibility tests less conservative. Applies when Hi-Z starts.",
                 new AcceptableValueRange<float>(0f, 10f),
                 advanced: true));
-        GpuTimers = Config.Bind(
+        GpuTimers = config.Bind(
             "Instrumentation",
             "GpuTimestamps",
             false,
@@ -830,7 +909,7 @@ public sealed partial class Plugin
                 110,
                 "Measure Hi-Z GPU work with D3D11 timestamp ranges; these timings are not whole-frame performance savings. Applies when Hi-Z starts.",
                 advanced: true));
-        MatchedArmSeconds = Config.Bind(
+        MatchedArmSeconds = config.Bind(
             "Instrumentation",
             "MatchedArmSeconds",
             30,
@@ -841,7 +920,7 @@ public sealed partial class Plugin
                 "Duration of each A/D benchmark arm after its target mode becomes active. Applies when the next matched run starts.",
                 new AcceptableValueRange<int>(10, 600),
                 advanced: true));
-        MatchedWarmupSeconds = Config.Bind(
+        MatchedWarmupSeconds = config.Bind(
             "Instrumentation",
             "MatchedWarmupSeconds",
             5,
@@ -852,7 +931,7 @@ public sealed partial class Plugin
                 "Flag the first seconds of each matched arm as warm-up (clamped to the arm duration). Applies when the next matched run starts.",
                 new AcceptableValueRange<int>(0, 120),
                 advanced: true));
-        MatchedRepeats = Config.Bind(
+        MatchedRepeats = config.Bind(
             "Instrumentation",
             "MatchedRepeats",
             2,
@@ -863,7 +942,7 @@ public sealed partial class Plugin
                 "Number of A,D,D,A blocks in a matched benchmark. Applies when the next matched run starts.",
                 new AcceptableValueRange<int>(1, 10),
                 advanced: true));
-        var nativeMeasure = Config.Bind(
+        var nativeMeasure = config.Bind(
             "NativeCullingManager",
             "MeasureUpdateTimings",
             false,
@@ -874,7 +953,7 @@ public sealed partial class Plugin
                 "Observe CPU timings of the native EFT distance/frustum light and object CullingManager.Update in both A and D, independently of Hi-Z ownership. " +
                 "These are observed Update costs, not frame savings. Logging also enables measurement. Applies live.",
                 advanced: true));
-        var nativeLog = Config.Bind(
+        var nativeLog = config.Bind(
             "NativeCullingManager",
             "LogUpdateTimingsEverySecond",
             false,
@@ -886,7 +965,7 @@ public sealed partial class Plugin
                 "Logging implies measuring, even when Measure Update timings is off; timings are not frame savings. " +
                 "The lines are written only while Debug logging is on. Applies live.",
                 advanced: true));
-        var nativeValidate = Config.Bind(
+        var nativeValidate = config.Bind(
             "NativeCullingManager",
             "ValidateStateMirrorEveryFrame",
             false,
@@ -897,10 +976,19 @@ public sealed partial class Plugin
                 "While the state-mirror loop is enabled, validate every mirrored slot each frame instead of the normal 32-slot round-robin check. " +
                 "Count and resynchronize mismatches; validation detects but does not prevent direct property writes that bypass hooks. Applies live.",
                 advanced: true));
+        _nativeMeasure = nativeMeasure;
+        _nativeLog = nativeLog;
+        _nativeMirror = nativeMirror;
+        _nativeValidate = nativeValidate;
+    }
 
-        EventHandler configureNativeCulling = (_, __) => NativeCullingManager.Configure(nativeMeasure.Value, nativeLog.Value, nativeMirror.Value, nativeValidate.Value);
-        configureNativeCulling(null, EventArgs.Empty);
-        foreach (var setting in new[] { nativeMeasure, nativeLog, nativeMirror, nativeValidate })
-            setting.SettingChanged += configureNativeCulling;
+    // The native CullingManager toggles stay out of the property surface (ConfigDump lists every ConfigEntry<> property, and
+    // its output is persisted). Plugin.Awake calls this once after binding; it applies the values now and on every change.
+    internal void ConfigureNativeCullingManager()
+    {
+        EventHandler configure = (_, __) => NativeCullingManager.Configure(_nativeMeasure.Value, _nativeLog.Value, _nativeMirror.Value, _nativeValidate.Value);
+        configure(null, EventArgs.Empty);
+        foreach (var setting in new[] { _nativeMeasure, _nativeLog, _nativeMirror, _nativeValidate })
+            setting.SettingChanged += configure;
     }
 }

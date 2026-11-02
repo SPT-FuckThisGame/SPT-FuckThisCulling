@@ -3,12 +3,14 @@
 // Each budgeted slice is exactly ONE MoveNext, matching AdvanceHandoff's do/while with a tiny elapsed-time budget.
 if(!EditorApplication.isPlaying||!EditorApplication.isPaused)throw new Exception("PC chunked light fixture requires already-paused Play mode.");
 const string root="@@REPO@@";
+@@FIXTURE_KIT@@
 const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
 const BindingFlags staticFlags=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
 var gt=assembly.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate",true);var snapshotType=gt.GetNestedType("Snapshot",BindingFlags.NonPublic);
-var layoutType=gt.GetNestedType("Layout",BindingFlags.NonPublic);var layout=Activator.CreateInstance(layoutType,true);
+var lt=assembly.GetType("FuckThisCulling.PerfectCulling.PcLightEligibility",true);
+var layoutType=assembly.GetType("FuckThisCulling.PerfectCulling.PcLayout",true);var layout=Activator.CreateInstance(layoutType,true);
 object Get(object o,string n)=>o.GetType().GetField(n,flags).GetValue(o);
 void Set(object o,string n,object value)=>o.GetType().GetField(n,flags).SetValue(o,value);
 MethodInfo Method(Type t,string n,BindingFlags binding,params Type[] types)=>t.GetMethod(n,binding,null,types,null)??throw new Exception("Missing exact fixture reflection surface: "+t.FullName+"."+n);
@@ -227,12 +229,12 @@ try
         var f=Fixture();var originals=f.lights.Select(x=>x.IsAutocullVisible).ToArray();var originalRenderers=RendererState(f.renderers);
         var originalGroups=f.groups.Select(x=>(bool)Get(x,"isGroupEnabled")).ToArray();var originalWriters=f.writers.Select(x=>x.enabled).ToArray();
         var gate=Gate(f.components,f.writers);Snapshot(gate,f.renderers);Exhaust(Cursor(gate,"LightSteps"));Reconcile(gate,keep);
-        var follower=Get(gate,"_lightRefresh");
+        var follower=KitGet(gate,"Lights._lightRefresh");
         foreach(int i in new[]{0,2,3})Set(f.groups[i],"updateCounter",17);Set(f.groups[1],"updateCounter",16);
         void Refresh()
         {
             Method(follower.GetType(),"Reset",flags,Type.EmptyTypes).Invoke(follower,null);
-            int budget=(int)gt.GetField("LightStepsPerFrame",staticFlags).GetRawConstantValue(),steps=0;
+            int budget=(int)lt.GetField("LightStepsPerFrame",staticFlags).GetRawConstantValue(),steps=0;
             while((bool)Method(follower.GetType(),"MoveNext",flags,Type.EmptyTypes).Invoke(follower,null))
                 if(++steps>budget)throw new Exception("Four-light follower exceeded its production frame budget.");
         }
@@ -240,7 +242,7 @@ try
         Check(f.lights[0].IsAutocullVisible&&!f.lights[1].IsAutocullVisible&&f.lights[2].IsAutocullVisible&&f.lights[3].IsAutocullVisible,"chunked follower converges both native families to live desired counters");
         f.lights[3].SetAutocullVisibility(false);Refresh();
         Check(!f.lights[3].IsAutocullVisible&&!Written(gate,f.lights[3]),"chunked follower relinquishes external owner and its restoration journal");
-        Method(gt,"FailOpenLights",flags,typeof(string)).Invoke(gate,new object[]{"controlled chunked follower failure"});
+        Method(lt,"FailOpenLights",flags,typeof(string)).Invoke(KitGet(gate,"Lights"),new object[]{"controlled chunked follower failure"});
         Check(f.lights.Take(3).All(x=>x.IsAutocullVisible&&NativeWorker(x)==null)&&!f.lights[3].IsAutocullVisible,"chunked follower fails open and settles owned lights without overwriting external owner");
         var restored=(bool[])originals.Clone();restored[3]=false;
         CheckRestored(gate,f.lights,restored,originalRenderers,f.groups,originalGroups,f.writers,originalWriters,"chunked live follower rollback keep="+keep);

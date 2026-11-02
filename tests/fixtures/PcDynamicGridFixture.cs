@@ -11,7 +11,7 @@ Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");
 var harmonyAssembly=Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
 var gt=assembly.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate",true);
-var pt=assembly.GetType("FuckThisCulling.PerfectCulling.PcDynamicGridPassthrough",true);ownerId=(string)assembly.GetType("FuckThisCulling.PluginInfo",true).GetField("Guid",statics).GetRawConstantValue()+".pc-static-writers";
+var pt=assembly.GetType("FuckThisCulling.PerfectCulling.PcWriterSuppression",true);ownerId=(string)assembly.GetType("FuckThisCulling.PluginInfo",true).GetField("Guid",statics).GetRawConstantValue()+".pc-static-writers";
 Type Nested(Type t,string n)
 {
     if(t==null)throw new Exception("Nested type lookup has null declaring type: "+n);
@@ -83,7 +83,7 @@ object Call(object o,string n,params object[] args)
     catch(TargetInvocationException error){throw new Exception("Call failed: "+t.FullName+"."+n+"/"+args.Length,error.InnerException??error);}
 }
 var snapshotType=Nested(gt,"Snapshot");
-var layout=Activator.CreateInstance(Nested(gt,"Layout"),true);
+var layout=Activator.CreateInstance(assembly.GetType("FuckThisCulling.PerfectCulling.PcLayout",true),true);
 object NativeStatic(Type t,string n)
 {
     if(t==null)throw new Exception("NativeStatic requires a declaring type for "+n);
@@ -211,7 +211,7 @@ try
         ((System.Collections.IDictionary)Get(saved,"Groups")).Add(bake,false);Call(gate,"CaptureRendererBaseline",renderer);
         Call(gate,"CaptureRendererBaseline",proxyRenderer);Call(gate,"CaptureRendererBaseline",shadow);
         Method(gt,"PauseDrain",statics,snapshotType,cameraType.MakeArrayType(),samplerType.MakeArrayType(),layout.GetType()).Invoke(null,new object[]{saved,Typed(cameraType,camera),Typed(samplerType,sampler),layout});
-        Call(Get(gate,"_dynamicGrid"),"Engage");
+        Method(pt,"Engage",statics,typeof(object)).Invoke(null,new object[]{gate});
         // Simulate Hi-Z's colour/proxy/shadow ownership after the exact native baseline was captured.
         proxyRenderer.enabled=false;shadow.forceRenderingOff=true;
         Check(camera.enabled==enabledBefore&&sampler.enabled==enabledBefore,"pause/drain preserves exact camera/sampler enabled bits, including originally disabled");

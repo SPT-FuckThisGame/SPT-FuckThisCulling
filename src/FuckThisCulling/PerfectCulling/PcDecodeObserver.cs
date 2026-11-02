@@ -8,60 +8,14 @@ using UnityEngine;
 
 namespace FuckThisCulling.PerfectCulling;
 
-// Adaptive cell/query/decode data stay native; only static geometry writers stop.
-// RecomputeSwitchQueuesMT clears both queues before rebuilding at most one entry per bake group:
-// it has no renderer writes and cannot accumulate queues while UpdateSwitchQueues is intercepted.
-// Toggle also drives baked light/analytic/LOD eligibility: suppressing it preserves the existing handoff,
-// while native light distance/frustum policy and ObservedCullingObject dynamic eligibility keep running.
-internal sealed class PcDynamicGridPassthrough
+// Observes completed native packed-cell decode and zlib completion without replacing the decoder.
+internal static class PcDecodeObserver
 {
-    private const string HarmonyId = PluginInfo.Guid + ".pc-static-writers";
+    // One Harmony handle per observing gate, as when each gate held its own handle; all share ObserverId.
+    private static readonly Dictionary<object, Harmony> ObserverHarmonies = new Dictionary<object, Harmony>();
     private const BindingFlags Methods = BindingFlags.Public | BindingFlags.NonPublic |
                                          BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
-    private static volatile bool _engaged;
-    private Harmony _harmony;
-    internal bool IsInstalled => _harmony != null;
-    internal const string SuppressedWriters =
-        "PerfectCullingCamera.CamPreCullOptimized, PerfectCullingCrossSceneSampler.UpdateScreenDistanceSwitchMT, " +
-        "CullingGridContentSwitcher.LateUpdate/UpdateStaticObjectsSwitchQueue/UpdateStaticObjects, " +
-        "PerfectCullingCrossSceneGroup.UpdateSwitchQueues, PerfectCullingBakeGroup.set_IsEnabled/Toggle/RuntimeSetForceRenderingOff, " +
-        "PerfectCullingBakingBehaviour.ToggleAllRenderers, ScreenDistanceSwitcher.Show/EnableScreenDistanceSwitcher";
-
-    internal static bool StaticWriterPrefix() => !_engaged;
-
-    // Resolve every exact signature before installing anything. Unsupported layouts fail before ownership moves.
-    internal static MethodInfo[] Targets()
-    {
-        // The decode callback and RuntimeUpdateVisibilitySetPackedMT are data-only, never intercepted.
-        return new[]
-        {
-            Require(typeof(PerfectCullingCamera), "CamPreCullOptimized", false),
-            Require(typeof(PerfectCullingCrossSceneSampler), "UpdateScreenDistanceSwitchMT", true),
-            Require(typeof(CullingGridContentSwitcher), "LateUpdate", false),
-            Require(typeof(CullingGridContentSwitcher), "UpdateStaticObjectsSwitchQueue", false),
-            Require(typeof(CullingGridContentSwitcher), "UpdateStaticObjects", false),
-            // Intercept callers as well as the aggressively-inlined bake-group leaves. A previously JITted
-            // UpdateSwitchQueues/ToggleAllRenderers must not retain an inlined renderer writer.
-            Require(typeof(PerfectCullingCrossSceneGroup), "UpdateSwitchQueues", false),
-            Require(typeof(PerfectCullingBakeGroup), "set_IsEnabled", false, typeof(bool)),
-            Require(typeof(PerfectCullingBakeGroup), "Toggle", false, typeof(bool)),
-            Require(typeof(PerfectCullingBakeGroup), "RuntimeSetForceRenderingOff", false, typeof(bool)),
-            Require(typeof(PerfectCullingBakingBehaviour), "ToggleAllRenderers", false, typeof(bool), typeof(bool)),
-            Require(typeof(ScreenDistanceSwitcher), "Show", false, typeof(bool)),
-            Require(typeof(ScreenDistanceSwitcher), "EnableScreenDistanceSwitcher", false, typeof(bool))
-        };
-    }
-
-    private static MethodInfo Require(Type type, string name, bool isStatic, params Type[] arguments)
-    {
-        var method = type.GetMethod(name, Methods, null, arguments, null);
-        if (method == null || method.IsStatic != isStatic || method.ReturnType != typeof(void) || method.ContainsGenericParameters)
-            throw new NotSupportedException("Unsupported PC writer: " + type.FullName + "." + name);
-        return method;
-    }
-
-    private const string ObserverId = HarmonyId + ".decode";
-    private Harmony _observerHarmony;
+    private const string ObserverId = PluginInfo.Guid + ".pc-static-writers.decode";
     private static readonly object DecodeLock = new object();
     private static readonly Dictionary<PerfectCullingCrossSceneGroup, int> DecodedGroups = new Dictionary<PerfectCullingCrossSceneGroup, int>();
     private static readonly FieldInfo GroupCounter = typeof(PerfectCullingCrossSceneGroup).GetField("int_0", Methods);
@@ -85,14 +39,16 @@ internal sealed class PcDynamicGridPassthrough
     [ThreadStatic] private static Vector3 _readingPosition;
     [ThreadStatic] private static Dictionary<PerfectCullingCrossSceneGroup, int> _readingGroups;
 
-    internal void Observe()
+    internal static void Observe(object owner)
     {
-        if (_observerHarmony != null)
+        if (owner == null)
+            throw new ArgumentNullException(nameof(owner));
+        if (ObserverHarmonies.ContainsKey(owner))
             return;
         if (GroupCounter == null || GroupCounter.FieldType != typeof(int) || ActiveCell == null || VisibilityLock == null)
             throw new NotSupportedException("Unsupported PC desired visibility counters/observer");
         _groupCounterOf = PcGeometryGate.CompileGroupCounter(GroupCounter);
-        var callback = Require(RecomputeType, "DecompressCallback", false, typeof(TemporaryCullingCellData));
+        var callback = PcWriterSuppression.Require(RecomputeType, "DecompressCallback", false, typeof(TemporaryCullingCellData));
         var decompressor = typeof(PerfectCullingCrossSceneSampler).Assembly.GetType("Koenigz.PerfectCulling.EFT.PackedCullingGridData+IndexDataDecompressor", true);
         MethodInfo decode = null;
         foreach (var method in decompressor.GetMethods(Methods))
@@ -106,18 +62,19 @@ internal sealed class PcDynamicGridPassthrough
         var inflater = decompressor.GetField("_zStream", Methods)?.FieldType.GetMethod("inflate", Methods, null, new[] { typeof(int) }, null);
         if (inflater == null || inflater.ReturnType != typeof(int))
             throw new NotSupportedException("Unsupported PC zlib decoder");
-        _observerHarmony = new Harmony(ObserverId);
+        var observerHarmony = new Harmony(ObserverId);
+        ObserverHarmonies[owner] = observerHarmony;
         try
         {
-            _observerHarmony.Patch(decode, prefix: new HarmonyMethod(typeof(PcDynamicGridPassthrough), nameof(DecodePrefix)),
-                postfix: new HarmonyMethod(typeof(PcDynamicGridPassthrough), nameof(DecodePostfix)),
-                finalizer: new HarmonyMethod(typeof(PcDynamicGridPassthrough), nameof(DecodeFinalizer)));
-            _observerHarmony.Patch(callback, postfix: new HarmonyMethod(typeof(PcDynamicGridPassthrough), nameof(DecodeCallbackPostfix)));
-            _observerHarmony.Patch(inflater, postfix: new HarmonyMethod(typeof(PcDynamicGridPassthrough), nameof(InflatePostfix)));
+            observerHarmony.Patch(decode, prefix: new HarmonyMethod(typeof(PcDecodeObserver), nameof(DecodePrefix)),
+                postfix: new HarmonyMethod(typeof(PcDecodeObserver), nameof(DecodePostfix)),
+                finalizer: new HarmonyMethod(typeof(PcDecodeObserver), nameof(DecodeFinalizer)));
+            observerHarmony.Patch(callback, postfix: new HarmonyMethod(typeof(PcDecodeObserver), nameof(DecodeCallbackPostfix)));
+            observerHarmony.Patch(inflater, postfix: new HarmonyMethod(typeof(PcDecodeObserver), nameof(InflatePostfix)));
         }
         catch
         {
-            StopObserving();
+            StopObserving(owner);
             throw;
         }
     }
@@ -367,15 +324,15 @@ internal sealed class PcDynamicGridPassthrough
         }
     }
 
-    internal void StopObserving()
+    internal static void StopObserving(object owner)
     {
-        if (_observerHarmony == null)
+        if (owner == null || !ObserverHarmonies.TryGetValue(owner, out var observerHarmony))
             return;
         try
         {
             // Preparation can be cancelled before geometry ownership starts. Settle callbacks
             // there too before removing their detours; no new native jobs are submitted here.
-            var job = typeof(PerfectCullingCrossSceneSampler).GetField("_recomputeVisibilityJobHandle", Methods);
+            var job = PcLayout.RecomputeVisibilityJobField;
             foreach (var sampler in Resources.FindObjectsOfTypeAll<PerfectCullingCrossSceneSampler>())
                 if (PcGeometryGate.SceneObject(sampler) && job.GetValue(sampler) is Unity.Jobs.JobHandle handle)
                     handle.Complete();
@@ -384,54 +341,14 @@ internal sealed class PcDynamicGridPassthrough
         {
             try
             {
-                foreach (var method in new List<MethodBase>(_observerHarmony.GetPatchedMethods()))
-                    _observerHarmony.Unpatch(method, HarmonyPatchType.All, ObserverId);
+                foreach (var method in new List<MethodBase>(observerHarmony.GetPatchedMethods()))
+                    observerHarmony.Unpatch(method, HarmonyPatchType.All, ObserverId);
             }
             finally
             {
-                _observerHarmony = null;
+                ObserverHarmonies.Remove(owner);
                 NewObserver();
             }
-        }
-    }
-
-    internal void Engage()
-    {
-        if (_harmony != null)
-            return;
-        if (_engaged)
-            throw new InvalidOperationException("PC static-writer interception already belongs to another gate.");
-        var targets = Targets();
-        _harmony = new Harmony(HarmonyId);
-        try
-        {
-            var prefix = new HarmonyMethod(typeof(PcDynamicGridPassthrough), nameof(StaticWriterPrefix)) { priority = Priority.First };
-            foreach (var method in targets)
-                _harmony.Patch(method, prefix: prefix);
-            _engaged = true;
-        }
-        catch
-        {
-            Release();
-            throw;
-        }
-    }
-
-    internal void Release()
-    {
-        if (_harmony == null)
-            return;
-        // Even an unpatch failure must leave vanilla behavior, never a permanent global suppression.
-        _engaged = false;
-        try
-        {
-            // Remove by owner: HarmonyX UnpatchSelf can remove another owner's shared callback.
-            foreach (var method in new List<MethodBase>(_harmony.GetPatchedMethods()))
-                _harmony.Unpatch(method, HarmonyPatchType.All, HarmonyId);
-        }
-        finally
-        {
-            _harmony = null;
         }
     }
 }

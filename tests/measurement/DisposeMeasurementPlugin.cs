@@ -1,4 +1,5 @@
 // Method-body snippet. Never ends the raid or Play Mode. Active captures must finish or requestStop first.
+@@FIXTURE_KIT@@
 const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
 var capture=AppDomain.CurrentDomain.GetData("FuckThisCulling.MeasurementCapture") as Dictionary<string,object>;
 if(capture!=null&&capture.ContainsKey("active")&&(bool)capture["active"])throw new InvalidOperationException("Refusing to dispose an active capture. Invoke ((Action)capture[\"requestStop\"])(), then wait for inactive status.");
@@ -7,12 +8,12 @@ if(loader==null)throw new InvalidOperationException("No owned measurement plugin
 var plugin=loader["plugin"] as MonoBehaviour;var go=loader["go"] as GameObject;var assembly=loader["assembly"] as Assembly;
 if(plugin!=null&&(go==null||plugin.gameObject!=go||plugin.GetType().Assembly!=assembly))throw new InvalidOperationException("Owned plugin identity mismatch; refusing disposal");
 if(plugin!=null){
-    var type=plugin.GetType();var benchmark=type.GetField("_benchmark",flags).GetValue(plugin);
+    var api=KitPluginApi(assembly);var type=plugin.GetType();var benchmark=KitApiGet<Func<object,object>>(api,"benchmark")(plugin);
     if(benchmark!=null&&(bool)benchmark.GetType().GetProperty("Active",flags).GetValue(benchmark,null))throw new InvalidOperationException("Benchmark active outside capture state; stop/export explicitly before disposal");
-    if(type.GetField("ActiveRuntimeMeasurement",BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic).GetValue(null)!=null)throw new InvalidOperationException("Runtime measurement active; stop/export explicitly before disposal");
+    if(KitApiGet<Func<object>>(api,"activeMeasurement")()!=null)throw new InvalidOperationException("Runtime measurement active; stop/export explicitly before disposal");
     var config=type.BaseType.GetProperty("Config",flags).GetValue(plugin,null);
     config.GetType().GetProperty("SaveOnConfigSet").SetValue(config,false,null);
-    var setMode=type.GetMethod("SetMode",flags);setMode.Invoke(plugin,new[]{Enum.ToObject(setMode.GetParameters()[0].ParameterType,0)});
+    KitApiGet<Func<object,Action<int>>>(api,"setMode")(plugin)(0);
 }
 // Restore original per-loader pose/settings/toggle; always A, never recreate a former suppression engine.
 if(loader.ContainsKey("baselineRestore"))((Action)loader["baselineRestore"])();

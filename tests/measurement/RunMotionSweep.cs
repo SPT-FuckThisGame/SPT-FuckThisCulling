@@ -17,8 +17,9 @@
 //   allowUnavailable=true|false             default false: skip segments whose player prerequisites are missing (recorded)
 //   maxRows=<int 600..40000>                default 12000 recorded FPS frames (warmup and script)
 //   maxWallSeconds=<s>                      default 1200
-//   override.<Plugin ConfigEntry field>=<value>   e.g. override.NearZoneDistance=0 (restored on finish; installed config is never saved)
+//   override.<setting name>=<value>   a PluginSettings entry name (a Plugin ConfigEntry field on the aac2d6a baseline), e.g. override.NearZoneDistance=0 (restored on finish; installed config is never saved)
 // One bounded arm per invocation, never another raid. No extra Camera.Render. Output: @@OUT@@/measurement/<label>/.
+@@FIXTURE_KIT@@
 const string root="@@OUT@@/measurement";
 const string argsPath=root+"/motion-sweep.args";
 const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
@@ -157,16 +158,15 @@ Func<T> FieldReader<T>(FieldInfo field,object owner){
     var access=System.Linq.Expressions.Expression.Field(field.IsStatic?null:System.Linq.Expressions.Expression.Constant(owner,field.DeclaringType),field);
     return System.Linq.Expressions.Expression.Lambda<Func<T>>(System.Linq.Expressions.Expression.Convert(access,typeof(T))).Compile();
 }
-var type=plugin.GetType();var host=System.Linq.Expressions.Expression.Constant(plugin,type);
-var benchmark=type.GetField("_benchmark",flags).GetValue(plugin);
+var api=KitPluginApi(assembly);var type=plugin.GetType();
+var benchmark=KitApiGet<Func<object,object>>(api,"benchmark")(plugin);
 if(benchmark==null)throw new InvalidOperationException("Actual Plugin Awake incomplete");
 var benchmarkActive=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),benchmark,benchmark.GetType().GetProperty("Active",flags).GetGetMethod(true));
-var readMetrics=FieldReader<object>(type.GetField("ActiveRuntimeMeasurement",statics),null);
+var readMetrics=KitApiGet<Func<object>>(api,"activeMeasurement");
 if(benchmarkActive()||readMetrics()!=null)throw new InvalidOperationException("Benchmark/runtime measurement already active");
-var setModeMethod=type.GetMethod("SetMode",flags);var modeArg=System.Linq.Expressions.Expression.Parameter(typeof(int),"mode");
-var setMode=System.Linq.Expressions.Expression.Lambda<Action<int>>(System.Linq.Expressions.Expression.Call(host,setModeMethod,System.Linq.Expressions.Expression.Convert(modeArg,setModeMethod.GetParameters()[0].ParameterType)),modeArg).Compile();
-var readMode=System.Linq.Expressions.Expression.Lambda<Func<int>>(System.Linq.Expressions.Expression.Convert(System.Linq.Expressions.Expression.Property(host,type.GetProperty("Mode",flags)),typeof(int))).Compile();
-var engineField=type.GetField("_engine",flags);var readEngine=FieldReader<object>(engineField,plugin);var engineType=engineField.FieldType;
+var setMode=KitApiGet<Func<object,Action<int>>>(api,"setMode")(plugin);
+var readMode=KitApiGet<Func<object,Func<int>>>(api,"readMode")(plugin);
+var engineType=KitApiGet<Type>(api,"engineType");var readEngine=KitApiGet<Func<object,Func<object>>>(api,"readEngine")(plugin);
 var entryType=engineType.GetNestedType("Entry",flags);if(entryType==null)throw new MissingMemberException("VisibilityEngine.Entry absent");
 Func<object,T> EntryReader<T>(string fieldName){
     var field=entryType.GetField(fieldName,flags);if(field==null)throw new MissingFieldException("Entry."+fieldName+" absent in this build");
@@ -178,16 +178,18 @@ var entryDisabledHide=EntryReader<bool>("disabledHide");var entryRetired=EntryRe
 var config=type.BaseType.GetProperty("Config",flags).GetValue(plugin,null);var saveProperty=config.GetType().GetProperty("SaveOnConfigSet");
 if((bool)saveProperty.GetValue(config,null))throw new InvalidOperationException("Loader Config.SaveOnConfigSet must already be false");
 var readSave=System.Linq.Expressions.Expression.Lambda<Func<bool>>(System.Linq.Expressions.Expression.Property(System.Linq.Expressions.Expression.Constant(config),saveProperty)).Compile();
-var names=new[]{"_overlaySetting","_debugSetting","GpuTimers"};
+// Settings owner: Plugin.Settings (PluginSettings) or, for the aac2d6a baseline DLL, the Plugin itself; each runner-controlled entry lists its legacy name first.
+var settings=KitApiGet<Func<object,object>>(api,"settings")(plugin);
+var names=new[]{new[]{"_overlaySetting","Overlay"},new[]{"_debugSetting","KeepAllResearchGeometryVisible"},new[]{"GpuTimers"}};
 var entries=new object[names.Length];var properties=new PropertyInfo[names.Length];var originals=new object[names.Length];
-for(int n=0;n<names.Length;n++){entries[n]=type.GetField(names[n],flags).GetValue(plugin);properties[n]=entries[n].GetType().GetProperty("Value");originals[n]=properties[n].GetValue(entries[n],null);}
+for(int n=0;n<names.Length;n++){entries[n]=KitSettingEntry(settings,names[n]);properties[n]=entries[n].GetType().GetProperty("Value");originals[n]=properties[n].GetValue(entries[n],null);}
 if((bool)originals[1])throw new InvalidOperationException("Installed runtime policy must already disable geometry-visibility debug; runner does not override that policy");
 var overrideEntries=new List<object>();var overrideProperties=new List<PropertyInfo>();var overrideOriginals=new List<object>();var overrideValues=new List<object>();var overrideNames=new List<string>();
 foreach(var pair in overrides){
-    if(new[]{"_overlaySetting","_debugSetting","GpuTimers"}.Contains(pair.Key))throw new ArgumentException("override."+pair.Key+" is controlled by the runner");
-    var field=type.GetField(pair.Key,flags);
-    if(field==null||!field.FieldType.IsGenericType||field.FieldType.GetGenericTypeDefinition().FullName!="BepInEx.Configuration.ConfigEntry`1")throw new ArgumentException("override."+pair.Key+" is not a Plugin ConfigEntry field");
-    var entry=field.GetValue(plugin);var property=field.FieldType.GetProperty("Value");
+    var entry=KitSettingEntryOrNull(settings,pair.Key);
+    if(entry==null)throw new ArgumentException("override."+pair.Key+" is not a Plugin ConfigEntry field");
+    if(entries.Any(controlled=>ReferenceEquals(controlled,entry)))throw new ArgumentException("override."+pair.Key+" is controlled by the runner");
+    var property=entry.GetType().GetProperty("Value");
     object newValue=property.PropertyType.IsEnum?Enum.Parse(property.PropertyType,pair.Value):Convert.ChangeType(pair.Value,property.PropertyType,invariant);
     overrideEntries.Add(entry);overrideProperties.Add(property);overrideOriginals.Add(property.GetValue(entry,null));overrideValues.Add(newValue);overrideNames.Add(pair.Key);
 }
@@ -227,8 +229,8 @@ metadata.AppendLine("player.rotation="+originalRotation.ToString("R")).AppendLin
 metadata.AppendLine("zoom.handlers="+zoomHandlers.Count+";originalFov="+number(originalZoomFov)).AppendLine("physics.mask=0x"+rayMask.ToString("X8")).AppendLine("physics.queriesHitBackfaces="+Physics.queriesHitBackfaces).AppendLine("antiAliasing.msaa="+QualitySettings.antiAliasing);
 metadata.AppendLine("SPT_DIR="+Environment.GetEnvironmentVariable("SPT_DIR")).AppendLine("extraBundle="+Environment.GetEnvironmentVariable("TARKOVREBUILD_EXTRA_SHADER_BUNDLE")).AppendLine("sceneViewCulling="+SessionState.GetBool("TarkovRebuild.CullingFollowsSceneView",false));
 metadata.AppendLine("qpc.frequency="+System.Diagnostics.Stopwatch.Frequency).AppendLine("arm.utc="+DateTime.UtcNow.ToString("O")).AppendLine("arm.qpc="+System.Diagnostics.Stopwatch.GetTimestamp());
-var configFields=type.GetFields(flags).Where(f=>f.FieldType.IsGenericType&&f.FieldType.GetGenericTypeDefinition().FullName=="BepInEx.Configuration.ConfigEntry`1").ToArray();
-foreach(var field in configFields){var entry=field.GetValue(plugin);metadata.AppendLine("installedPolicy."+field.Name+"="+field.FieldType.GetProperty("Value").GetValue(entry,null));}
+var configFields=KitSettingEntries(settings);
+foreach(var setting in configFields)metadata.AppendLine("installedPolicy."+setting.name+"="+setting.type.GetProperty("Value").GetValue(setting.entry,null));
 // ---- per-frame state -----------------------------------------------------------------------------------------------------------
 var state=new Dictionary<string,object>{{"active",true},{"status","arming"},{"owner","MotionSweep"},{"label",label},{"classification","editor-real-map-no-bots-motion-sweep"},{"directory",directory},{"metadataPath",metadataPath},{"error",""},{"reason",""}};
 var priorCapture=AppDomain.CurrentDomain.GetData("FuckThisCulling.MeasurementCapture");
@@ -505,7 +507,7 @@ try{
     setMode(3);expectedEngine=readEngine();
     if(readMode()!=3||expectedEngine==null)throw new InvalidOperationException("Actual mode D engine missing");
     engineInvalid=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),expectedEngine,engineType.GetProperty("Invalid",flags).GetGetMethod(true));
-    var gate=type.GetField("_gate",flags).GetValue(plugin);
+    var gate=KitApiGet<Func<object,object>>(api,"readGate")(plugin);
     gateOff=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),gate,gate.GetType().GetProperty("IsOff",flags).GetGetMethod(true));
     if(engineInvalid()||!gateOff())throw new InvalidOperationException("Mode D did not establish the actual geometry gate");
     ownedList=(List<int>)engineType.GetField("_owned",flags).GetValue(expectedEngine);entryList=(System.Collections.IList)engineType.GetField("_entries",flags).GetValue(expectedEngine);
@@ -517,10 +519,10 @@ try{
     lastHides=readHides();lastRestores=readRestores();lastSubmitted=readSubmitted();lastAccepted=readAccepted();lastRejected=readRejected();
     Ensure(entryList.Count+256);
     var guards=new List<Func<bool>>();
-    foreach(var field in configFields){
-        var entry=field.GetValue(plugin);var valueProperty=field.FieldType.GetProperty("Value");var current=valueProperty.GetValue(entry,null);
-        metadata.AppendLine("armPolicy."+field.Name+"="+current);
-        guards.Add(System.Linq.Expressions.Expression.Lambda<Func<bool>>(System.Linq.Expressions.Expression.Equal(System.Linq.Expressions.Expression.Property(System.Linq.Expressions.Expression.Constant(entry,field.FieldType),valueProperty),System.Linq.Expressions.Expression.Constant(current,valueProperty.PropertyType))).Compile());
+    foreach(var setting in configFields){
+        var entry=setting.entry;var valueProperty=setting.type.GetProperty("Value");var current=valueProperty.GetValue(entry,null);
+        metadata.AppendLine("armPolicy."+setting.name+"="+current);
+        guards.Add(System.Linq.Expressions.Expression.Lambda<Func<bool>>(System.Linq.Expressions.Expression.Equal(System.Linq.Expressions.Expression.Property(System.Linq.Expressions.Expression.Constant(entry,setting.type),valueProperty),System.Linq.Expressions.Expression.Constant(current,valueProperty.PropertyType))).Compile());
     }
     policyGuards=guards.ToArray();
     if(!ownershipValid())throw new InvalidOperationException("Arm ownership/policy validation failed");

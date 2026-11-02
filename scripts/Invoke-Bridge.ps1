@@ -31,6 +31,10 @@ $out = "$repo/artifacts/test-output"
 if ([string]::IsNullOrWhiteSpace($Baseline)) { $Baseline = "$bin/FuckThisCulling.dll" }
 $Baseline = [IO.Path]::GetFullPath($Baseline).Replace('\','/')
 $body = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Snippet).Path)
+if ($body.Contains('@@FIXTURE_KIT@@')) {
+    $kit = [IO.File]::ReadAllText((Join-Path $repo 'tests/fixtures/kit/FixtureKit.cs'))
+    $body = $body.Replace('@@FIXTURE_KIT@@', $kit)
+}
 $substitutions = [ordered]@{
     '@@REPO@@' = $repo
     '@@BIN@@' = $bin

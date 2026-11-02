@@ -11,7 +11,7 @@ using UnityEngine.SceneManagement;
 
 namespace FuckThisCulling.Engine;
 
-internal sealed partial class VisibilityEngine : IDisposable
+internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserver
 {
     [StructLayout(LayoutKind.Sequential)]
     internal struct Box
@@ -77,7 +77,9 @@ internal sealed partial class VisibilityEngine : IDisposable
         internal int diagnosticHeight;
         internal int diagnosticMask;
     }
-    private readonly Plugin _host;
+    private readonly IEngineHost _host;
+    private readonly PluginSettings _settings;
+    private readonly Func<Shader> _resolveActorMaskShader;
     private Camera _camera;
     private readonly ComputeShader _shader;
     private readonly PcGeometryGate _pc;
@@ -154,7 +156,7 @@ internal sealed partial class VisibilityEngine : IDisposable
         get
         {
             double elapsed = Time.realtimeSinceStartupAsDouble - hideWarmupStartedAt;
-            return elapsed >= 0 && elapsed < (_host.StartupHideWarmupSeconds?.Value ?? 0f);
+            return elapsed >= 0 && elapsed < _settings.StartupHideWarmupSeconds.Value;
         }
     }
     private int _width, _height, _words, _mask, _generation = 1, _serial, _lastQuery = -1, _lastConsumed = -1, _auditCursor;
@@ -236,12 +238,12 @@ internal sealed partial class VisibilityEngine : IDisposable
         _handoffDirtyEntries.Enqueue(index);
     }
     private static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
-    internal VisibilityEngine(Plugin plugin, Camera gameplay, ComputeShader compute, PcGeometryGate gate)
-        : this(plugin, gameplay, compute, gate, null)
+    internal VisibilityEngine(IEngineHost host, PluginSettings settings, Func<Shader> resolveActorMaskShader, Camera gameplay, ComputeShader compute, PcGeometryGate gate)
+        : this(host, settings, resolveActorMaskShader, gameplay, compute, gate, null)
     {
     }
-    internal VisibilityEngine(Plugin plugin, Camera gameplay, ComputeShader compute, PcGeometryGate gate, StartupPreparation preparation)
-        : this(plugin, gameplay, compute, gate, true)
+    internal VisibilityEngine(IEngineHost host, PluginSettings settings, Func<Shader> resolveActorMaskShader, Camera gameplay, ComputeShader compute, PcGeometryGate gate, StartupPreparation preparation)
+        : this(host, settings, resolveActorMaskShader, gameplay, compute, gate, true)
     {
         try
         {
@@ -258,15 +260,16 @@ internal sealed partial class VisibilityEngine : IDisposable
             throw;
         }
     }
-    internal VisibilityEngine(Plugin plugin, Camera gameplay, ComputeShader compute, PcGeometryGate gate, bool defer)
+    internal VisibilityEngine(IEngineHost host, PluginSettings settings, Func<Shader> resolveActorMaskShader, Camera gameplay, ComputeShader compute, PcGeometryGate gate, bool defer)
     {
-        _host = plugin;
+        _host = host;
+        _settings = settings;
+        _resolveActorMaskShader = resolveActorMaskShader;
         _camera = gameplay;
         _shader = compute;
         _pc = gate;
-        _depthMapping = plugin.FlipDepthY.Value;
-        _disableLods = _host.DisableHiddenLodGroups?.Value ?? false;
-        _pc.RetainedLog = _host.Report;
+        _depthMapping = _settings.FlipDepthY.Value;
+        _disableLods = _settings.DisableHiddenLodGroups.Value;
         _preparing = true;
         _shadowTopologyPreparing = true;
         if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11 || !SystemInfo.supportsComputeShaders || !SystemInfo.supportsAsyncGPUReadback)
@@ -321,7 +324,7 @@ internal sealed partial class VisibilityEngine : IDisposable
         if (_entries.Count == 0)
             throw new InvalidOperationException("No loaded map renderer registry; wait for raid start");
         preparation?.SetPhase("Storage");
-        int capacity = _entries.Count + _host.DynamicReserve.Value;
+        int capacity = _entries.Count + _settings.DynamicReserve.Value;
         _boxes = new Box[capacity];
         yield return null;
         _boxAxes = new BoxAxes[capacity];
@@ -384,10 +387,10 @@ internal sealed partial class VisibilityEngine : IDisposable
         _reduceKernel = _shader.FindKernel("ReduceDepth");
         _queryKernel = _shader.FindKernel("TestCompact");
         yield return null;
-        if (_host.GpuTimers.Value)
+        if (_settings.GpuTimers.Value)
             try
             {
-                _timing = new GpuTiming(_host.Directory, _levels[0]);
+                _timing = new GpuTiming(ModPaths.PluginDir, _levels[0]);
             }
             catch (Exception ex)
             {
@@ -452,10 +455,10 @@ internal sealed partial class VisibilityEngine : IDisposable
             yield return null;
         if (_levels.Count > 13)
             throw new InvalidOperationException("Viewport exceeds hierarchy capacity");
-        if (_host.GpuTimers.Value)
+        if (_settings.GpuTimers.Value)
             try
             {
-                _timing = new GpuTiming(_host.Directory, _levels[0]);
+                _timing = new GpuTiming(ModPaths.PluginDir, _levels[0]);
             }
             catch (Exception ex)
             {
@@ -752,7 +755,7 @@ internal sealed partial class VisibilityEngine : IDisposable
             e.parent = parent;
             e.mesh = mesh;
         }
-        e.startupCandidate = _pc.HasStartupHidden(e.renderer) || _pc.HasRetainedHidden(e.renderer);
+        e.startupCandidate = _pc.HasStartupHidden(e.renderer) || _pc.Retained.HasRetainedHidden(e.renderer);
         _boxes[i] = MakeBox(e, e.rawBounds);
         e.lastState = 3;
         if (mesh == null)
@@ -783,7 +786,7 @@ internal sealed partial class VisibilityEngine : IDisposable
     }
     private void Commit(CoverageLifecycle hooks)
     {
-        _depthMapping = _host.FlipDepthY.Value;
+        _depthMapping = _settings.FlipDepthY.Value;
         _deltaCache.EnableActionFiltering();
         _classificationCacheReady = true;
         _deltaCache.PrimeOutside();
@@ -890,7 +893,7 @@ internal sealed partial class VisibilityEngine : IDisposable
             metrics?.Add(RuntimeMetrics.Counter.EligibilityLayer);
             return AuditReason.Layer;
         }
-        bool eligible = (_preparing || _host.Mode == TestMode.D) && (e.kind != 2 || _host.IncludePanes.Value);
+        bool eligible = (_preparing || _host.Mode == TestMode.D) && (e.kind != 2 || _settings.IncludePanes.Value);
         metrics?.Add(eligible ? RuntimeMetrics.Counter.EligibilityAccepted : RuntimeMetrics.Counter.EligibilityPolicy);
         return eligible ? AuditReason.Eligible : AuditReason.Policy;
     }
@@ -910,6 +913,7 @@ internal sealed partial class VisibilityEngine : IDisposable
             if (r.shadowCastingMode == e.appliedShadow && e.appliedShadow != e.oldShadow)
             {
                 r.shadowCastingMode = e.oldShadow;
+                NativeWriteTrace.Record(r, NativeWriteTrace.ShadowCastingMode, (int)e.oldShadow);
                 StateWrites++;
             }
             // A disabled hide never wrote forceRenderingOff; undo only our own enabled=false, relinquish if someone re-enabled it.
@@ -918,12 +922,14 @@ internal sealed partial class VisibilityEngine : IDisposable
                 if (!r.enabled)
                 {
                     r.enabled = true;
+                    NativeWriteTrace.Record(r, NativeWriteTrace.RendererEnabled, 1);
                     StateWrites++;
                 }
             }
             else if (!e.oldForce && r.forceRenderingOff && e.appliedShadow == e.oldShadow)
             {
                 r.forceRenderingOff = false;
+                NativeWriteTrace.Record(r, NativeWriteTrace.ForceRenderingOff, 0);
                 StateWrites++;
             }
         }
@@ -1196,7 +1202,7 @@ internal sealed partial class VisibilityEngine : IDisposable
             _expiredRequeue.Clear();
         }
         BeginSuppressionBudget();
-        int checkBudget = _host.MaxExternalStatusChecksPerFrame?.Value ?? SettingDefaults.MaxExternalStatusChecksPerFrame;
+        int checkBudget = _settings.MaxExternalStatusChecksPerFrame.Value;
         int hideBudget = EffectiveHideBudget;
         int visitBudget = EffectiveQueueVisitBudget;
         // Observe a bounded set for external re-enabling. A still-disabled
@@ -1272,6 +1278,7 @@ internal sealed partial class VisibilityEngine : IDisposable
         {
             e.appliedShadow = ShadowCastingMode.ShadowsOnly;
             r.shadowCastingMode = e.appliedShadow;
+            NativeWriteTrace.Record(r, NativeWriteTrace.ShadowCastingMode, (int)e.appliedShadow);
         }
         // PC details that nothing else re-enables hide with PC's own mechanism (enabled=false leaves Unity's cull scene);
         // everything else (loot, panes, movables, ShadowsOnly-preserved details) keeps forceRenderingOff/ShadowsOnly.
@@ -1279,12 +1286,14 @@ internal sealed partial class VisibilityEngine : IDisposable
         {
             e.appliedShadow = e.oldShadow;
             r.enabled = false;
+            NativeWriteTrace.Record(r, NativeWriteTrace.RendererEnabled, 0);
             e.disabledHide = true;
         }
         else
         {
             e.appliedShadow = e.oldShadow;
             r.forceRenderingOff = true;
+            NativeWriteTrace.Record(r, NativeWriteTrace.ForceRenderingOff, 1);
         }
         StateWrites++;
         e.owned = true;
@@ -1314,11 +1323,11 @@ internal sealed partial class VisibilityEngine : IDisposable
             return "generation";
         if (current.pixelWidth != _width || current.pixelHeight != _height || current.cullingMask != _mask || current.orthographic)
             return "camera layout";
-        if (Time.frameCount - slot.frame > _host.MaxAge.Value)
+        if (Time.frameCount - slot.frame > _settings.MaxAge.Value)
             return "age";
-        if (SourceTranslation > _host.MotionDistance.Value)
+        if (SourceTranslation > _settings.MotionDistance.Value)
             return "translation/cut";
-        if (SourceRotation > _host.MotionAngle.Value)
+        if (SourceRotation > _settings.MotionAngle.Value)
             return "rotation/cut";
         for (int i = 0; i < 16; i++)
             if (i != 8 && i != 9 && Math.Abs(p[i] - slot.projection[i]) > 1e-4)
@@ -1357,16 +1366,16 @@ internal sealed partial class VisibilityEngine : IDisposable
         if (!_disposed)
         {
             double now = Time.realtimeSinceStartupAsDouble;
-            _pc.CheckRetainedCamera(_camera);
-            _pc.UpdateRetainedDetails(now);
-            _pc.CheckLightCamera(_camera);
-            _pc.UpdateLightEligibility(now);
+            _pc.Retained.CheckRetainedCamera(_camera);
+            _pc.Retained.UpdateRetainedDetails(now);
+            _pc.Lights.CheckLightCamera(_camera);
+            _pc.Lights.UpdateLightEligibility(now);
         }
-        if (_disposed || _host.FlipDepthY.Value == _depthMapping)
+        if (_disposed || _settings.FlipDepthY.Value == _depthMapping)
             return;
         if (_host.EngineLive && DiagnosticAvailable)
-            ReportDiagnostic("SyncDepthMapping restore: flipY=" + _depthMapping + "->" + _host.FlipDepthY.Value + " owned=" + _owned.Count);
-        _depthMapping = _host.FlipDepthY.Value;
+            ReportDiagnostic("SyncDepthMapping restore: flipY=" + _depthMapping + "->" + _settings.FlipDepthY.Value + " owned=" + _owned.Count);
+        _depthMapping = _settings.FlipDepthY.Value;
         RestoreAll();
         DiscardPendingResults();
         Rejection = "depth Y mapping changed; awaiting fresh result";
@@ -1448,7 +1457,7 @@ internal sealed partial class VisibilityEngine : IDisposable
             return;
         _expiryFrame = Time.frameCount;
         long start = Stopwatch.GetTimestamp();
-        int count = Math.Min(_owned.Count, _host.HideBudget?.Value ?? SettingDefaults.MaxNewHidesPerFrame);
+        int count = Math.Min(_owned.Count, _settings.HideBudget.Value);
         if (count > 0 && _expiredRequeue == null)
             _expiredRequeue = new List<int>(count);
         for (int i = 0; i < count; i++)
@@ -1555,7 +1564,7 @@ internal sealed partial class VisibilityEngine : IDisposable
         // The optic renders with its own TAA through the same postprocessing statics; keep the
         // FPS camera's confirmation policy while it is live instead of adopting optic values.
         if (!_opticLive)
-            EffectiveConfirmationQueries = Math.Max(1, _host.RequiredConfirmation);
+            EffectiveConfirmationQueries = Math.Max(1, JitterConfirmation.RequiredFor(_settings));
         ConfirmationVisits = 0;
         if (_reconfirmDesired)
         {
@@ -1766,10 +1775,10 @@ internal sealed partial class VisibilityEngine : IDisposable
         {
             // Unrelated cameras see restored geometry; supported optics use
             // the merged query and never trigger this restore/reapply path.
-            if (!_host.EngineLive || !_host.SuppressionMode)
+            if (!_host.EngineLive || _host.Mode != TestMode.D)
             {
                 if (!_diagnosticInactive && _host.EngineLive && DiagnosticAvailable)
-                    ReportDiagnostic("ConsumeInactive restore: EngineLive=" + _host.EngineLive + " SuppressionMode=" + _host.SuppressionMode + " owned=" + _owned.Count);
+                    ReportDiagnostic("ConsumeInactive restore: EngineLive=" + _host.EngineLive + " SuppressionMode=" + (_host.Mode == TestMode.D) + " owned=" + _owned.Count);
                 _diagnosticInactive = true;
                 metrics?.Add(RuntimeMetrics.Counter.ConsumeInactive);
                 RestoreAllMeasured();
@@ -1782,7 +1791,7 @@ internal sealed partial class VisibilityEngine : IDisposable
             // SSAA changes the shared native cycle for TAA/DLSS/FSR and render scale.
             // A new jitter position set restarts proof; a repeat-count change does not.
             // While the optic (own TAA, shared statics) is live the FPS policy is held.
-            if (!_opticLive && !RefreshConfirmationPolicy(_host.NativeJitterPhases, _host.NativeJitterCycleFrames, _host.RequiredConfirmation))
+            if (!_opticLive && !RefreshConfirmationPolicy(JitterConfirmation.NativePhases(), JitterConfirmation.NativeCycleFrames(), JitterConfirmation.RequiredFor(_settings)))
                 return;
             Slot newest = null;
             int floor = Math.Max(_lastConsumed, _retained == null ? -1 : _retained.token);
@@ -1988,7 +1997,7 @@ internal sealed partial class VisibilityEngine : IDisposable
             metrics?.Add(RuntimeMetrics.Counter.PrepareRaidInactive);
             return;
         }
-        if (!_host.SuppressionMode)
+        if (_host.Mode != TestMode.D)
         {
             metrics?.Add(RuntimeMetrics.Counter.PrepareModeInactive);
             return;

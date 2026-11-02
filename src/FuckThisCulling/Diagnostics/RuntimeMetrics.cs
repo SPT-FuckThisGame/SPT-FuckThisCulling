@@ -201,7 +201,8 @@ internal sealed class RuntimeMetrics : IDisposable
                 study.WriteSummary(writer);
         }
     }
-    internal RuntimeMetrics(string path, string source, Plugin host)
+    // settings and host are both null for harness captures. host stays the controller for the raid/camera/AA-policy probes that IEngineHost does not carry.
+    internal RuntimeMetrics(string path, string source, PluginSettings settings, HiZController host)
     {
         _output = path;
         _provenance = source ?? "unspecified caller source";
@@ -223,7 +224,7 @@ internal sealed class RuntimeMetrics : IDisposable
             _renderUnit = _render.Valid && _render.UnitType.ToString() == "TimeNanoseconds";
             _gcUnit = _gc.Valid && _gc.UnitType.ToString() == "TimeNanoseconds";
             _allocatedUnit = _allocated.Valid && _allocated.UnitType.ToString() == "Bytes";
-            File.WriteAllText(_output + ".provenance.txt", Metadata(host, "start"));
+            File.WriteAllText(_output + ".provenance.txt", Metadata(settings, host, "start"));
         }
         catch
         {
@@ -406,7 +407,7 @@ internal sealed class RuntimeMetrics : IDisposable
         }
         return b.ToString();
     }
-    private string Metadata(Plugin host, string boundary)
+    private string Metadata(PluginSettings settings, HiZController host, string boundary)
     {
         var b = new StringBuilder();
         var assembly = typeof(Plugin).Assembly;
@@ -490,7 +491,7 @@ internal sealed class RuntimeMetrics : IDisposable
         if (host != null)
         {
             foreach (var entry in ConfigDump.Entries)
-                b.AppendLine("config." + entry.Name + "=" + (entry.Read(host) ?? "unavailable"));
+                b.AppendLine("config." + entry.Name + "=" + entry.Read(settings));
             try
             {
                 b.AppendLine("aa.native=" + host.MeasurementAaPolicy);
@@ -515,7 +516,7 @@ internal sealed class RuntimeMetrics : IDisposable
         b.AppendLine("coldRecovery.captureClock=System.Diagnostics.Stopwatch capture duration; not controlled/synthetic scheduler time");
         b.AppendLine("coldRecovery.captureContext=" + (host == null ? "harness/no-plugin" : "plugin"));
         b.AppendLine("coldRecovery.phase=" + _auditPhase);
-        double budgetMs = host == null ? _auditBudgetMilliseconds : host.MaxDynamicAuditMilliseconds?.Value ?? SettingDefaults.MaxDynamicAuditMilliseconds;
+        double budgetMs = host == null ? _auditBudgetMilliseconds : settings.MaxDynamicAuditMilliseconds.Value;
         b.AppendLine("coldRecovery.perFrameCap=" + ColdRecoverySchedule.PerFrameCap);
         b.AppendLine("coldRecovery.sharedAuditBudgetMs=" + (double.IsNaN(budgetMs) || double.IsInfinity(budgetMs) ? "unavailable" : R(budgetMs)));
         b.AppendLine("coldRecovery.sharedAuditBudgetSource=" + (host == null
@@ -596,7 +597,7 @@ internal sealed class RuntimeMetrics : IDisposable
                 ";finalBoundaryMs=" + R(_auditStudies[i].FinalBoundaryMs));
         return b.ToString();
     }
-    internal string Stop(Plugin host)
+    internal string Stop(PluginSettings settings, HiZController host)
     {
         if (_disposed)
             return _output;
@@ -642,7 +643,7 @@ internal sealed class RuntimeMetrics : IDisposable
                 writer.WriteLine(string.Join(",", e.order, e.frame, e.identity, e.stage, e.owned, e.thread));
             }
         }
-        var text = new StringBuilder(Metadata(host, "stop"));
+        var text = new StringBuilder(Metadata(settings, host, "stop"));
         text.AppendLine("camera stages=0 gameplay preCull;1 other preCull;2 gameplay preRender;3 gameplay postRender");
         for (int i = 0; i < _callbackIdentities.Length; i++)
         {

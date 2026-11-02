@@ -36,9 +36,9 @@ internal sealed partial class VisibilityEngine
     internal int BehindHiddenCount => _behindHidden == null ? 0 : _behindHidden.Count;
     internal int BehindQueuedCount => _behindQueuedCount;
     internal bool BehindActive => _behindActive;
-    private bool BehindSetting => _host.OffscreenBehindHides?.Value ?? false;
+    private bool BehindSetting => _settings.OffscreenBehindHides.Value;
     // The AcceptableValueRange on the entry bounds the setting; no re-clamp here.
-    private int BehindPerFrame => _host.OffscreenBehindHidesPerFrame?.Value ?? SettingDefaults.OffscreenBehindHidesPerFrame;
+    private int BehindPerFrame => _settings.OffscreenBehindHidesPerFrame.Value;
 
     // Camera yaw cone for one dispatch. False (feature disabled for this dispatch) when the projection is unusable, the camera looks
     // nearly straight up/down, the frustum can contain the vertical, or frustum yaw half-extent + margin reaches 180 degrees.
@@ -91,7 +91,7 @@ internal sealed partial class VisibilityEngine
         {
             // Range-bounded by the entry; only a non-finite value (hot path, per dispatch) must not reach the shader.
             on = true;
-            minimum = _host.OffscreenBehindMinDistanceMetres?.Value ?? SettingDefaults.OffscreenBehindMinDistanceMetres;
+            minimum = _settings.OffscreenBehindMinDistanceMetres.Value;
             if (float.IsNaN(minimum) || float.IsInfinity(minimum))
                 minimum = SettingDefaults.OffscreenBehindMinDistanceMetres;
         }
@@ -138,7 +138,7 @@ internal sealed partial class VisibilityEngine
     {
         if (!_behindActive || !e.behindLane || e.owned || e.retired || e.renderer == null || _boxes[index].valid != 1)
             return false;
-        return _pc == null || !_pc.ControlsDetail(e.renderer);
+        return _pc == null || !_pc.Retained.ControlsDetail(e.renderer);
     }
 
     // Reason bucket of a far lane from the packet being consumed; fallback is the lowest priority.
@@ -319,7 +319,7 @@ internal sealed partial class VisibilityEngine
                 bool released = false;
                 if (_pc != null && e.pcFollow && r.enabled && !r.forceRenderingOff && (e.gameObject ?? r.gameObject).activeInHierarchy)
                 {
-                    released = _pc.TryReleaseDrawnFollower(r);
+                    released = _pc.Retained.TryReleaseDrawnFollower(r);
                     if (released)
                         BehindFollowerTakeovers++;
                 }

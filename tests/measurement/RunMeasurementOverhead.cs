@@ -3,9 +3,9 @@
 // {"label","customs-overhead-off-01"},{"detailed",false},{"durationSeconds",25.0},{"warmupSeconds",5.0}}).
 // One bounded stationary Editor CPU arm. Benchmark stays OFF in BOTH arms. No extra Camera.Render.
 // State: FuckThisCulling.MeasurementOverhead; statusReader Func<string>, requestStop Action, restore Action.
+@@FIXTURE_KIT@@
 const string root="@@OUT@@/measurement";
 const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
-const BindingFlags statics=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
 const int capacity=60000;
 foreach(string key in new[]{"FuckThisCulling.MeasurementCapture","FuckThisCulling.MeasurementOverhead"}){
     var existing=AppDomain.CurrentDomain.GetData(key) as Dictionary<string,object>;
@@ -45,35 +45,37 @@ Func<T> FieldReader<T>(FieldInfo field,object owner){
     var access=System.Linq.Expressions.Expression.Field(field.IsStatic?null:System.Linq.Expressions.Expression.Constant(owner,field.DeclaringType),field);
     return System.Linq.Expressions.Expression.Lambda<Func<T>>(System.Linq.Expressions.Expression.Convert(access,typeof(T))).Compile();
 }
-var type=plugin.GetType();var host=System.Linq.Expressions.Expression.Constant(plugin,type);
-var benchmark=type.GetField("_benchmark",flags).GetValue(plugin);
+var api=KitPluginApi(assembly);var type=plugin.GetType();
+var benchmark=KitApiGet<Func<object,object>>(api,"benchmark")(plugin);
 if(benchmark==null)throw new InvalidOperationException("Actual Plugin Awake incomplete");
 var benchmarkActive=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),benchmark,benchmark.GetType().GetProperty("Active",flags).GetGetMethod(true));
-var readMetrics=FieldReader<object>(type.GetField("ActiveRuntimeMeasurement",statics),null);
+var readMetrics=KitApiGet<Func<object>>(api,"activeMeasurement");
 if(benchmarkActive()||readMetrics()!=null)throw new InvalidOperationException("Benchmark/runtime measurement already active");
 foreach(var a in AppDomain.CurrentDomain.GetAssemblies()){
-    var other=a.GetType("FuckThisCulling.Plugin");var field=other==null?null:other.GetField("ActiveRuntimeMeasurement",statics);
-    if(field!=null&&field.GetValue(null)!=null)throw new InvalidOperationException("Runtime measurement active in loaded assembly: "+a.FullName);
+    if(a.GetType("FuckThisCulling.Plugin")==null)continue;
+    var other=KitPluginActive(a);
+    if(other!=null&&other()!=null)throw new InvalidOperationException("Runtime measurement active in loaded assembly: "+a.FullName);
 }
-var setModeMethod=type.GetMethod("SetMode",flags);var modeArg=System.Linq.Expressions.Expression.Parameter(typeof(int),"mode");
-var setMode=System.Linq.Expressions.Expression.Lambda<Action<int>>(System.Linq.Expressions.Expression.Call(host,setModeMethod,System.Linq.Expressions.Expression.Convert(modeArg,setModeMethod.GetParameters()[0].ParameterType)),modeArg).Compile();
-var readMode=System.Linq.Expressions.Expression.Lambda<Func<int>>(System.Linq.Expressions.Expression.Convert(System.Linq.Expressions.Expression.Property(host,type.GetProperty("Mode",flags)),typeof(int))).Compile();
-var engineField=type.GetField("_engine",flags);var readEngine=FieldReader<object>(engineField,plugin);
-var engineType=engineField.FieldType;
-var startMetrics=(Func<string,string,object,object>)Bind(type.GetMethod("StartRuntimeMeasurement",statics),typeof(Func<string,string,object,object>));
-var sampleMetrics=(Func<int,int,object,double,int>)Bind(type.GetMethod("SampleRuntimeMeasurement",statics),typeof(Func<int,int,object,double,int>));
-var stopMetrics=(Func<object,string>)Bind(type.GetMethod("StopRuntimeMeasurement",statics),typeof(Func<object,string>));
-var metricsType=type.GetField("ActiveRuntimeMeasurement",statics).FieldType;
+var setMode=KitApiGet<Func<object,Action<int>>>(api,"setMode")(plugin);
+var readMode=KitApiGet<Func<object,Func<int>>>(api,"readMode")(plugin);
+var readEngine=KitApiGet<Func<object,Func<object>>>(api,"readEngine")(plugin);
+var engineType=KitApiGet<Type>(api,"engineType");
+var startMetrics=KitApiGet<Func<string,string,object,object>>(api,"startMeasurement");
+var sampleMetrics=KitApiGet<Func<int,int,object,double,int>>(api,"sampleMeasurement");
+var stopMetrics=KitApiGet<Func<object,string>>(api,"stopMeasurement");
+var metricsType=KitApiGet<Type>(api,"measurementType");
 var metricsCount=(Func<object,int>)Bind(metricsType.GetProperty("Count",flags).GetGetMethod(true),typeof(Func<object,int>));
-var stopOwnedSession=(Func<object,object,string>)Bind(metricsType.GetMethod("Stop",flags),typeof(Func<object,object,string>));
+var stopOwnedSession=KitApiGet<Func<object,object,string>>(api,"stopSession");
 var metricsIdField=metricsType.GetField("Id",flags);var metricsStartedField=metricsType.GetField("_started",flags);
 var config=type.BaseType.GetProperty("Config",flags).GetValue(plugin,null);
 var saveProperty=config.GetType().GetProperty("SaveOnConfigSet");
 if((bool)saveProperty.GetValue(config,null))throw new InvalidOperationException("Loader Config.SaveOnConfigSet must already be false");
 var readSave=System.Linq.Expressions.Expression.Lambda<Func<bool>>(System.Linq.Expressions.Expression.Property(System.Linq.Expressions.Expression.Constant(config),saveProperty)).Compile();
-var names=new[]{"_overlaySetting","_debugSetting","GpuTimers"};
+// Settings owner: Plugin.Settings (PluginSettings) or, for the aac2d6a baseline DLL, the Plugin itself; each runner-controlled entry lists its legacy name first.
+var settings=KitApiGet<Func<object,object>>(api,"settings")(plugin);
+var names=new[]{new[]{"_overlaySetting","Overlay"},new[]{"_debugSetting","KeepAllResearchGeometryVisible"},new[]{"GpuTimers"}};
 var entries=new object[names.Length];var properties=new PropertyInfo[names.Length];var originals=new object[names.Length];
-for(int i=0;i<names.Length;i++){entries[i]=type.GetField(names[i],flags).GetValue(plugin);properties[i]=entries[i].GetType().GetProperty("Value");originals[i]=properties[i].GetValue(entries[i],null);}
+for(int i=0;i<names.Length;i++){entries[i]=KitSettingEntry(settings,names[i]);properties[i]=entries[i].GetType().GetProperty("Value");originals[i]=properties[i].GetValue(entries[i],null);}
 if((bool)originals[1])throw new InvalidOperationException("Installed policy must disable geometry-visibility debug");
 var position=camera.transform.position;var rotation=camera.transform.rotation;bool wasEnabled=plugin.enabled;int originalMode=readMode();
 string directory=root+"/"+label;
@@ -105,8 +107,8 @@ metadata.AppendLine("unity="+Application.unityVersion).AppendLine("graphics="+Sy
 metadata.AppendLine("camera="+camera.name+";id="+camera.GetInstanceID()+";pixels="+camera.pixelWidth+"x"+camera.pixelHeight).AppendLine("originalPosition="+position.ToString("R")).AppendLine("originalRotation="+rotation.ToString("R")).AppendLine("originalMode="+originalMode).AppendLine("originalPluginEnabled="+wasEnabled);
 metadata.AppendLine("SPT_DIR="+Environment.GetEnvironmentVariable("SPT_DIR")).AppendLine("extraBundle="+Environment.GetEnvironmentVariable("TARKOVREBUILD_EXTRA_SHADER_BUNDLE")).AppendLine("sceneViewCulling="+SessionState.GetBool("TarkovRebuild.CullingFollowsSceneView",false));
 metadata.AppendLine("arm.utc="+DateTime.UtcNow.ToString("O")).AppendLine("arm.qpc="+System.Diagnostics.Stopwatch.GetTimestamp());
-var configFields=type.GetFields(flags).Where(f=>f.FieldType.IsGenericType&&f.FieldType.GetGenericTypeDefinition().FullName=="BepInEx.Configuration.ConfigEntry`1").ToArray();
-foreach(var field in configFields){var entry=field.GetValue(plugin);metadata.AppendLine("installedPolicy."+field.Name+"="+field.FieldType.GetProperty("Value").GetValue(entry,null));}
+var configFields=KitSettingEntries(settings);
+foreach(var setting in configFields)metadata.AppendLine("installedPolicy."+setting.name+"="+setting.type.GetProperty("Value").GetValue(setting.entry,null));
 // Preallocated struct-of-arrays storage is exactly the same for both arms; serialization occurs paused.
 var frames=new int[capacity];var qpcs=new long[capacity];var frameMs=new double[capacity];var seconds=new double[capacity];var intervals=new double[capacity];
 var cumulative=new double[capacity*4];var delta=new double[capacity*4];var metricRows=new int[capacity];
@@ -234,15 +236,15 @@ try{
     setMode(3);expectedEngine=readEngine();
     if(readMode()!=3||expectedEngine==null)throw new InvalidOperationException("Actual mode D engine missing");
     engineInvalid=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),expectedEngine,engineType.GetProperty("Invalid",flags).GetGetMethod(true));
-    var gate=type.GetField("_gate",flags).GetValue(plugin);
+    var gate=KitApiGet<Func<object,object>>(api,"readGate")(plugin);
     gateOff=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),gate,gate.GetType().GetProperty("IsOff",flags).GetGetMethod(true));
     if(engineInvalid()||!gateOff())throw new InvalidOperationException("Mode D did not establish the actual geometry gate");
     for(int i=0;i<4;i++)readers[i]=FieldReader<double>(engineType.GetField(cumulativeNames[i],flags),expectedEngine);
     var guards=new List<Func<bool>>();
-    foreach(var field in configFields){
-        var entry=field.GetValue(plugin);var valueProperty=field.FieldType.GetProperty("Value");var value=valueProperty.GetValue(entry,null);
-        metadata.AppendLine("armPolicy."+field.Name+"="+value);
-        guards.Add(System.Linq.Expressions.Expression.Lambda<Func<bool>>(System.Linq.Expressions.Expression.Equal(System.Linq.Expressions.Expression.Property(System.Linq.Expressions.Expression.Constant(entry,field.FieldType),valueProperty),System.Linq.Expressions.Expression.Constant(value,valueProperty.PropertyType))).Compile());
+    foreach(var setting in configFields){
+        var entry=setting.entry;var valueProperty=setting.type.GetProperty("Value");var value=valueProperty.GetValue(entry,null);
+        metadata.AppendLine("armPolicy."+setting.name+"="+value);
+        guards.Add(System.Linq.Expressions.Expression.Lambda<Func<bool>>(System.Linq.Expressions.Expression.Equal(System.Linq.Expressions.Expression.Property(System.Linq.Expressions.Expression.Constant(entry,setting.type),valueProperty),System.Linq.Expressions.Expression.Constant(value,valueProperty.PropertyType))).Compile());
     }
     policyGuards=guards.ToArray();
     if(!ownershipValid())throw new InvalidOperationException("Arm ownership/policy validation failed");

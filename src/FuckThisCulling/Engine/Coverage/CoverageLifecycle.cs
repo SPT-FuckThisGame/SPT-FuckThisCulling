@@ -73,7 +73,7 @@ internal sealed class CoverageLifecycle : IDisposable
 
     internal double NextMutationReport = Time.realtimeSinceStartupAsDouble + 10;
 
-    internal void ReportMutations(Plugin host)
+    internal void ReportMutations(IEngineHost host)
     {
         if (host == null || (AbsorbedMutations == 0 && RevalidatedEntries == 0) || Time.realtimeSinceStartupAsDouble < NextMutationReport)
             return;

@@ -7,7 +7,7 @@ const BindingFlags statics=BindingFlags.Static|BindingFlags.Public|BindingFlags.
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");
 var harmonyAssembly=Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-var gt=assembly.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate",true);var pt=assembly.GetType("FuckThisCulling.PerfectCulling.PcDynamicGridPassthrough",true);string ownerId=(string)assembly.GetType("FuckThisCulling.PluginInfo",true).GetField("Guid",statics).GetRawConstantValue()+".pc-static-writers";
+var gt=assembly.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate",true);var pt=assembly.GetType("FuckThisCulling.PerfectCulling.PcWriterSuppression",true);var dt=assembly.GetType("FuckThisCulling.PerfectCulling.PcDecodeObserver",true);string ownerId=(string)assembly.GetType("FuckThisCulling.PluginInfo",true).GetField("Guid",statics).GetRawConstantValue()+".pc-static-writers";
 FieldInfo Field(Type t,string n,BindingFlags f)=>t.GetField(n,f)??throw new Exception("Missing fixture field "+t.FullName+"."+n);
 object Get(object o,string n)=>Field(o.GetType(),n,flags).GetValue(o);
 void Set(object o,string n,object v)=>Field(o.GetType(),n,flags).SetValue(o,v);
@@ -19,7 +19,7 @@ object Call(object o,string n,params object[] args)
 }
 object Static(Type t,string n,params object[] args)=>t.GetMethod(n,statics).Invoke(null,args);
 Array Typed(Type t,params object[] values){var a=Array.CreateInstance(t,values.Length);for(int i=0;i<values.Length;i++)a.SetValue(values[i],i);return a;}
-var layout=Activator.CreateInstance(gt.GetNestedType("Layout",BindingFlags.NonPublic),true);
+var layout=Activator.CreateInstance(assembly.GetType("FuckThisCulling.PerfectCulling.PcLayout",true),true);
 var snapshotType=gt.GetNestedType("Snapshot",BindingFlags.NonPublic);
 var samplerType=((FieldInfo)Get(layout,"RecomputeJob")).DeclaringType;var cameraType=((FieldInfo)Get(layout,"CameraJob")).DeclaringType;
 var native=samplerType.Assembly;var ownerType=native.GetType("Koenigz.PerfectCulling.EFT.PerfectCullingCrossSceneGroup",true);
@@ -78,7 +78,7 @@ object Gate(Behaviour owner)
 }
 void Pause(object gate)
 {
-    gt.GetMethod("PauseDrain",statics).Invoke(null,new object[]{Get(gate,"_snapshot"),Typed(cameraType),Typed(samplerType),layout});Call(Get(gate,"_dynamicGrid"),"Engage");
+    gt.GetMethod("PauseDrain",statics).Invoke(null,new object[]{Get(gate,"_snapshot"),Typed(cameraType),Typed(samplerType),layout});Static(pt,"Engage",gate);
 }
 bool Ready(object gate,double now,Camera camera,double start)=>(bool)Call(gate,"SeedReady",now,camera,start);
 try
@@ -107,7 +107,7 @@ try
     var adaptive=Node("never-active adaptive grid").AddComponent(adaptiveType);
     var mapping=(System.Collections.IList)Activator.CreateInstance(Field(adaptiveType,"_runtimeGroupMapping",flags).FieldType);mapping.Add(owner);Set(adaptive,"_runtimeGroupMapping",mapping);singleton.SetValue(null,adaptive,null);
     var camera=Node("observer camera").AddComponent<Camera>();camera.transform.position=new Vector3(7,2,9);
-    var gate=Gate(owner);Set(gate,"_decodeCamera",camera);var passthrough=Get(gate,"_dynamicGrid");Call(passthrough,"Observe");Static(pt,"NewObserver");
+    var gate=Gate(owner);Set(gate,"_decodeCamera",camera);Static(dt,"Observe",gate);Static(dt,"NewObserver");
     Field(samplerType,"_cullingCellId",statics).SetValue(null,0);
     Check(!Ready(gate,10,camera,10),"publishing CullingCellId without a decode does not certify readiness");
     // Real native packed-cell decoder and zlib. One cross group, visible bake-array index 1.
@@ -169,29 +169,29 @@ try
     Check((bool)Get(a,"isGroupEnabled")&&!(bool)Get(b,"isGroupEnabled")&&!owner.enabled,"exact group and writer baseline restored");
     Check(Field(samplerType,"_activeCell",statics).GetValue(null)==null,"exit invalidates cell cache so vanilla rebuilds current desired queues");
     // Empty payload and zlib error must not certify readiness even with the same published cell id.
-    var data=(byte[])Get(packed,"_data");Static(pt,"NewObserver");Array.Copy(BitConverter.GetBytes(0),0,data,sizeOffset,4);Decode();
+    var data=(byte[])Get(packed,"_data");Static(dt,"NewObserver");Array.Copy(BitConverter.GetBytes(0),0,data,sizeOffset,4);Decode();
     Set(gate,"_seedWaitStart",double.NaN);Check(!Ready(gate,20,camera,20),"zero-size payload emits no decode readiness");
     Array.Copy(BitConverter.GetBytes(compressed.Length),0,data,sizeOffset,4);byte first=data[payloadOffset];data[payloadOffset]=0;Decode();data[payloadOffset]=first;
     Check(!Ready(gate,20.1,camera,20),"ignored native zlib error/old output buffer cannot certify decode readiness");
     Decode();Check(Ready(gate,20.2,camera,20),"valid stream recovers readiness after rejected empty/error streams");
     camera.transform.position+=Vector3.right;Check(!Ready(gate,20.3,camera,20),"different observer position cannot borrow a decode");camera.transform.position-=Vector3.right;
-    Static(pt,"NewObserver");Check(!Ready(gate,20.4,camera,20),"new gameplay-camera observer epoch invalidates an old same-cell decode");
+    Static(dt,"NewObserver");Check(!Ready(gate,20.4,camera,20),"new gameplay-camera observer epoch invalidates an old same-cell decode");
     // Fault only the observer hook, not native PC: malformed observer input must not escape into
     // the decoder, certify readiness, or prevent a subsequent real decode from succeeding.
     // TemporaryCullingCellData is a readonly ref struct: Mono cannot box it for
     // Activator/MethodInfo.Invoke. Bind the observer's exact native delegate and call it typed.
     var observerCallback=(Koenigz.PerfectCulling.EFT.CullingCellReadCallback)Delegate.CreateDelegate(
-        typeof(Koenigz.PerfectCulling.EFT.CullingCellReadCallback),pt.GetMethod("DecodeCallbackPostfix",statics));
+        typeof(Koenigz.PerfectCulling.EFT.CullingCellReadCallback),dt.GetMethod("DecodeCallbackPostfix",statics));
     for(int i=0;i<2;i++)
     {
-        Static(pt,"DecodePrefix",0,callbackDelegate);
+        Static(dt,"DecodePrefix",0,callbackDelegate);
         observerCallback(new Koenigz.PerfectCulling.EFT.TemporaryCullingCellData(999,null));
-        Static(pt,"DecodePostfix");
+        Static(dt,"DecodePostfix");
         Check(!Ready(gate,20.5+i*0.1,camera,20),"observer fault returns normally and invalidates desired readiness");
     }
-    Check((int)Field(pt,"_observerFailureLogged",statics).GetValue(null)==1,"observer warning uses a single latched emission");
+    Check((int)Field(dt,"_observerFailureLogged",statics).GetValue(null)==1,"observer warning uses a single latched emission");
     Decode();Check(Ready(gate,20.8,camera,20),"real native decode recovers after fail-open observer faults");
-    Static(pt,"NewObserver");
+    Static(dt,"NewObserver");
     var fallback=Gate(owner);Set(fallback,"_decodeCamera",camera);
     Check(!Ready(fallback,30,camera,30)&&Ready(fallback,35,camera,30),"fallback waits non-blocking until timeout");
     Call(fallback,"Collect",components,switchers,layout);Pause(fallback);Call(fallback,"HandoffGeometry",Get(fallback,"_snapshot"),components,switchers,layout,true);
@@ -213,7 +213,7 @@ finally
 {
     try
     {
-        foreach(var gate in gates){try{Call(gate,"Restore");}finally{Call(Get(gate,"_dynamicGrid"),"StopObserving");}}
+        foreach(var gate in gates){try{Call(gate,"Restore");}finally{Static(dt,"StopObserving",gate);}}
     }
     finally
     {

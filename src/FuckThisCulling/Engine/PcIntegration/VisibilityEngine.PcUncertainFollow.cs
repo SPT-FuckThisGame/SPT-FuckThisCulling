@@ -36,7 +36,7 @@ internal sealed partial class VisibilityEngine
         e.pcFollow = follow;
         _deltaCache.SetFollow(index, follow);
         if (follow)
-            _pc.FollowRequested = true;
+            _pc.Retained.RequestFollowLanes();
     }
 
     private bool PcFollowEligible(Entry e) => e.pc && !e.proxy && !e.dynamic && !e.retired && e.renderer != null && _pc.CanDisable(e.renderer);
@@ -73,22 +73,22 @@ internal sealed partial class VisibilityEngine
             // a drawn one leaves the follow and takes the ordinary confirmed-hide path.
             if (!e.owned)
             {
-                _pc.ClaimFollowers = true;
+                _pc.Retained.BeginFollowerClaim();
                 try
                 {
                     SeedStartupVisibility(index);
                 }
                 finally
                 {
-                    _pc.ClaimFollowers = false;
+                    _pc.Retained.EndFollowerClaim();
                 }
             }
-            _pc.EndUncertain(r);
+            _pc.Retained.EndUncertain(r);
             return;
         }
         if (state == 0)
         {
-            _pc.EndUncertain(r);
+            _pc.Retained.EndUncertain(r);
             return;
         }
         // Held outside (state 3) stays held; an owned state-2 entry is restored first and followed right after.
@@ -108,12 +108,12 @@ internal sealed partial class VisibilityEngine
                 if (_pcFollowOverflow == null)
                     _pcFollowOverflow = new List<int>();
                 _pcFollowOverflow.Add(index);
-                _pc.FollowDeferred++;
+                _pc.Retained.DeferFollow();
             }
             return;
         }
         _pcFollowBudget--;
-        _pc.FollowUncertain(r);
+        _pc.Retained.FollowUncertain(r);
     }
 
     private void PcFollowAfterRestore(int index)

@@ -159,7 +159,11 @@ internal sealed partial class VisibilityEngine
         private readonly List<Entry> _candidates = new List<Entry>();
         private readonly List<MeshRenderer> _shadows = new List<MeshRenderer>();
         private readonly Dictionary<MeshRenderer, Entry> _seen = new Dictionary<MeshRenderer, Entry>();
-        private Plugin _host;
+        private IEngineHost _host;
+        private PluginSettings _settings;
+        private RaidState _raid;
+        private BundleAssets _assets;
+        private StartupTimeline _timeline;
         private PcGeometryGate _gate;
         private CoverageLifecycle _hooks;
         private VisibilityEngine _staged;
@@ -261,8 +265,8 @@ internal sealed partial class VisibilityEngine
                     if (text.Length > 0)
                         text.Append(", ");
                     double end = ReferenceEquals(item, _currentTiming) ? Time.realtimeSinceStartupAsDouble : item.Ended;
-                    text.Append(item.Name).Append('=').Append(Plugin.StartupNumber(end - item.Started)).Append(" s/")
-                        .Append(Plugin.StartupNumber(item.CpuMs)).Append(" ms/").Append(item.Frames).Append('f');
+                    text.Append(item.Name).Append('=').Append(StartupTimeline.StartupNumber(end - item.Started)).Append(" s/")
+                        .Append(StartupTimeline.StartupNumber(item.CpuMs)).Append(" ms/").Append(item.Frames).Append('f');
                 }
                 return text.ToString();
             }
@@ -281,7 +285,7 @@ internal sealed partial class VisibilityEngine
                     continue;
                 if (text.Length > 0)
                     text.Append(", ");
-                text.Append(item.Key).Append('=').Append(Plugin.StartupNumber(delta));
+                text.Append(item.Key).Append('=').Append(StartupTimeline.StartupNumber(delta));
             }
             return text.ToString();
         }
@@ -320,9 +324,13 @@ internal sealed partial class VisibilityEngine
         }
         internal StartupPreparation() { }
         internal void ObserveMutations() => ReportMutations();
-        internal StartupPreparation(Plugin plugin, PcGeometryGate geometry)
+        internal StartupPreparation(IEngineHost host, PluginSettings settings, RaidState raid, BundleAssets assets, StartupTimeline timeline, PcGeometryGate geometry)
         {
-            _host = plugin;
+            _host = host;
+            _settings = settings;
+            _raid = raid;
+            _assets = assets;
+            _timeline = timeline;
             _gate = geometry;
         }
         private bool MapComplete => _stack.Count == 0 && _scenes.Count == 0 && _rootIndex >= _roots.Count;
@@ -332,7 +340,7 @@ internal sealed partial class VisibilityEngine
         internal bool OwnersDirty => _hooks != null && _ownerGeneration != _hooks.MutationGeneration;
         internal bool Complete => !IsHandoff && (_host == null ? MapComplete && _lootWork == null :
             _runtimeDone && MapComplete && _gate.TopologyValid && _staged != null && _staged.PreparationCameraAvailable &&
-            (!_host.TryPreparationCamera(out var current) || _staged.PreparedCameraMatches(current)));
+            (!_raid.TryPreparationCamera(out var current) || _staged.PreparedCameraMatches(current)));
         internal bool Cancelled { get; private set; }
         internal static bool LocationScene(Scene scene) => scene.isLoaded && scene.path.Replace('\\', '/').IndexOf("/Locations/", StringComparison.OrdinalIgnoreCase) >= 0;
         internal void AddScene(Scene scene)
@@ -421,7 +429,7 @@ internal sealed partial class VisibilityEngine
         {
             if (!_gate.TopologyValid)
             {
-                _host?.LogStartupPhaseRestart("map bake topology", PcGeometryGate.TopologyMutationSource, "GateTopology, ShadowTopology", Phase, TotalMs);
+                _timeline?.LogStartupPhaseRestart("map bake topology", PcGeometryGate.TopologyMutationSource, "GateTopology, ShadowTopology", Phase, TotalMs);
                 Phase = "GateTopology";
                 do
                 {
@@ -435,9 +443,9 @@ internal sealed partial class VisibilityEngine
                         yield return null;
                 }
             }
-            if (_staged != null && _host != null && _host.TryPreparationCamera(out var current) && !_staged.PreparedCameraMatches(current))
+            if (_staged != null && _host != null && _raid.TryPreparationCamera(out var current) && !_staged.PreparedCameraMatches(current))
             {
-                _host.LogStartupPhaseRestart(_staged.PreparedCameraObjectMatches(current) ? "gameplay camera layout" : "gameplay camera replacement",
+                _timeline.LogStartupPhaseRestart(_staged.PreparedCameraObjectMatches(current) ? "gameplay camera layout" : "gameplay camera replacement",
                     CoverageLifecycle.Describe(current), "GPU", Phase, TotalMs);
                 Phase = "GPU";
                 foreach (var ignored in Slices(_staged.RefreshPreparedCameraSteps(current)))
@@ -476,7 +484,7 @@ internal sealed partial class VisibilityEngine
             }
             Phase = "WaitLoot";
             yield return null; // Blocking step A ends even if loot is already available.
-            while (!_host.LootPreparationReady)
+            while (!_raid.LootPreparationReady)
                 yield return null;
             Phase = "Loot";
             BeginLootPass(true);
@@ -491,12 +499,12 @@ internal sealed partial class VisibilityEngine
                 yield return null;
             Phase = "WaitCamera";
             Camera gameplay;
-            while (!_host.TryPreparationCamera(out gameplay))
+            while (!_raid.TryPreparationCamera(out gameplay))
                 yield return null;
             Phase = "Bundle";
-            var compute = _host.PrepareShader();
+            var compute = _assets.PrepareShader();
             yield return null;
-            _staged = new VisibilityEngine(_host, gameplay, compute, _gate, true);
+            _staged = new VisibilityEngine(_host, _settings, () => _assets.ActorMaskShader, gameplay, compute, _gate, true);
             var build = _staged.PrepareRuntime(this);
             try
             {
@@ -656,14 +664,14 @@ internal sealed partial class VisibilityEngine
             {
                 if (!HandoffValid)
                     throw new InvalidOperationException("Prepared engine missing during handoff");
-                if (!_staged.PreparationCameraAvailable && !_host.TryPreparationCamera(out _))
+                if (!_staged.PreparationCameraAvailable && !_raid.TryPreparationCamera(out _))
                 {
                     Phase = "WaitCamera";
                     return null;
                 }
                 if (_staged.Invalid)
                     throw new InvalidOperationException("Hi-Z handoff hook failed");
-                if (_handoffReady && (!_gate.TopologyValid || _host.TryPreparationCamera(out var refreshed) && !_staged.PreparedCameraMatches(refreshed)))
+                if (_handoffReady && (!_gate.TopologyValid || _raid.TryPreparationCamera(out var refreshed) && !_staged.PreparedCameraMatches(refreshed)))
                 {
                     _handoffReady = false;
                     _handoffWork = HandoffSteps(true);

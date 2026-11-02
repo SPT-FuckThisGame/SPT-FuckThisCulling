@@ -1,17 +1,18 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using FuckThisCulling.Diagnostics;
 using Koenigz.PerfectCulling;
 using Koenigz.PerfectCulling.EFT;
 using UnityEngine;
 
 namespace FuckThisCulling.PerfectCulling;
 
-internal sealed partial class PcGeometryGate
+internal sealed class PcRetainedDetails
 {
     // Membership is captured once at handoff, through the same traversal as the seed.
     // Runtime refresh visits only retained/followed memberships; it never scans the registry/topology.
-    private struct RetainedSource
+    internal struct RetainedSource
     {
         internal PerfectCullingCrossSceneGroup Component;
         internal PerfectCullingBakeGroup Group;
@@ -19,9 +20,9 @@ internal sealed partial class PcGeometryGate
         internal AutocullLODGroupCell Cell;
         internal object SyncRoot;
     }
-    private sealed class RetainedDetail
+    internal sealed class RetainedDetail
     {
-        internal Flags Baseline;
+        internal PcGeometryGate.Flags Baseline;
         internal bool Transferred;
         internal bool ExpectedEnabled;
         internal bool ExpectedForced;
@@ -34,6 +35,7 @@ internal sealed partial class PcGeometryGate
         internal bool InFollowOrder;
         internal List<RetainedSource> Sources = EmptySources;
     }
+    private readonly PcGeometryGate _gate;
     // retainedDetails holds every renderer the gate currently controls: startup-retained and followed details.
     private readonly Dictionary<Renderer, RetainedDetail> _retainedDetails = new Dictionary<Renderer, RetainedDetail>();
     // Keep restoration provenance after fail-open, relinquishment and engine transfer.
@@ -58,19 +60,6 @@ internal sealed partial class PcGeometryGate
     private Func<PerfectCullingCrossSceneGroup, int> _retainedGroupCounter;
     private double _retainedNotReadySince = double.NaN;
     private string _retainedFailure;
-    internal Action<string> RetainedLog;
-    // Observers and log sinks never throw into the gate or its callers (including native workers).
-    private void SafeLog(string message)
-    {
-        try
-        {
-            RetainedLog?.Invoke(message);
-        }
-        catch (Exception error)
-        {
-            Log.InfoOnce("pc-gate-log-sink", "PC gate log sink threw " + error.GetType().Name + "; the failing message was dropped.");
-        }
-    }
     private const int RetainedStepsPerFrame = 64;
     // Release and resume follow log lines are each limited to one per interval (seconds).
     private const double FollowLogInterval = 5d;
@@ -98,7 +87,7 @@ internal sealed partial class PcGeometryGate
     private double _followLogNextRelease;
     private double _followLogNextResume;
     // Engine registered at least one follow lane; only then does handoff capture the follower membership index.
-    internal bool FollowRequested;
+    private bool _followRequested;
     private bool _membershipUndecoded;
     private bool _buildingFollowIndex;
     // Renderers mutated by a lifecycle owner this boundary are never followed, even without prior history.
@@ -106,25 +95,63 @@ internal sealed partial class PcGeometryGate
     private readonly Stack<List<RetainedSource>> _followListPool = new Stack<List<RetainedSource>>();
     private static readonly List<RetainedSource> EmptySources = new List<RetainedSource>();
     // The engine sets this only around its explicit Hi-Z-occluded claim of a follower-hidden detail.
-    internal bool ClaimFollowers;
+    private bool _claimFollowers;
     // Follow registrations the engine deferred (per-consume budget) and retries from its overflow queue; a deferred lane is never dropped.
-    internal long FollowDeferred;
+    private long _followDeferred;
     private const int FollowerStepsPerFrame = 512;
-    private string RetainedStatus => $"; retained={_retainedDetails.Count}, retained passes={_retainedRefreshPasses}, reveals={_retainedReveals}, " +
+    internal string RetainedStatus => $"; retained={_retainedDetails.Count}, retained passes={_retainedRefreshPasses}, reveals={_retainedReveals}, " +
         $"re-hides={_retainedRehides}, veto-only revealed {_retainedVetoOnlyReveals}, fail-open={_retainedFailure ?? "none"}, " +
         $"resumed={_retainedResumptions}, uncertain follow={(_followArmed ? "armed" : "idle")} tracked={_followOrder.Count} " +
-        $"started={_followStarted} ended={_followEnded} passes={_followPasses} unresolved-revealed={_followUnresolved} capped={FollowDeferred}";
+        $"started={_followStarted} ended={_followEnded} passes={_followPasses} unresolved-revealed={_followUnresolved} capped={_followDeferred}";
 
-    private void RetainDetail(Renderer renderer)
+    internal PcRetainedDetails(PcGeometryGate gate)
+    {
+        _gate = gate;
+    }
+
+    // Engine follow-lane protocol: the engine never writes these flags directly.
+    internal void RequestFollowLanes() => _followRequested = true;
+    internal void BeginFollowerClaim() => _claimFollowers = true;
+    internal void EndFollowerClaim() => _claimFollowers = false;
+    internal void DeferFollow() => _followDeferred++;
+
+    // Membership capture hooks of the gate's desired-visibility traversal.
+    internal bool BuildingSources => _buildingRetainedSources;
+    internal void MarkMembershipUndecoded() => _membershipUndecoded = true;
+    internal void AddMembershipSource(Renderer renderer, RetainedSource source)
+    {
+        if (_retainedDetails.TryGetValue(renderer, out var retained))
+            retained.Sources.Add(source);
+        AddFollowSource(renderer, source);
+    }
+
+    internal RetainedDetail History(Renderer renderer)
+    {
+        _retainedHistory.TryGetValue(renderer, out var retained);
+        return retained;
+    }
+
+    // Startup retention (active or suspended) stops for this boundary; followers only lose their stale index:
+    // they are revealed and a later valid preparation re-derives the membership.
+    internal void ReleaseForTopologyReconciliation()
+    {
+        if (_retainedSuspended || AnyStartupActive())
+            FailOpenRetained("PC topology reconciliation");
+        else if (_followOrder.Count > 0 || _followHeads.Count > 0 || _retainedDetails.Count > 0)
+            ClearFollowers();
+    }
+
+    internal void RetainDetail(Renderer renderer)
     {
         if (_retainedStopped || _retainedDetails.ContainsKey(renderer))
             return;
-        if (_snapshot == null || !_snapshot.Renderers.TryGetValue(renderer, out var baseline))
+        var snapshot = _gate.CurrentSnapshot;
+        if (snapshot == null || !snapshot.Renderers.TryGetValue(renderer, out var baseline))
             throw new InvalidOperationException("Retained PC detail has no captured baseline");
         // Mirror the seed: applied-hidden baselines are restored verbatim; a desired-only (visible baseline) seed is
         // enabled=false/unforced for CanDisable details and force-off/enabled otherwise.
         bool desiredOnly = baseline.Enabled && !baseline.Forced;
-        bool viaEnabled = desiredOnly && CanDisable(renderer);
+        bool viaEnabled = desiredOnly && _gate.CanDisable(renderer);
         var state = new RetainedDetail
         {
             Baseline = baseline,
@@ -136,7 +163,7 @@ internal sealed partial class PcGeometryGate
         _retainedHistory[renderer] = state;
         _retainedOrder.Add(renderer);
         _retainedHasStartup = true;
-        RecordHandoffOutcome(renderer, "retained");
+        _gate.RecordHandoffOutcome(renderer, "retained");
         ValidateRetainedOwnership(renderer, state);
         NotifyDetailHidden(renderer);
     }
@@ -152,7 +179,7 @@ internal sealed partial class PcGeometryGate
     // memberships so a later Hi-Z uncertain classification can be handed back to PC visibility.
     private void AddFollowSource(Renderer renderer, RetainedSource source)
     {
-        if (!_buildingFollowIndex || source.Group == null || ReferenceEquals(source.Component, null) || _externalEnabledWriters.Contains(renderer))
+        if (!_buildingFollowIndex || source.Group == null || ReferenceEquals(source.Component, null) || _gate.HasExternalEnabledWriter(renderer))
             return;
         _followHeads.TryGetValue(renderer, out int next);
         _followNodes.Add(new FollowNode { Component = source.Component, Group = source.Group, Next = next });
@@ -161,14 +188,15 @@ internal sealed partial class PcGeometryGate
 
     private void AppendFollowSources(Renderer renderer, List<RetainedSource> into)
     {
-        if (_preparedLayout == null || !_followHeads.TryGetValue(renderer, out int node))
+        var layout = _gate.PreparedLayout;
+        if (layout == null || !_followHeads.TryGetValue(renderer, out int node))
             return;
         for (; node != 0; node = _followNodes[node - 1].Next)
         {
             var item = _followNodes[node - 1];
             if (!_followSyncRoots.TryGetValue(item.Component, out var root))
             {
-                root = _preparedLayout.VisibilityLock.GetValue(item.Component);
+                root = layout.VisibilityLock.GetValue(item.Component);
                 _followSyncRoots[item.Component] = root;
             }
             if (root != null)
@@ -176,19 +204,21 @@ internal sealed partial class PcGeometryGate
         }
     }
 
-    private void PrepareRetainedSources()
+    internal void PrepareRetainedSources()
     {
         if (_retainedStopped)
             return;
         bool hasRetained = _retainedDetails.Count > 0;
+        var layout = _gate.PreparedLayout;
+        var components = _gate.PreparedComponents;
         // The follower index is only captured when the engine registered follow lanes and a desired seed exists.
-        bool wantFollow = FollowRequested && _useDesiredSeed && _preparedLayout != null && _preparedComponents != null && _preparedComponents.Length > 0;
+        bool wantFollow = _followRequested && _gate.UseDesiredSeed && layout != null && components != null && components.Length > 0;
         if (!hasRetained && !wantFollow)
             return;
         try
         {
             // Compiled once per Layout: reflection would box an Int32 per source step.
-            _retainedGroupCounter = _preparedLayout.GroupCounterAccessor;
+            _retainedGroupCounter = layout.GroupCounterAccessor;
             foreach (var state in _retainedDetails.Values)
                 if (!state.Follower)
                     state.Sources.Clear();
@@ -197,7 +227,7 @@ internal sealed partial class PcGeometryGate
             _buildingFollowIndex = wantFollow;
             _buildingRetainedSources = true;
             // Membership-only: the seed's desired map and counters are not rewritten.
-            CaptureDesiredVisibility(_preparedComponents, _preparedSwitchers, _preparedLayout);
+            _gate.CaptureDesiredVisibility(components, _gate.PreparedSwitchers, layout);
             if (_membershipUndecoded)
             {
                 if (hasRetained)
@@ -214,7 +244,7 @@ internal sealed partial class PcGeometryGate
                 for (int i = 0; i < state.Sources.Count; i++)
                 {
                     var source = state.Sources[i];
-                    source.SyncRoot = _preparedLayout.VisibilityLock.GetValue(source.Component);
+                    source.SyncRoot = layout.VisibilityLock.GetValue(source.Component);
                     state.Sources[i] = source;
                 }
             }
@@ -246,13 +276,13 @@ internal sealed partial class PcGeometryGate
             {
                 RevealRetained(renderer, state);
                 _retainedVetoOnlyReveals++;
-                RecordHandoffOutcome(renderer, "veto-only-revealed");
+                _gate.RecordHandoffOutcome(renderer, "veto-only-revealed");
             }
             _retainedDetails.Remove(renderer);
         }
     }
 
-    private bool ValidateRetainedOwnership(Renderer renderer, RetainedDetail state)
+    internal bool ValidateRetainedOwnership(Renderer renderer, RetainedDetail state)
     {
         if (renderer == null)
         {
@@ -274,7 +304,7 @@ internal sealed partial class PcGeometryGate
             return true;
         // Relinquish the changed property, and release only the other flag still ours.
         RevealRetained(renderer, state);
-        RecordHandoffOutcome(renderer, "released");
+        _gate.RecordHandoffOutcome(renderer, "released");
         if (state.Follower)
         {
             EndWant(state);
@@ -288,23 +318,25 @@ internal sealed partial class PcGeometryGate
     {
         // Single choke point of every retained/follower exit (reveal, relinquish, fail-open, suspension, lifecycle release, end of follow):
         // the engine re-enables a disabled LODGroup first, before any flag below makes the member drawable.
-        DetailDrawable?.Invoke(renderer);
+        _gate.HoldObserver?.DetailDrawable(renderer);
         bool hidden = !renderer.enabled || renderer.forceRenderingOff;
         if (state.OwnForced && renderer.forceRenderingOff)
         {
             renderer.forceRenderingOff = false;
+            NativeWriteTrace.Record(renderer, NativeWriteTrace.ForceRenderingOff, 0);
             state.ExpectedForced = false;
         }
         if (state.OwnEnabled && !renderer.enabled)
         {
             renderer.enabled = true;
+            NativeWriteTrace.Record(renderer, NativeWriteTrace.RendererEnabled, 1);
             state.ExpectedEnabled = true;
         }
         if (hidden && renderer.enabled && !renderer.forceRenderingOff)
             _retainedReveals++;
     }
 
-    private void ApplyRetainedVisibility(Renderer renderer, bool visible)
+    internal void ApplyRetainedVisibility(Renderer renderer, bool visible)
     {
         if (!_retainedDetails.TryGetValue(renderer, out var state) || !ValidateRetainedOwnership(renderer, state))
             return;
@@ -318,19 +350,21 @@ internal sealed partial class PcGeometryGate
         // Renderers with other enabled writers (CanDisable=false) keep forceRenderingOff. Already-hidden renderers are untouched.
         if (!renderer.enabled || renderer.forceRenderingOff)
             return;
-        if (state.OwnEnabled && CanDisable(renderer))
+        if (state.OwnEnabled && _gate.CanDisable(renderer))
         {
             renderer.enabled = false;
+            NativeWriteTrace.Record(renderer, NativeWriteTrace.RendererEnabled, 0);
             state.ExpectedEnabled = false;
             _retainedRehides++;
-            DetailHidden?.Invoke(renderer);
+            _gate.HoldObserver?.DetailHidden(renderer);
         }
         else if (state.OwnForced)
         {
             renderer.forceRenderingOff = true;
+            NativeWriteTrace.Record(renderer, NativeWriteTrace.ForceRenderingOff, 1);
             state.ExpectedForced = true;
             _retainedRehides++;
-            DetailHidden?.Invoke(renderer);
+            _gate.HoldObserver?.DetailHidden(renderer);
         }
     }
 
@@ -373,13 +407,14 @@ internal sealed partial class PcGeometryGate
         if (renderer == null)
             return false;
         if (!_retainedDetails.TryGetValue(renderer, out var state))
-            return _snapshot != null && !renderer.enabled && Proxies.Contains(renderer);
+            return _gate.CurrentSnapshot != null && !renderer.enabled && _gate.Proxies.Contains(renderer);
         return state.OwnEnabled && !state.ExpectedEnabled && !renderer.enabled || state.OwnForced && state.ExpectedForced && renderer.forceRenderingOff;
     }
     private void NotifyDetailHidden(Renderer renderer)
     {
-        if (DetailHidden != null && HidesDetail(renderer))
-            DetailHidden(renderer);
+        var observer = _gate.HoldObserver;
+        if (observer != null && HidesDetail(renderer))
+            observer.DetailHidden(renderer);
     }
     internal bool ClaimRetainedHidden(Renderer renderer)
     {
@@ -388,7 +423,7 @@ internal sealed partial class PcGeometryGate
         var state = _retainedDetails[renderer];
         // A follower-hidden detail transfers to the engine only through its explicit Hi-Z-occluded claim;
         // ordinary revalidation must not turn an uncertain follow into engine ownership.
-        if (state.Follower && !ClaimFollowers)
+        if (state.Follower && !_claimFollowers)
             return false;
         // Startup ownership restores to visible before the gate's native baseline restore.
         // After transfer only the engine writes; our history is used exclusively on exit.
@@ -398,7 +433,7 @@ internal sealed partial class PcGeometryGate
         if (state.Follower)
             EndWant(state);
         _retainedDetails.Remove(renderer);
-        RecordHandoffOutcome(renderer, "claimed");
+        _gate.RecordHandoffOutcome(renderer, "claimed");
         return true;
     }
     internal void ReleaseRetainedVisible(Renderer renderer)
@@ -414,7 +449,7 @@ internal sealed partial class PcGeometryGate
             {
                 state.Transferred = true;
                 _retainedDetails.Remove(renderer);
-                RecordHandoffOutcome(renderer, "released");
+                _gate.RecordHandoffOutcome(renderer, "released");
             }
             return;
         }
@@ -423,7 +458,7 @@ internal sealed partial class PcGeometryGate
             renderer.enabled && !renderer.forceRenderingOff && renderer.enabled == state.ExpectedEnabled && renderer.forceRenderingOff == state.ExpectedForced)
         {
             state.Transferred = true;
-            RecordHandoffOutcome(renderer, "released");
+            _gate.RecordHandoffOutcome(renderer, "released");
         }
     }
 
@@ -439,11 +474,11 @@ internal sealed partial class PcGeometryGate
 
     internal void ReleaseRetainedForMutation(Renderer renderer)
     {
-        RecordHandoffOutcome(renderer, "released");
+        _gate.RecordHandoffOutcome(renderer, "released");
         if (renderer == null)
             return;
         // Tombstone even without history: a mutated renderer must never be followed later in this boundary.
-        if (_details.Contains(renderer))
+        if (_gate.IsPcDetail(renderer))
             _followTombstones.Add(renderer);
         if (!_retainedHistory.TryGetValue(renderer, out var state))
             return;
@@ -479,7 +514,7 @@ internal sealed partial class PcGeometryGate
         }
     }
 
-    private bool RevealRetainedHistory(Renderer renderer)
+    internal bool RevealRetainedHistory(Renderer renderer)
     {
         if (!_retainedHistory.TryGetValue(renderer, out var state))
             return false;
@@ -493,7 +528,7 @@ internal sealed partial class PcGeometryGate
     // source applies its decision in the SAME step, never through a budgeted reveal queue.
     private sealed class RetainedRefreshCursor : IEnumerator
     {
-        private readonly PcGeometryGate _gate;
+        private readonly PcRetainedDetails _owner;
         private readonly List<Renderer> _order;
         private readonly bool _followers;
         private int _index;
@@ -502,9 +537,9 @@ internal sealed partial class PcGeometryGate
         private bool _visible = true;
         internal bool Running;
         internal bool Interrupted;
-        internal RetainedRefreshCursor(PcGeometryGate gate, List<Renderer> order, bool followers)
+        internal RetainedRefreshCursor(PcRetainedDetails owner, List<Renderer> order, bool followers)
         {
-            _gate = gate;
+            _owner = owner;
             _order = order;
             _followers = followers;
         }
@@ -528,9 +563,9 @@ internal sealed partial class PcGeometryGate
             Running = false;
             Interrupted = true;
             if (_followers)
-                _gate._followGeneration = -1;
+                _owner._followGeneration = -1;
             else
-                _gate._retainedGeneration = -1;
+                _owner._retainedGeneration = -1;
         }
         internal void ObserveGeneration(long generation)
         {
@@ -549,9 +584,9 @@ internal sealed partial class PcGeometryGate
             }
             var renderer = _order[_index];
             RetainedDetail state = null;
-            if (renderer == null || !_gate._retainedDetails.TryGetValue(renderer, out state))
+            if (renderer == null || !_owner._retainedDetails.TryGetValue(renderer, out state))
             {
-                _gate._retainedDetails.Remove(renderer);
+                _owner._retainedDetails.Remove(renderer);
                 _index++;
                 _sourceIndex = 0;
                 _visible = true;
@@ -568,12 +603,12 @@ internal sealed partial class PcGeometryGate
             if (_sourceIndex < state.Sources.Count)
             {
                 var source = state.Sources[_sourceIndex];
-                if (!TryGroupVisible(source.Component, source.Group, source.SyncRoot, _gate._retainedGroupCounter, "retained", out bool sourceVisible))
+                if (!PcGeometryGate.TryGroupVisible(source.Component, source.Group, source.SyncRoot, _owner._retainedGroupCounter, "retained", out bool sourceVisible))
                 {
                     // An undecoded group leaves one followed detail undecidable: fail it open, keep the pass going.
                     if (_followers)
                     {
-                        _gate.RevealUnresolvedFollower(renderer, state);
+                        _owner.RevealUnresolvedFollower(renderer, state);
                         _index++;
                         _sourceIndex = 0;
                         _visible = true;
@@ -589,16 +624,16 @@ internal sealed partial class PcGeometryGate
             {
                 // A decoder can finish between source reads (including on a worker).
                 // Never combine different generations into a supposedly visible AND.
-                if (_gate._decodeCamera != null)
+                if (_owner._gate.DecodeCamera != null)
                 {
-                    bool ready = PcDynamicGridPassthrough.DesiredReady(out long current, out _, out _);
+                    bool ready = PcDecodeObserver.DesiredReady(out long current, out _, out _);
                     if (!ready || current != _readGeneration)
                     {
                         Abort();
                         return false;
                     }
                 }
-                _gate.ApplyRetainedVisibility(renderer, _visible);
+                _owner.ApplyRetainedVisibility(renderer, _visible);
                 _index++;
                 _sourceIndex = 0;
                 _visible = true;
@@ -609,29 +644,29 @@ internal sealed partial class PcGeometryGate
 
     internal void CheckRetainedCamera(Camera camera)
     {
-        if ((_retainedDetails.Count > 0 || _followOrder.Count > 0 || _retainedSuspended) && (camera == null || !ReferenceEquals(camera, _decodeCamera)))
+        if ((_retainedDetails.Count > 0 || _followOrder.Count > 0 || _retainedSuspended) && (camera == null || !ReferenceEquals(camera, _gate.DecodeCamera)))
             FailOpenRetained("gameplay camera observer lost or replaced");
     }
 
     internal void UpdateRetainedDetails(double now)
     {
-        if (_snapshot == null || _retainedStopped)
+        if (_gate.CurrentSnapshot == null || _retainedStopped)
             return;
         if (_retainedDetails.Count == 0 && !_retainedSuspended && _followOrder.Count == 0)
             return;
         try
         {
-            if (_decodeCamera == null)
+            if (_gate.DecodeCamera == null)
             {
                 FailOpenRetained("gameplay camera lost");
                 return;
             }
-            if (!TopologyValid)
+            if (!_gate.TopologyValid)
             {
                 FailOpenRetained("PC topology changed");
                 return;
             }
-            if (!PcDynamicGridPassthrough.DesiredReady(out long generation, out _, out string reason))
+            if (!PcDecodeObserver.DesiredReady(out long generation, out _, out string reason))
             {
                 _retainedRefresh?.Abort();
                 _followRefresh?.Abort();
@@ -672,7 +707,7 @@ internal sealed partial class PcGeometryGate
             {
                 if (_retainedRefresh.Interrupted)
                 {
-                    PcDynamicGridPassthrough.DesiredReady(out _, out _, out string interruptedReason);
+                    PcDecodeObserver.DesiredReady(out _, out _, out string interruptedReason);
                     RetainedReadinessLost(now, interruptedReason);
                     return false;
                 }
@@ -689,7 +724,7 @@ internal sealed partial class PcGeometryGate
             return;
         if (double.IsNaN(_retainedNotReadySince))
             _retainedNotReadySince = now;
-        if ((reason != null && reason.IndexOf("failed", StringComparison.OrdinalIgnoreCase) >= 0) || now - _retainedNotReadySince >= ReadinessTimeout)
+        if ((reason != null && reason.IndexOf("failed", StringComparison.OrdinalIgnoreCase) >= 0) || now - _retainedNotReadySince >= PcGeometryGate.ReadinessTimeout)
             SuspendRetained(reason ?? "desired decode readiness timed out");
     }
 
@@ -716,7 +751,7 @@ internal sealed partial class PcGeometryGate
                 if (ValidateRetainedOwnership(renderer, state))
                 {
                     RevealRetained(renderer, state);
-                    RecordHandoffOutcome(renderer, "released");
+                    _gate.RecordHandoffOutcome(renderer, "released");
                 }
             }
             catch (Exception error)
@@ -742,7 +777,7 @@ internal sealed partial class PcGeometryGate
             _retainedRefresh.Running = false;
         ReleaseRetainedKind(_retainedOrder, false);
         _retainedHasStartup = false;
-        SafeLog("PC retained details failed open: " + reason + "; all retained hides released, retention suspended until completed desired decode is ready again");
+        _gate.SafeLog("PC retained details failed open: " + reason + "; all retained hides released, retention suspended until completed desired decode is ready again");
     }
 
     // Re-derive the still-unclaimed bake-backed set once per completed decode: same eligibility as the original
@@ -763,7 +798,7 @@ internal sealed partial class PcGeometryGate
             if (renderer.enabled != state.ExpectedEnabled || renderer.forceRenderingOff != state.ExpectedForced)
                 continue;
             foreach (var source in state.Sources)
-                if (!TryGroupVisible(source.Component, source.Group, source.SyncRoot, _retainedGroupCounter, "retained", out _))
+                if (!PcGeometryGate.TryGroupVisible(source.Component, source.Group, source.SyncRoot, _retainedGroupCounter, "retained", out _))
                 {
                     candidates.Clear();
                     return;
@@ -771,7 +806,7 @@ internal sealed partial class PcGeometryGate
             candidates.Add(renderer);
         }
         // The whole membership read must belong to one completed decode.
-        if (!PcDynamicGridPassthrough.DesiredReady(out long confirmed, out _, out _) || confirmed != generation)
+        if (!PcDecodeObserver.DesiredReady(out long confirmed, out _, out _) || confirmed != generation)
         {
             candidates.Clear();
             _retainedRearmGeneration = -1;
@@ -781,7 +816,7 @@ internal sealed partial class PcGeometryGate
         foreach (var renderer in candidates)
         {
             _retainedDetails.Add(renderer, _retainedHistory[renderer]);
-            RecordHandoffOutcome(renderer, "retained");
+            _gate.RecordHandoffOutcome(renderer, "retained");
             NotifyDetailHidden(renderer);
         }
         candidates.Clear();
@@ -795,11 +830,11 @@ internal sealed partial class PcGeometryGate
         _retainedResumptions++;
         // Paced live bake-group refresh re-hides at the normal 64-step frame budget; nothing is hidden here.
         _retainedGeneration = -1;
-        SafeLog("PC retained details resumed: " + count + " unclaimed bake-backed details re-armed at decode generation " + generation +
+        _gate.SafeLog("PC retained details resumed: " + count + " unclaimed bake-backed details re-armed at decode generation " + generation +
             " after readiness loss (" + previous + ")");
     }
 
-    private void FailOpenRetained(string reason)
+    internal void FailOpenRetained(string reason)
     {
         if (_retainedStopped)
             return;
@@ -814,7 +849,7 @@ internal sealed partial class PcGeometryGate
         ReleaseRetainedKind(_retainedOrder, false);
         ClearFollowers();
         _retainedDetails.Clear();
-        SafeLog("PC retained details failed open: " + reason + "; all retained hides released, retention stopped");
+        _gate.SafeLog("PC retained details failed open: " + reason + "; all retained hides released, retention stopped");
     }
 
     // ---- Hi-Z uncertain PC details follow PC live desired visibility ----
@@ -824,12 +859,13 @@ internal sealed partial class PcGeometryGate
     // as before. Visible reveals immediately; occluded follower-hidden details transfer to the engine through ClaimRetainedHidden.
     internal void FollowUncertain(Renderer renderer)
     {
-        if (renderer == null || _snapshot == null || _retainedStopped || _followHeads.Count == 0 || _followTombstones.Contains(renderer))
+        var snapshot = _gate.CurrentSnapshot;
+        if (renderer == null || snapshot == null || _retainedStopped || _followHeads.Count == 0 || _followTombstones.Contains(renderer))
             return;
         if (_retainedDetails.TryGetValue(renderer, out var active) && active.Follower)
             return;
         // Engine-owned, externally hidden or inactive renderers are not drawn: nothing to hand back.
-        if (!renderer.enabled || renderer.forceRenderingOff || !renderer.gameObject.activeInHierarchy || !CanDisable(renderer))
+        if (!renderer.enabled || renderer.forceRenderingOff || !renderer.gameObject.activeInHierarchy || !_gate.CanDisable(renderer))
             return;
         // A detail without a live bake membership has nothing to follow; never create provenance for it.
         _followScratch.Clear();
@@ -841,7 +877,7 @@ internal sealed partial class PcGeometryGate
         // (followHeads) reach here, so it is bounded by the follow-eligible PC detail population.
         if (!_retainedHistory.TryGetValue(renderer, out var state))
         {
-            if (!_snapshot.Renderers.TryGetValue(renderer, out var baseline))
+            if (!snapshot.Renderers.TryGetValue(renderer, out var baseline))
                 return;
             state = new RetainedDetail { Baseline = baseline, Follower = true };
             _retainedHistory[renderer] = state;
@@ -953,7 +989,7 @@ internal sealed partial class PcGeometryGate
                 return;
             _followLogNextResume = now + FollowLogInterval;
         }
-        SafeLog("PC uncertain-detail follow " + message);
+        _gate.SafeLog("PC uncertain-detail follow " + message);
     }
 
     private void DisarmFollowers(double now, string reason)
@@ -1058,18 +1094,27 @@ internal sealed partial class PcGeometryGate
         _followCompactAt = Math.Max(1024, kept * 2);
     }
 
-    private bool RestoreRetainedBaseline(Renderer renderer)
+    internal bool RestoreRetainedBaseline(Renderer renderer)
     {
         if (!_retainedHistory.TryGetValue(renderer, out var state))
             return false;
         if (state.OwnEnabled && renderer.enabled == state.ExpectedEnabled && renderer.enabled != state.Baseline.Enabled)
+        {
             renderer.enabled = state.Baseline.Enabled;
+            NativeWriteTrace.Record(renderer, NativeWriteTrace.RendererEnabled, state.Baseline.Enabled ? 1 : 0);
+        }
         if (state.OwnForced && renderer.forceRenderingOff == state.ExpectedForced && renderer.forceRenderingOff != state.Baseline.Forced)
+        {
             renderer.forceRenderingOff = state.Baseline.Forced;
+            NativeWriteTrace.Record(renderer, NativeWriteTrace.ForceRenderingOff, state.Baseline.Forced ? 1 : 0);
+        }
         // Followers exist only for renderers the generic path would restore; keep its exact shadow baseline
         // unless ownership was relinquished or lifecycle-released.
         if (state.Follower && state.OwnEnabled && state.OwnForced && state.Baseline.ShadowCaptured && renderer.shadowCastingMode != state.Baseline.Shadow)
+        {
             renderer.shadowCastingMode = state.Baseline.Shadow;
+            NativeWriteTrace.Record(renderer, NativeWriteTrace.ShadowCastingMode, (int)state.Baseline.Shadow);
+        }
         return true;
     }
     private void RestoreRetainedDetails()
@@ -1079,16 +1124,16 @@ internal sealed partial class PcGeometryGate
                 RestoreRetainedBaseline(pair.Key);
         ClearRetainedDetails();
     }
-    private void ResetRetainedBoundary()
+    internal void ResetRetainedBoundary()
     {
         ClearRetainedDetails();
         _retainedRefreshPasses = _retainedReveals = _retainedRehides = _retainedVetoOnlyReveals = _retainedResumptions = 0;
         _retainedFailure = null;
         _followPasses = _followStarted = _followEnded = _followUnresolved = _followDisarms = 0;
-        FollowDeferred = 0;
+        _followDeferred = 0;
         _followLogNextRelease = _followLogNextResume = 0;
     }
-    private void ClearRetainedDetails()
+    internal void ClearRetainedDetails()
     {
         _retainedDetails.Clear();
         _retainedHistory.Clear();
@@ -1108,7 +1153,7 @@ internal sealed partial class PcGeometryGate
         _followArmed = _followDirty = false;
         _followGeneration = -1;
         _followCompactAt = 1024;
-        ClaimFollowers = false;
+        _claimFollowers = false;
         _followTombstones.Clear();
         _followListPool.Clear();
         ClearFollowIndex();

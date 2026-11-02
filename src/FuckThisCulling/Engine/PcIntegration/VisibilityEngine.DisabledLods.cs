@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using FuckThisCulling.Diagnostics;
+using FuckThisCulling.PerfectCulling;
 using UnityEngine;
 
 namespace FuckThisCulling.Engine;
@@ -412,19 +413,16 @@ internal sealed partial class VisibilityEngine
             state.hiddenSince = -1f;
         }
     }
+    void IPcGateHoldObserver.DetailHidden(Renderer renderer) => PcDetailHidden(renderer);
+    void IPcGateHoldObserver.DetailDrawable(Renderer renderer) => PcDetailDrawable(renderer);
+    void IPcGateHoldObserver.AllDetailsDrawable() => PcDetailsDrawable();
     private void BindPcDetailHooks()
     {
-        _pc.DetailHidden = PcDetailHidden;
-        _pc.DetailDrawable = PcDetailDrawable;
-        _pc.AllDetailsDrawable = PcDetailsDrawable;
+        _pc.BindHoldObserver(this, _host.Report);
     }
     private void UnbindPcDetailHooks()
     {
-        if (_pc == null || _pc.DetailHidden == null || !ReferenceEquals(_pc.DetailHidden.Target, this))
-            return;
-        _pc.DetailHidden = null;
-        _pc.DetailDrawable = null;
-        _pc.AllDetailsDrawable = null;
+        _pc?.UnbindHoldObserver(this);
     }
     // Immediate and unbudgeted. Never writes enabled=false over (or true onto) a state someone else changed.
     private void ReleaseDisabledLod(DisabledLodGroup g)
@@ -456,6 +454,7 @@ internal sealed partial class VisibilityEngine
                 return;
             }
             group.enabled = true;
+            NativeWriteTrace.Record(group, NativeWriteTrace.LodGroupEnabled, 1);
         }
         catch (Exception error)
         {
@@ -479,7 +478,7 @@ internal sealed partial class VisibilityEngine
         if (e.owned)
             return !r.enabled || r.forceRenderingOff;
         // Gate-held members count only while the gate's own write is still in place (its O(1) live query).
-        return e.lodGateHidden && _pc != null && _pc.HidesDetail(r);
+        return e.lodGateHidden && _pc != null && _pc.Retained.HidesDetail(r);
     }
     private bool DisabledLodShadowMemberHidden(ShadowLodState state)
     {
@@ -680,6 +679,7 @@ internal sealed partial class VisibilityEngine
                 _disabledLodActive.Add(g);
                 DisabledLodGroups = _disabledLodActive.Count;
                 g.group.enabled = false;
+                NativeWriteTrace.Record(g.group, NativeWriteTrace.LodGroupEnabled, 0);
                 DisabledLodApplies++;
                 Metrics?.Add(RuntimeMetrics.Counter.DisabledLodApplied);
             }
@@ -816,7 +816,7 @@ internal sealed partial class VisibilityEngine
             }
             else
             {
-                if (!_pc.HidesDetail(r))
+                if (!_pc.Retained.HidesDetail(r))
                     continue;
                 e.lodGateHidden = true;
                 PcGateHidden++;
@@ -864,8 +864,8 @@ internal sealed partial class VisibilityEngine
             if (e.owned)
                 return !r.enabled || r.forceRenderingOff ? "ok-owned" : "owned-still-drawing(shadowsonly)";
             if (e.lodGateHidden)
-                return _pc != null && _pc.HidesDetail(r) ? "ok-gate-held" : "gate-hold-lost";
-            if (_pc != null && _pc.HidesDetail(r))
+                return _pc != null && _pc.Retained.HidesDetail(r) ? "ok-gate-held" : "gate-hold-lost";
+            if (_pc != null && _pc.Retained.HidesDetail(r))
                 return "gate-held-uncounted";
             if (!r.gameObject.activeInHierarchy)
                 return "inactive";

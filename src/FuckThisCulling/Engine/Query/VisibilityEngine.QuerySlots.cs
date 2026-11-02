@@ -29,7 +29,7 @@ internal sealed partial class VisibilityEngine
         slot.sourceQueryVP = CensusQueryMatrix(slot, slot.sourceView);
         slot.sourceRasterVP = GL.GetGPUProjectionMatrix(slot.projection, false) * slot.sourceView;
         slot.sourceNear = _camera.nearClipPlane;
-        slot.sourceBias = _host.DepthBias.Value;
+        slot.sourceBias = _settings.DepthBias.Value;
         slot.sourceBoxCount = _entries.Count;
         SnapshotCoverage(slot);
     }

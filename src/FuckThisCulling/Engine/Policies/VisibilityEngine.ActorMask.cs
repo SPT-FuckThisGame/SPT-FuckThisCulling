@@ -32,7 +32,7 @@ internal sealed partial class VisibilityEngine
     private void BindActorMask(CommandBuffer cb, int level0Kernel, int queryKernel)
     {
         RenderTexture texture = null;
-        if (_host.Mode == TestMode.D && (_host.IgnoreActors?.Value ?? false) && !_actorMaskUnavailable)
+        if (_host.Mode == TestMode.D && _settings.IgnoreActors.Value && !_actorMaskUnavailable)
             texture = AcquireActorMask(cb);
         else
         {
@@ -82,7 +82,7 @@ internal sealed partial class VisibilityEngine
         {
             if (_actorMaskMaterial == null)
             {
-                var asset = _host.ActorMaskShader;
+                var asset = _resolveActorMaskShader?.Invoke();
                 if (asset == null || !asset.isSupported)
                 {
                     MarkActorMaskUnavailable("shader missing or unsupported");

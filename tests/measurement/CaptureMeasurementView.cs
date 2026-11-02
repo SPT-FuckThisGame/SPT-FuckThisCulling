@@ -1,11 +1,12 @@
 // Existing GameView render texture only, outside timed capture. Never desktop pixels, Focus, or Camera.Render.
+@@FIXTURE_KIT@@
 var capture=AppDomain.CurrentDomain.GetData("FuckThisCulling.MeasurementCapture") as Dictionary<string,object>;
 if(capture!=null&&capture.ContainsKey("active")&&(bool)capture["active"])throw new InvalidOperationException("Finish timed capture before image readback");
 if(!EditorApplication.isPlaying||!EditorApplication.isPaused)throw new InvalidOperationException("Paused Play Mode required for non-timed image readback");
 var loader=AppDomain.CurrentDomain.GetData("FuckThisCulling.MeasurementPlugin") as Dictionary<string,object>;
 if(loader!=null&&loader.ContainsKey("assembly")){
-    var pluginType=((Assembly)loader["assembly"]).GetType("FuckThisCulling.Plugin",true);
-    if(pluginType.GetField("ActiveRuntimeMeasurement",BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic).GetValue(null)!=null)throw new InvalidOperationException("Stop all runtime measurements before image readback");
+    var activeReader=KitPluginActive((Assembly)loader["assembly"])??throw new MissingMemberException("Active runtime measurement member absent in the loaded plugin assembly");
+    if(activeReader()!=null)throw new InvalidOperationException("Stop all runtime measurements before image readback");
 }
 string label=AppDomain.CurrentDomain.GetData("FuckThisCulling.MeasurementViewLabel") as string??"customs-initial-view";
 if(string.IsNullOrWhiteSpace(label)||label=="."||label==".."||label.Trim()!=label||label.IndexOfAny(System.IO.Path.GetInvalidFileNameChars())>=0||label.Contains("/")||label.Contains("\\"))throw new InvalidOperationException("Invalid local capture label");

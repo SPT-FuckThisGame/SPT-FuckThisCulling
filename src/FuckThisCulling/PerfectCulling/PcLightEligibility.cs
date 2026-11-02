@@ -7,21 +7,22 @@ using UnityEngine;
 
 namespace FuckThisCulling.PerfectCulling;
 
-internal sealed partial class PcGeometryGate
+internal sealed class PcLightEligibility
 {
-    private struct LightSource
+    internal struct LightSource
     {
         internal PerfectCullingCrossSceneGroup Component;
         internal PerfectCullingBakeGroup Group;
         internal object SyncRoot;
     }
-    private sealed class FollowedLight
+    internal sealed class FollowedLight
     {
         internal bool ExpectedVisible;
         internal bool Owned = true;
         internal bool DrainOwned;
         internal readonly List<LightSource> Sources = new List<LightSource>();
     }
+    private readonly PcGeometryGate _gate;
     private readonly Dictionary<CullingObject, FollowedLight> _lightSources = new Dictionary<CullingObject, FollowedLight>();
     // History survives topology rebuilds and fail-open, for exact, ownership-aware restoration.
     private readonly Dictionary<CullingObject, FollowedLight> _lightHistory = new Dictionary<CullingObject, FollowedLight>();
@@ -38,10 +39,15 @@ internal sealed partial class PcGeometryGate
     private string _lightFailure;
     private double _lightNotReadySince = double.NaN;
     private const int LightStepsPerFrame = 512;
-    private string LightStatus => $"; lights followed {_lightFollowed}, light passes={_lightRefreshPasses}, enables={_lightEnables}, " +
+    internal string LightStatus => $"; lights followed {_lightFollowed}, light passes={_lightRefreshPasses}, enables={_lightEnables}, " +
         $"disables={_lightDisables}, relinquished={_lightRelinquished}, light fail-open={_lightFailure ?? "none"}";
 
-    private void PrepareLightEligibility(PerfectCullingCrossSceneGroup[] components, Layout layout, Snapshot saved)
+    internal PcLightEligibility(PcGeometryGate gate)
+    {
+        _gate = gate;
+    }
+
+    internal void PrepareLightEligibility(PerfectCullingCrossSceneGroup[] components, PcLayout layout, PcGeometryGate.Snapshot saved)
     {
         _lightSources.Clear();
         _lightOrder.Clear();
@@ -56,7 +62,7 @@ internal sealed partial class PcGeometryGate
             _lightGroupCounter = layout.GroupCounterAccessor;
             foreach (var component in components ?? Array.Empty<PerfectCullingCrossSceneGroup>())
             {
-                if (!SceneObject(component))
+                if (!PcGeometryGate.SceneObject(component))
                     continue;
                 object syncRoot = layout.VisibilityLock.GetValue(component);
                 foreach (var group in component.bakeGroups ?? Array.Empty<PerfectCullingBakeGroup>())
@@ -65,7 +71,7 @@ internal sealed partial class PcGeometryGate
                         continue;
                     foreach (var light in group.cullingLightObjects ?? Array.Empty<CullingObject>())
                     {
-                        if (!(light is CullingLightObject || light is CullingAdvancedLightObject) || !SceneObject(light))
+                        if (!(light is CullingLightObject || light is CullingAdvancedLightObject) || !PcGeometryGate.SceneObject(light))
                             continue;
                         if (!saved.LightAutocull.ContainsKey(light))
                             saved.LightAutocull.Add(light, light.IsAutocullVisible);
@@ -98,7 +104,7 @@ internal sealed partial class PcGeometryGate
         }
     }
 
-    private bool ValidateLightOwnership(CullingObject light, FollowedLight state, Snapshot saved)
+    internal bool ValidateLightOwnership(CullingObject light, FollowedLight state, PcGeometryGate.Snapshot saved)
     {
         if (!state.Owned)
             return false;
@@ -113,13 +119,26 @@ internal sealed partial class PcGeometryGate
         return false;
     }
 
-    private void ApplyLightEligibility(CullingObject light, bool visible)
+    // Validates one remembered light, if any, at the handoff light step.
+    internal void ValidateHistoricalOwnership(CullingObject light, PcGeometryGate.Snapshot saved)
     {
-        if (!_lightSources.TryGetValue(light, out var state) || !ValidateLightOwnership(light, state, _snapshot))
+        if (_lightHistory.TryGetValue(light, out var state))
+            ValidateLightOwnership(light, state, saved);
+    }
+
+    internal void ValidateAllHistoricalOwnership(PcGeometryGate.Snapshot saved)
+    {
+        foreach (var pair in _lightHistory)
+            ValidateLightOwnership(pair.Key, pair.Value, saved);
+    }
+
+    internal void ApplyLightEligibility(CullingObject light, bool visible)
+    {
+        if (!_lightSources.TryGetValue(light, out var state) || !ValidateLightOwnership(light, state, _gate.CurrentSnapshot))
             return;
         if (light.IsAutocullVisible == visible)
             return;
-        _snapshot.WrittenLights.Add(light);
+        _gate.CurrentSnapshot.WrittenLights.Add(light);
         state.ExpectedVisible = visible;
         // Keep the native continuation scheduled: distance/frustum/fade and component budgets
         // remain native policy. Only handoff, fail-open and exit drain displaced workers.
@@ -134,7 +153,7 @@ internal sealed partial class PcGeometryGate
     // Native PC writes last-writer-wins; OR across all groups is deliberately conservative.
     private sealed class LightRefreshCursor : IEnumerator
     {
-        private readonly PcGeometryGate _gate;
+        private readonly PcLightEligibility _owner;
         private int _index;
         private int _sourceIndex;
         private bool _visible;
@@ -142,9 +161,9 @@ internal sealed partial class PcGeometryGate
         internal bool Running;
         internal bool Interrupted;
 
-        internal LightRefreshCursor(PcGeometryGate gate)
+        internal LightRefreshCursor(PcLightEligibility owner)
         {
-            _gate = gate;
+            _owner = owner;
         }
 
         public object Current => null;
@@ -165,7 +184,7 @@ internal sealed partial class PcGeometryGate
             _readGeneration = -1;
             Running = false;
             Interrupted = true;
-            _gate._lightGeneration = -1;
+            _owner._lightGeneration = -1;
         }
         internal void ObserveGeneration(long generation)
         {
@@ -174,17 +193,17 @@ internal sealed partial class PcGeometryGate
             _readGeneration = generation;
             _index = _sourceIndex = 0;
             _visible = false;
-            _gate._lightGeneration = generation;
+            _owner._lightGeneration = generation;
         }
         public bool MoveNext()
         {
-            if (_index >= _gate._lightOrder.Count)
+            if (_index >= _owner._lightOrder.Count)
             {
                 Running = false;
                 return false;
             }
-            var light = _gate._lightOrder[_index];
-            if (light == null || !_gate._lightSources.TryGetValue(light, out var state) || !state.Owned)
+            var light = _owner._lightOrder[_index];
+            if (light == null || !_owner._lightSources.TryGetValue(light, out var state) || !state.Owned)
             {
                 _index++;
                 _sourceIndex = 0;
@@ -194,7 +213,7 @@ internal sealed partial class PcGeometryGate
             if (_sourceIndex < state.Sources.Count)
             {
                 var source = state.Sources[_sourceIndex];
-                if (!TryGroupVisible(source.Component, source.Group, source.SyncRoot, _gate._lightGroupCounter, "light", out bool sourceVisible))
+                if (!PcGeometryGate.TryGroupVisible(source.Component, source.Group, source.SyncRoot, _owner._lightGroupCounter, "light", out bool sourceVisible))
                 {
                     Abort();
                     return false;
@@ -205,16 +224,16 @@ internal sealed partial class PcGeometryGate
             if (_sourceIndex == state.Sources.Count)
             {
                 // A worker may complete a replacement decode between membership reads.
-                if (_gate._decodeCamera != null)
+                if (_owner._gate.DecodeCamera != null)
                 {
-                    bool ready = PcDynamicGridPassthrough.DesiredReady(out long current, out _, out _);
+                    bool ready = PcDecodeObserver.DesiredReady(out long current, out _, out _);
                     if (!ready || current != _readGeneration)
                     {
                         Abort();
                         return false;
                     }
                 }
-                _gate.ApplyLightEligibility(light, _visible);
+                _owner.ApplyLightEligibility(light, _visible);
                 _index++;
                 _sourceIndex = 0;
                 _visible = false;
@@ -225,26 +244,26 @@ internal sealed partial class PcGeometryGate
 
     internal void CheckLightCamera(Camera camera)
     {
-        if (!_lightStopped && _lightFollowed > 0 && (camera == null || !ReferenceEquals(camera, _decodeCamera)))
+        if (!_lightStopped && _lightFollowed > 0 && (camera == null || !ReferenceEquals(camera, _gate.DecodeCamera)))
             FailOpenLights("gameplay camera observer lost or replaced");
     }
     internal void UpdateLightEligibility(double now)
     {
-        if (_snapshot == null || _lightStopped || _lightFollowed == 0)
+        if (_gate.CurrentSnapshot == null || _lightStopped || _lightFollowed == 0)
             return;
         try
         {
-            if (_decodeCamera == null)
+            if (_gate.DecodeCamera == null)
             {
                 FailOpenLights("gameplay camera lost");
                 return;
             }
-            if (!TopologyValid)
+            if (!_gate.TopologyValid)
             {
                 FailOpenLights("PC topology changed");
                 return;
             }
-            if (!PcDynamicGridPassthrough.DesiredReady(out long generation, out _, out string reason))
+            if (!PcDecodeObserver.DesiredReady(out long generation, out _, out string reason))
             {
                 _lightRefresh?.Abort();
                 LightReadinessLost(now, reason);
@@ -266,7 +285,7 @@ internal sealed partial class PcGeometryGate
                 {
                     if (_lightRefresh.Interrupted)
                     {
-                        PcDynamicGridPassthrough.DesiredReady(out _, out _, out string interruptedReason);
+                        PcDecodeObserver.DesiredReady(out _, out _, out string interruptedReason);
                         LightReadinessLost(now, interruptedReason);
                         return;
                     }
@@ -284,10 +303,10 @@ internal sealed partial class PcGeometryGate
     {
         if (double.IsNaN(_lightNotReadySince))
             _lightNotReadySince = now;
-        if ((reason != null && reason.IndexOf("failed", StringComparison.OrdinalIgnoreCase) >= 0) || now - _lightNotReadySince >= ReadinessTimeout)
+        if ((reason != null && reason.IndexOf("failed", StringComparison.OrdinalIgnoreCase) >= 0) || now - _lightNotReadySince >= PcGeometryGate.ReadinessTimeout)
             FailOpenLights(reason ?? "desired decode readiness timed out");
     }
-    private void FailOpenLights(string reason)
+    internal void FailOpenLights(string reason)
     {
         if (_lightStopped)
             return;
@@ -301,11 +320,11 @@ internal sealed partial class PcGeometryGate
                 continue;
             try
             {
-                if (!ValidateLightOwnership(light, state, _snapshot))
+                if (!ValidateLightOwnership(light, state, _gate.CurrentSnapshot))
                     continue;
-                _snapshot.WrittenLights.Add(light);
+                _gate.CurrentSnapshot.WrittenLights.Add(light);
                 state.ExpectedVisible = true;
-                SettleLightAutocull(light, true);
+                PcGeometryGate.SettleLightAutocull(light, true);
             }
             catch (Exception)
             {
@@ -313,24 +332,24 @@ internal sealed partial class PcGeometryGate
             }
         }
         _lightFollowed = 0;
-        SafeLog("PC light eligibility failed open: " + reason + "; followed lights released, following stopped");
+        _gate.SafeLog("PC light eligibility failed open: " + reason + "; followed lights released, following stopped");
     }
-    private bool CanRestoreLight(CullingObject light, Snapshot saved)
+    internal bool CanRestoreLight(CullingObject light, PcGeometryGate.Snapshot saved)
     {
         return !_lightHistory.TryGetValue(light, out var state) || ValidateLightOwnership(light, state, saved);
     }
-    private bool NeedsLightDrain(CullingObject light, Snapshot saved)
+    internal bool NeedsLightDrain(CullingObject light, PcGeometryGate.Snapshot saved)
     {
         return saved.WrittenLights.Contains(light) ||
             _lightHistory.TryGetValue(light, out var state) && state.DrainOwned;
     }
-    private void ResetLightEligibility()
+    internal void ResetLightEligibility()
     {
         ClearLightEligibility();
         _lightRefreshPasses = _lightEnables = _lightDisables = _lightRelinquished = 0;
         _lightFailure = null;
     }
-    private void ClearLightEligibility()
+    internal void ClearLightEligibility()
     {
         _lightSources.Clear();
         _lightHistory.Clear();

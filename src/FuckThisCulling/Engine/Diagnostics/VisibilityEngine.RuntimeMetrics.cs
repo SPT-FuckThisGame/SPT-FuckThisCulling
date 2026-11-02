@@ -4,7 +4,7 @@ namespace FuckThisCulling.Engine;
 
 internal sealed partial class VisibilityEngine
 {
-    private RuntimeMetrics Metrics => Plugin.ActiveRuntimeMeasurement;
+    private RuntimeMetrics Metrics => RuntimeMeasurement.Active;
     internal string MeasurementAaPolicy => CensusAaPolicy(_camera);
     private sealed partial class Slot
     {

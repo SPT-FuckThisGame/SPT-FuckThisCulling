@@ -12,7 +12,7 @@ internal sealed partial class VisibilityEngine
     internal int TinyHoleHeldVisible => _deltaCache?.tinyHeld ?? 0;
     private void PrepareTinyHoleStability(bool visibleDebug)
     {
-        bool enabled = _host.Mode == TestMode.D && _detailMode >= 2 && !visibleDebug && (_host.StabilizeTinyHoles?.Value ?? true);
+        bool enabled = _host.Mode == TestMode.D && _detailMode >= 2 && !visibleDebug && _settings.StabilizeTinyHoles.Value;
         _deltaCache.SetTinyHoleFiltering(enabled);
         if (!enabled || _retained == null)
         {

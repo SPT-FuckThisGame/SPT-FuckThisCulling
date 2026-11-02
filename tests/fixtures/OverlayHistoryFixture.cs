@@ -1,5 +1,6 @@
 // Fixed-clock history/panel tests; no game singletons, renderers or Hi-Z queries.
 const string root="@@REPO@@";
+@@FIXTURE_KIT@@
 const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");
 var a=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
@@ -119,12 +120,11 @@ foreach(var size in new[]{new Vector2Int(800,450),new Vector2Int(1280,720),new V
     Check(rect.xMin>=11.9f&&rect.yMin>=11.9f&&rect.xMax<=size.x-11.9f&&rect.yMax<=size.y-11.9f,"all panel corners/scales fit "+size+" "+c+" "+scale);
 }
 var engineType=a.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
-var engine=System.Runtime.Serialization.FormatterServices.GetUninitializedObject(engineType);
-void Engine(string n,object value)=>engineType.GetField(n,flags).SetValue(engine,value);
-Engine("Suppressed",new int[]{10,20,5});Engine("Eligible",new int[]{20,30,10});
-Engine("OverlayPrepareMs",1.25);Engine("OverlayConsumeMs",2.5);Engine("OverlayOtherMs",3.0);Engine("OverlayCallbackMs",.75);
-Engine("StateWrites",100L);Engine("HideTransitions",80L);Engine("RestoreTransitions",10L);
-var metrics=engineType.GetMethod("OverlayMetrics",flags).Invoke(engine,null);
+var engine=KitEmpty(engineType);
+KitSet(engine,"Suppressed",new int[]{10,20,5});KitSet(engine,"Eligible",new int[]{20,30,10});
+KitSet(engine,"OverlayPrepareMs",1.25);KitSet(engine,"OverlayConsumeMs",2.5);KitSet(engine,"OverlayOtherMs",3.0);KitSet(engine,"OverlayCallbackMs",.75);
+KitSet(engine,"StateWrites",100L);KitSet(engine,"HideTransitions",80L);KitSet(engine,"RestoreTransitions",10L);
+var metrics=KitCall(engine,"OverlayMetrics");
 Check(Near(Value(metrics,"Prepare")+Value(metrics,"Consume")+Value(metrics,"Callback"),7.5),"measured CPU includes other-camera restores");
 Check(Value(metrics,"Writes")==100&&Value(metrics,"Hides")==80&&Value(metrics,"Reveals")==10,"all native writes remain distinct from hide/reveal counts, including shadow work");
 Check(Value(metrics,"Hidden")==35&&Value(metrics,"Eligible")==60&&!Bool(metrics,"GpuEnabled"),"global count scope and absent GPU timing are explicit");

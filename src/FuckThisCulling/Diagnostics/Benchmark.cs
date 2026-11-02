@@ -204,7 +204,10 @@ internal sealed class Benchmark
         Long("behindRevealed",(in Row r)=>r.behindRevealed),
         Int("pcGateHidden",(in Row r)=>r.pcGateHidden)
     };
-    private readonly Plugin _host;
+    private readonly HiZController _controller;
+    private readonly PluginSettings _settings;
+    private readonly StatusNotice _notice;
+    private readonly Func<bool> _configurationMenuOpen;
     private readonly FrameTiming[] _timing = new FrameTiming[1];
     // Row storage and the recorders exist only for the duration of a capture (Start to the end of Stop).
     private Row[] _rows;
@@ -225,10 +228,15 @@ internal sealed class Benchmark
     private bool _originalHiZ;
     internal bool MatchedActive => _matched != null;
     internal bool Active { get; private set; }
-    internal Benchmark(Plugin plugin)
+    internal Benchmark(HiZController controller, PluginSettings settings, StatusNotice notice, Func<bool> configurationMenuOpen)
     {
-        _host = plugin;
+        _controller = controller;
+        _settings = settings;
+        _notice = notice;
+        _configurationMenuOpen = configurationMenuOpen;
     }
+    // Mode and the persisted checkbox are written only by the controller; the benchmark asks for A or D through it.
+    private void RequestBenchmarkMode(bool enabled) => _controller.RequestMode(enabled ? TestMode.D : TestMode.A);
     internal void Toggle()
     {
         if (Active)
@@ -247,16 +255,16 @@ internal sealed class Benchmark
         }
         if (Active)
         {
-            _host.Report("Stop the current frame CSV capture before starting a matched benchmark.");
+            _controller.Report("Stop the current frame CSV capture before starting a matched benchmark.");
             return;
         }
-        if (!_host.RaidReady)
+        if (!_controller.RaidReady)
         {
-            _host.Report("Matched A/D benchmark requires a started, live raid.");
+            _controller.Report("Matched A/D benchmark requires a started, live raid.");
             return;
         }
-        _originalHiZ = _host.BenchmarkRequestedHiZ;
-        _matched = new MatchedArmSchedule(_host.MatchedArmSeconds.Value, _host.MatchedWarmupSeconds.Value, _host.MatchedRepeats.Value);
+        _originalHiZ = _controller.BenchmarkRequestedHiZ;
+        _matched = new MatchedArmSchedule(_settings.MatchedArmSeconds.Value, _settings.MatchedWarmupSeconds.Value, _settings.MatchedRepeats.Value);
         try
         {
             Start();
@@ -269,7 +277,7 @@ internal sealed class Benchmark
             else
             {
                 _matched = null;
-                _host.RequestBenchmarkMode(_originalHiZ);
+                RequestBenchmarkMode(_originalHiZ);
             }
             throw;
         }
@@ -287,10 +295,10 @@ internal sealed class Benchmark
         _progressPhase = "";
         _progressExpires = 0;
         _outputFile = Path.Combine(ModPaths.EnsureCaptures(), "runtime-" + _start + ".csv");
-        _metrics = Plugin.StartRuntimeMeasurement(
+        _metrics = RuntimeMeasurement.Start(
             _outputFile + ".metrics.csv",
             "Benchmark; classification=" + (Application.isEditor ? "editor-actual-plugin" : "normal-client") + "; LateUpdate sample; legacy last-call columns retained",
-            _host);
+            _controller);
         _rows = new Row[Capacity];
         _shadows = new ShadowRecorders();
         _render = new RenderRecorders();
@@ -312,11 +320,11 @@ internal sealed class Benchmark
             _shadows.Dispose();
             _render.Dispose();
             ReleaseStorage();
-            Plugin.StopRuntimeMeasurement(_host);
+            RuntimeMeasurement.Stop(_controller);
             _metrics = null;
             _progressText = "aborted: benchmark start failed: " + error.Message;
             _progressExpires = Time.realtimeSinceStartupAsDouble + 10;
-            _host.ReportBenchmarkProgress(_progressText, true);
+            _notice.ReportProgress(_progressText, true);
             throw;
         }
         Active = true;
@@ -333,17 +341,17 @@ internal sealed class Benchmark
     {
         if (_matched == null)
             return true;
-        if (!_host.RaidReady)
+        if (!_controller.RaidReady)
         {
             Stop("raid ended");
             return false;
         }
-        if (_host.BenchmarkRequestedHiZ != (_matched.Target == TestMode.D))
+        if (_controller.BenchmarkRequestedHiZ != (_matched.Target == TestMode.D))
         {
             Stop("mode switch failed or Enable HiZ was changed");
             return false;
         }
-        bool active = _host.BenchmarkModeActive(_matched.Target), running = _matched.Running;
+        bool active = _controller.BenchmarkModeActive(_matched.Target), running = _matched.Running;
         if (running && !active)
         {
             Stop("active arm lost its target mode");
@@ -351,24 +359,24 @@ internal sealed class Benchmark
         }
         if (_matched.Tick(now, active, _captureClock.Paused))
         {
-            _host.Diagnostic("Benchmark arm " + _matched.PreviousLabel + " ended.");
+            _controller.Diagnostic("Benchmark arm " + _matched.PreviousLabel + " ended.");
             if (_matched.Complete)
             {
                 Stop("matched schedule complete");
                 return false;
             }
-            _host.RequestBenchmarkMode(_matched.Target == TestMode.D);
+            RequestBenchmarkMode(_matched.Target == TestMode.D);
             UpdateProgress(now, true);
             return false;
         }
         if (!running && _matched.Running)
-            _host.Diagnostic("Benchmark arm " + _matched.Label + " started (" + _matched.Ordinal + "/" + _matched.Count + ").");
+            _controller.Diagnostic("Benchmark arm " + _matched.Label + " started (" + _matched.Ordinal + "/" + _matched.Count + ").");
         // Transition/preparation frames are not attributed to either stable arm.
         return _matched.Running;
     }
     private void WriteMetadata()
     {
-        var camera = _host.MeasurementCamera;
+        var camera = _controller.MeasurementCamera;
         if (camera == null)
             camera = Camera.main;
         string map = "unavailable";
@@ -382,11 +390,12 @@ internal sealed class Benchmark
         {
             Log.InfoOnce("benchmark-map", "Benchmark metadata: map unavailable (" + error.GetType().Name + ": " + error.Message + ")");
         }
+        var censusCamera = _controller.Raid.TryPreparationCamera(out var prepared) ? prepared : _controller.MeasurementCamera;
         using (var writer = new StreamWriter(_outputFile + ".benchmark-meta.txt"))
         {
             writer.WriteLine("plugin_version=" + PluginInfo.Version);
             writer.WriteLine("assembly_mvid=" + typeof(Plugin).Assembly.ManifestModule.ModuleVersionId);
-            writer.WriteLine("config_sha256=" + VisibilityEngine.CensusConfigSha256(_host));
+            writer.WriteLine("config_sha256=" + VisibilityEngine.CensusConfigSha256(_settings, censusCamera));
             writer.WriteLine("map=" + map);
             writer.WriteLine("camera_position=" + (camera == null ? "unavailable" : R(camera.transform.position.x) + "," + R(camera.transform.position.y) + "," + R(camera.transform.position.z)));
             writer.WriteLine("camera_rotation=" + (camera == null ? "unavailable" :
@@ -403,7 +412,7 @@ internal sealed class Benchmark
             writer.WriteLine("arm_clock=unscaled realtime; starts only when target mode is active; transition/preparation frames omitted");
             writer.WriteLine("target_frame_rate=" + Application.targetFrameRate + "; vsync_count=" + QualitySettings.vSyncCount +
                 "; refresh_rate=" + Screen.currentResolution.refreshRateRatio.value.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            writer.WriteLine("config_policy=" + VisibilityEngine.CensusPolicy(_host));
+            writer.WriteLine("config_policy=" + VisibilityEngine.CensusPolicy(_settings, censusCamera));
         }
     }
     internal void Sample(TestMode mode, VisibilityEngine engine, bool debug, bool overlay)
@@ -412,22 +421,22 @@ internal sealed class Benchmark
             return;
         _cpu.Sample(out long mainThreadKcycles, out long renderThreadKcycles, out long jobWorkerKcycles, out long processKcycles);
         double now = Time.realtimeSinceStartupAsDouble;
-        if (_matched != null && !_host.RaidReady)
+        if (_matched != null && !_controller.RaidReady)
         {
             Stop("raid ended");
             return;
         }
         bool wasReady = _captureClock.Ready, wasPaused = _captureClock.Paused;
-        _captureClock.Tick(now, _host.BenchmarkUiOpen);
+        _captureClock.Tick(now, _configurationMenuOpen());
         if (wasPaused != _captureClock.Paused)
-            _host.Diagnostic("Benchmark " + (_captureClock.Paused ? "paused: ConfigurationManager opened." : "resumed: ConfigurationManager closed; next 2 s flagged uiOpen."));
+            _controller.Diagnostic("Benchmark " + (_captureClock.Paused ? "paused: ConfigurationManager opened." : "resumed: ConfigurationManager closed; next 2 s flagged uiOpen."));
         if (!_captureClock.Ready)
         {
             UpdateProgress(now, false);
             return;
         }
         if (!wasReady && _matched != null)
-            _host.RequestBenchmarkMode(_matched.Target == TestMode.D);
+            RequestBenchmarkMode(_matched.Target == TestMode.D);
         if (!AdvanceMatched(now))
         {
             if (Active)
@@ -494,7 +503,7 @@ internal sealed class Benchmark
         value.pendingAdmissions = engine?.PendingAdmissions ?? 0;
         value.nativeJitterCycle = engine?.NativeJitterCycleFrames ?? 0;
         value.effectiveConfirmation = engine?.EffectiveConfirmationQueries ?? 0;
-        value.flipY = _host.FlipDepthY.Value;
+        value.flipY = _settings.FlipDepthY.Value;
         value.pendingHides = engine?.PendingHides ?? 0;
         value.disabledChecks = engine?.ExternalDisabledChecks ?? 0;
         value.dynamicRenderers = engine?.DynamicCount ?? 0;
@@ -507,9 +516,9 @@ internal sealed class Benchmark
         var display = engine?.DetailDisplayPixels ?? Vector2.zero;
         value.detailDisplayWidth = (int)display.x;
         value.detailDisplayHeight = (int)display.y;
-        value.detailDistance = _host.DetailDistance?.Value ?? 0;
-        value.detailDiameter = _host.DetailDiameter?.Value ?? 0;
-        value.detailVisibleArea = _host.DetailVisibleArea?.Value ?? 0;
+        value.detailDistance = _settings.DetailDistance.Value;
+        value.detailDiameter = _settings.DetailDiameter.Value;
+        value.detailVisibleArea = _settings.DetailVisibleArea.Value;
         value.rejection = engine?.Rejection ?? "none";
         value.sourceTranslation = engine?.SourceTranslation ?? 0;
         value.sourceRotation = engine?.SourceRotation ?? 0;
@@ -549,7 +558,7 @@ internal sealed class Benchmark
         value.behindApplied = engine?.BehindAppliedTotal ?? 0;
         value.behindRevealed = engine?.BehindRevealedTotal ?? 0;
         value.pcGateHidden = engine?.PcGateHidden ?? 0;
-        value.metricRow = Plugin.SampleRuntimeMeasurement(Time.frameCount, (int)mode, engine);
+        value.metricRow = RuntimeMeasurement.Sample(Time.frameCount, (int)mode, engine);
         _rows[_count++] = value;
     }
     internal void AbortMatched(string reason)
@@ -572,13 +581,13 @@ internal sealed class Benchmark
             _render.Dispose();
             bool restore = _matched != null, complete = reason == "matched schedule complete" || (!restore && reason == "user stop");
             if (_matched?.Running == true)
-                _host.Diagnostic("Benchmark arm " + _matched.Label + " ended: " + reason + ".");
+                _controller.Diagnostic("Benchmark arm " + _matched.Label + " ended: " + reason + ".");
             _matched?.Close(now);
             var arms = _matched;
             _matched = null;
             if (restore)
-                _host.RequestBenchmarkMode(_originalHiZ);
-            Plugin.StopRuntimeMeasurement(_host);
+                RequestBenchmarkMode(_originalHiZ);
+            RuntimeMeasurement.Stop(_controller);
             string file = _outputFile;
             try
             {
@@ -607,13 +616,13 @@ internal sealed class Benchmark
                 _metrics = null;
                 _progressText = "aborted: saving benchmark failed: " + error.Message + "; output " + file + " may be incomplete";
                 _progressExpires = Time.realtimeSinceStartupAsDouble + 10;
-                _host.ReportBenchmarkProgress(_progressText, true);
+                _notice.ReportProgress(_progressText, true);
                 throw;
             }
             _metrics = null;
             _progressText = BenchmarkProgress.Finished(Time.realtimeSinceStartupAsDouble - _captureStarted, file, reason, complete);
             _progressExpires = Time.realtimeSinceStartupAsDouble + 10;
-            _host.ReportBenchmarkProgress(_progressText, true);
+            _notice.ReportProgress(_progressText, true);
         }
         finally
         {
@@ -676,7 +685,7 @@ internal sealed class Benchmark
             text = BenchmarkProgress.Waiting(_matched.Label);
         else
             text = BenchmarkProgress.Matched(_matched.Label, _matched.Ordinal, _matched.Count, _matched.Elapsed(now), _matched.ArmSeconds, _matched.WarmupSeconds);
-        _host.ReportBenchmarkProgress(text, false);
+        _notice.ReportProgress(text, false);
         // Phase notifications are immediate; the IMGUI string refresh stays at most once a second.
         if (now >= _nextProgress)
         {

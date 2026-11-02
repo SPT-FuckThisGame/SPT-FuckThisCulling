@@ -55,12 +55,12 @@ internal sealed partial class VisibilityEngine
 
     private void CaptureShadowPolicy()
     {
-        _preservedShadowMinDiameter = (_preparing || _host.Mode == TestMode.D) ? _host.PreservedShadowMinDiameter?.Value ?? 0f : 0f;
+        _preservedShadowMinDiameter = (_preparing || _host.Mode == TestMode.D) ? _settings.PreservedShadowMinDiameter.Value : 0f;
     }
 
     private bool PreserveEntryShadows(Entry entry)
     {
-        return _host.KeepShadows.Value && PreservedShadowSize(entry);
+        return _settings.KeepShadows.Value && PreservedShadowSize(entry);
     }
 
     private bool PreservedShadowSize(Entry entry)
@@ -140,7 +140,9 @@ internal sealed partial class VisibilityEngine
             }
             group.shadows = new ShadowLodState[source.Shadows.Count];
             int shadowIndex = 0;
-            group.suppressed = source.Suppressed = SuppressShadowGroup(group);
+            bool sourceSuppressed = SuppressShadowGroup(group);
+            group.suppressed = sourceSuppressed;
+            source.SetSuppressed(sourceSuppressed);
             foreach (var renderer in source.Shadows)
             {
                 if (!shadows.TryGetValue(renderer, out var state))
@@ -174,7 +176,7 @@ internal sealed partial class VisibilityEngine
     private bool SuppressShadowGroup(ShadowGroupState group)
     {
         return group.linked > 0 && group.visible == 0 &&
-            (!_host.KeepShadows.Value || group.preservedSizes == 0);
+            (!_settings.KeepShadows.Value || group.preservedSizes == 0);
     }
 
     private System.Collections.IEnumerator PrepareSiblingShadowGroups()
@@ -377,7 +379,7 @@ internal sealed partial class VisibilityEngine
         Metrics?.Add(RuntimeMetrics.Counter.ShadowGroupFanout, group.shadows.Length);
         group.suppressed = hide;
         if (group.source != null)
-            group.source.Suppressed = hide;
+            group.source.SetSuppressed(hide);
         for (int j = 0; j < group.shadows.Length; j++)
         {
             var state = group.shadows[j];
@@ -423,6 +425,7 @@ internal sealed partial class VisibilityEngine
             if (renderer != null && !renderer.enabled)
             {
                 renderer.enabled = true;
+                NativeWriteTrace.Record(renderer, NativeWriteTrace.RendererEnabled, 1);
                 CountShadowWrite();
             }
         }
@@ -475,6 +478,7 @@ internal sealed partial class VisibilityEngine
                 else if (renderer.enabled)
                 {
                     renderer.enabled = false;
+                    NativeWriteTrace.Record(renderer, NativeWriteTrace.RendererEnabled, 0);
                     SetShadowDisabledByUs(state, true);
                     CountShadowWrite();
                 }
@@ -483,6 +487,7 @@ internal sealed partial class VisibilityEngine
             if (!renderer.forceRenderingOff)
             {
                 renderer.forceRenderingOff = true;
+                NativeWriteTrace.Record(renderer, NativeWriteTrace.ForceRenderingOff, 1);
                 CountShadowWrite();
             }
             // An external writer now exists for a renderer we disabled: hand enabled back, keep the force-off path.
@@ -492,6 +497,7 @@ internal sealed partial class VisibilityEngine
                 if (!renderer.enabled)
                 {
                     renderer.enabled = true;
+                    NativeWriteTrace.Record(renderer, NativeWriteTrace.RendererEnabled, 1);
                     CountShadowWrite();
                 }
             }
@@ -505,6 +511,7 @@ internal sealed partial class VisibilityEngine
         if (renderer.forceRenderingOff)
         {
             renderer.forceRenderingOff = false;
+            NativeWriteTrace.Record(renderer, NativeWriteTrace.ForceRenderingOff, 0);
             CountShadowWrite();
         }
         bool wasDisabledByUs = state.disabledByUs;
@@ -513,6 +520,7 @@ internal sealed partial class VisibilityEngine
         if ((wasDisabledByUs || !state.sibling) && !renderer.enabled)
         {
             renderer.enabled = true;
+            NativeWriteTrace.Record(renderer, NativeWriteTrace.RendererEnabled, 1);
             CountShadowWrite();
         }
     }

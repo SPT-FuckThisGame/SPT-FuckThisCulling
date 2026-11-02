@@ -2,7 +2,7 @@
 .SYNOPSIS
 Runs the portable regression snippets strictly serially through an existing Editor bridge.
 .DESCRIPTION
-Default: all 48 safe fixtures in paused Edit mode (including the CPU-only optic camera regression).
+Default: all 50 safe fixtures in paused Edit mode (including the CPU-only optic camera regression).
 Use an exclusive Editor/GPU lane with
 D3D11, compute/async-readback support, no competing bundle/capture, and a current Release DLL.
 -Include safe,asset,playmode selects groups; the two Include*Fixtures switches add groups.
@@ -13,7 +13,8 @@ builds, installs, or changes these prerequisites. Run Edit and Play groups separ
 -Filter accepts fixture names (with or without .cs); names are exact, case-insensitive.
 A GPU status companion always runs immediately after submission, before any other fixture;
 pending status is polled at most StatusPollAttempts times. Submission alone never passes.
--Baseline is optional independent input for RuntimeMetricsEngineFixture; current DLL by default.
+-Baseline is optional independent input for RuntimeMetricsEngineFixture and RefactorEquivalenceFixture; current DLL by default
+(RefactorEquivalenceFixture then fails its frozen-receipt check, so pass artifacts/baseline/aac2d6a/FuckThisCulling.dll).
 #>
 [CmdletBinding()]
 param(
@@ -78,10 +79,12 @@ PcRetainedDetailsFixture|safe|PC_RETAINED_DETAILS_FIXTURE_PASS|
 PcUncertainFollowFixture|safe|PC_UNCERTAIN_FOLLOW_FIXTURE_PASS|
 RuntimeMetricsEngineFixture|safe|RUNTIME_METRICS_ENGINE_PASS|
 RuntimeMetricsRecorderFixture|safe|RUNTIME_METRICS_RECORDER_PASS|
+RefactorEquivalenceFixture|safe|REFACTOR_EQUIVALENCE_PASS|
 MatchedBenchmarkFixture|safe|MATCHED_BENCHMARK_PASS|
 ShadowPolicyCpuFixture|safe|SHADOW_POLICY_CPU_PASS|
 SiblingShadowCpuFixture|asset|SIBLING_SHADOW_CPU_PASS|
 SmallObjectGpuFixture|safe|status=PASS|SmallObjectGpuStatus
+SuppressionOrderFixture|safe|SUPPRESSION_ORDER_PASS|
 StagedEngineNativeFixture|safe|STAGED_ENGINE_NATIVE_PASS|
 StartupPreparationFixture|asset|STARTUP_PREPARATION_FIXTURE_PASS|
 StartupVisibilityCpuFixture|safe|STARTUP_VISIBILITY_CPU_PASS|

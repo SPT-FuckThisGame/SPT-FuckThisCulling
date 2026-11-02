@@ -2,6 +2,7 @@
 // No GameObjects, rendering, GPU dispatch, scene stepping or game singletons.
 // Build Release first. Each invocation creates a unique artifact directory; nothing historical is replaced.
 const string root="@@REPO@@";
+@@FIXTURE_KIT@@
 const BindingFlags instance=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
 const BindingFlags statics=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
 string dll="@@BIN@@/FuckThisCulling.dll";
@@ -19,12 +20,12 @@ byte[] image=System.IO.File.ReadAllBytes(dll);string dllHash=Hash(image);
 var assembly=Assembly.Load(image);
 var debugAttribute=assembly.GetCustomAttributes(typeof(System.Diagnostics.DebuggableAttribute),false).Cast<System.Diagnostics.DebuggableAttribute>().FirstOrDefault();
 Check(debugAttribute==null||!debugAttribute.IsJITOptimizerDisabled,"verified Release image is not a JIT-optimization-disabled debug build");
-var plugin=assembly.GetType("FuckThisCulling.Plugin",true);
+var measurement=assembly.GetType("FuckThisCulling.Diagnostics.RuntimeMeasurement",true);
 var metrics=assembly.GetType("FuckThisCulling.Diagnostics.RuntimeMetrics",true);
 var engineType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
 var counterType=metrics.GetNestedType("Counter",BindingFlags.Public|BindingFlags.NonPublic);
 Check(counterType!=null,"recorder counter contract exists");
-var active=plugin.GetField("ActiveRuntimeMeasurement",statics);
+var active=measurement.GetProperty("Active",statics);
 Check(active!=null&&active.GetValue(null)==null,"do not disturb another active capture");
 // Compile reflection adapters once. All timeline operations below call the actual
 // recorder through bound delegates, not repeated MethodInfo.Invoke or a model recorder.
@@ -40,9 +41,9 @@ Delegate Bind(MethodInfo method,Type delegateType)
     if(signature.ReturnType!=typeof(void))call=System.Linq.Expressions.Expression.Convert(call,signature.ReturnType);
     return System.Linq.Expressions.Expression.Lambda(delegateType,call,args).Compile();
 }
-var start=(Func<string,string,object,object>)Bind(plugin.GetMethod("StartRuntimeMeasurement",statics),typeof(Func<string,string,object,object>));
-var sample=(Func<int,int,object,double,int>)Bind(plugin.GetMethod("SampleRuntimeMeasurement",statics),typeof(Func<int,int,object,double,int>));
-var stop=(Func<object,string>)Bind(plugin.GetMethod("StopRuntimeMeasurement",statics),typeof(Func<object,string>));
+var start=(Func<string,string,object,object>)Bind(measurement.GetMethod("Start",statics),typeof(Func<string,string,object,object>));
+var sample=(Func<int,int,object,double,int>)Bind(measurement.GetMethod("Sample",statics),typeof(Func<int,int,object,double,int>));
+var stop=(Func<object,string>)Bind(measurement.GetMethod("Stop",statics),typeof(Func<object,string>));
 var add=(Action<object,int,long>)Bind(metrics.GetMethod("Add",instance),typeof(Action<object,int,long>));
 var duration=(Action<object,int,double>)Bind(metrics.GetMethod("Duration",instance),typeof(Action<object,int,double>));
 var callback=(Func<object,bool>)Bind(metrics.GetMethod("CallbackThread",instance),typeof(Func<object,bool>));
@@ -123,8 +124,10 @@ try
         Check(renderWait(render)=="unavailable","unavailable metadata remains explicit after disposal");
     }
     finally{renderDispose(render);}
-    var engineA=System.Runtime.Serialization.FormatterServices.GetUninitializedObject(engineType);
-    var engineB=System.Runtime.Serialization.FormatterServices.GetUninitializedObject(engineType);
+    // Bare owner tokens for the recorder's engine-attach path; attaching snapshots the audit budget, which the engine reads from its settings.
+    var auditSettings=KitSettings(assembly);
+    var engineA=KitEmpty(engineType);KitSet(engineA,"_settings",auditSettings);
+    var engineB=KitEmpty(engineType);KitSet(engineB,"_settings",auditSettings);
     string first=run+"/timeline.csv";
     owned=start(first,provenance,null);var session=owned;
     Check(count(session)==0,"new session has no implicit baseline sample");

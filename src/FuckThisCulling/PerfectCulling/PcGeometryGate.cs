@@ -6,17 +6,19 @@ using System.Linq.Expressions;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using FuckThisCulling.Diagnostics;
 using FuckThisCulling.Engine;
 using Koenigz.PerfectCulling;
 using Koenigz.PerfectCulling.EFT;
 using Unity.Jobs;
 using UnityEngine;
 using UnityEngine.Rendering;
+using RetainedSource = FuckThisCulling.PerfectCulling.PcRetainedDetails.RetainedSource;
 
 namespace FuckThisCulling.PerfectCulling;
 
 // Main-thread only. The caller must restore its own HiZ flags before any gate transition.
-internal sealed partial class PcGeometryGate
+internal sealed class PcGeometryGate
 {
     internal readonly HashSet<Renderer> Owned = new HashSet<Renderer>();
     internal readonly HashSet<Renderer> Proxies = new HashSet<Renderer>();
@@ -28,32 +30,64 @@ internal sealed partial class PcGeometryGate
     internal string CensusHandoffOutcome(Renderer renderer) => renderer != null && _handoffOutcomes.TryGetValue(renderer, out string outcome) ? outcome : "none";
     internal bool HasCensusHandoffHistory => _handoffOutcomes.Count != 0;
     internal void ClearCensusHandoffHistory() => _handoffOutcomes.Clear();
-    private void RecordHandoffOutcome(Renderer renderer, string outcome)
+    internal void RecordHandoffOutcome(Renderer renderer, string outcome)
     {
         // Runtime transitions can update existing seeds only, never grow the map.
         if (renderer != null && _handoffOutcomes.ContainsKey(renderer))
             _handoffOutcomes[renderer] = outcome;
     }
-    // Engine DisabledLods hooks (bound by VisibilityEngine, null otherwise). A disabled LODGroup draws every level of any drawable member, so
-    // DetailDrawable runs BEFORE every gate write that stops holding a detail hidden or makes it drawable, DetailHidden AFTER a gate hide,
-    // and AllDetailsDrawable before Restore writes the exact baselines. They never fail the gate: the engine side is exception-contained.
-    internal Action<Renderer> DetailHidden;
-    internal Action<Renderer> DetailDrawable;
-    internal Action AllDetailsDrawable;
+    // Engine DisabledLods observer (IPcGateHoldObserver) and the retained-detail log sink; bound and cleared together, null otherwise.
+    private IPcGateHoldObserver _holdObserver;
+    private Action<string> _retainedLog;
+    internal IPcGateHoldObserver HoldObserver => _holdObserver;
+    internal void BindHoldObserver(IPcGateHoldObserver observer, Action<string> retainedLog)
+    {
+        _holdObserver = observer;
+        _retainedLog = retainedLog;
+    }
+    // Clears both only while `expected` is still the bound observer: a newer owner's binding survives the older owner's teardown.
+    internal void UnbindHoldObserver(IPcGateHoldObserver expected)
+    {
+        if (expected == null || !ReferenceEquals(_holdObserver, expected))
+            return;
+        _holdObserver = null;
+        _retainedLog = null;
+    }
+    // Observers and log sinks never throw into the gate or its callers (including native workers).
+    internal void SafeLog(string message)
+    {
+        try
+        {
+            _retainedLog?.Invoke(message);
+        }
+        catch (Exception error)
+        {
+            Log.InfoOnce("pc-gate-log-sink", "PC gate log sink threw " + error.GetType().Name + "; the failing message was dropped.");
+        }
+    }
+
+    internal PcRetainedDetails Retained { get; }
+    internal PcLightEligibility Lights { get; }
+    internal PcLodGroupOwnership LodGroups { get; }
+    internal PcGeometryGate()
+    {
+        Retained = new PcRetainedDetails(this);
+        Lights = new PcLightEligibility(this);
+        LodGroups = new PcLodGroupOwnership();
+    }
 
     internal sealed class ShadowLodGroup
     {
         internal readonly HashSet<Renderer> Details = new HashSet<Renderer>();
         internal readonly HashSet<Renderer> Shadows = new HashSet<Renderer>();
         internal bool SwitcherChildren;
-        internal bool Suppressed;
+        internal bool Suppressed { get; private set; }
+        internal void SetSuppressed(bool value) => Suppressed = value;
     }
     internal bool IsOff => _snapshot != null;
     private string _status = "PC geometry gate not discovered";
-    internal string Status { get => _status + RetainedStatus + LightStatus; private set => _status = value; }
+    internal string Status { get => _status + Retained.RetainedStatus + Lights.LightStatus; private set => _status = value; }
 
-    private const BindingFlags Fields = BindingFlags.Public | BindingFlags.NonPublic |
-                                        BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
     private readonly HashSet<Renderer> _details = new HashSet<Renderer>();
     // Renderers with enabled writers other than PC bake groups/FTC (windows manager, culling-object toggles,
     // GPU instancing). Hiding them with enabled=false would fight those writers, so they keep forceRenderingOff.
@@ -76,8 +110,8 @@ internal sealed partial class PcGeometryGate
     {
         if (camera == null || ReferenceEquals(camera, _decodeCamera))
             return;
-        _dynamicGrid.Observe();
-        var layout = _preparedLayout ?? new Layout();
+        PcDecodeObserver.Observe(this);
+        var layout = _preparedLayout ?? new PcLayout();
         RefreshPreparedWriters();
         var samplers = _preparedSamplers ?? Resources.FindObjectsOfTypeAll<PerfectCullingCrossSceneSampler>();
         foreach (var sampler in samplers)
@@ -89,7 +123,7 @@ internal sealed partial class PcGeometryGate
         _decodeCamera = camera;
         _seedWaitStart = double.NaN;
         _desiredSeedRequested = false;
-        PcDynamicGridPassthrough.NewObserver();
+        PcDecodeObserver.NewObserver();
         // A stationary spawn camera may already have selected this cell before observation began.
         // Invalidate only the native cell cache: its next ordinary job must decode it again.
         PerfectCullingCrossSceneSampler.SetCullingCellLocked(null);
@@ -97,14 +131,14 @@ internal sealed partial class PcGeometryGate
 
     // Completed desired decode gets this long to become ready (startup seed wait, retained details, uncertain followers, lights)
     // before the gate fails open to the applied/native state. Per-frame step budgets stay separate.
-    private const double ReadinessTimeout = 5d;
+    internal const double ReadinessTimeout = 5d;
     internal static bool SeedWaitDecision(bool ready, double waited) => ready || waited >= ReadinessTimeout;
     internal bool SeedReady(double now, Camera camera, double windowStart)
     {
         if (double.IsNaN(_seedWaitStart))
             _seedWaitStart = double.IsNaN(windowStart) ? now : windowStart;
         _seedWaited = Math.Max(0d, now - _seedWaitStart);
-        bool decoded = PcDynamicGridPassthrough.DesiredReadyAt(camera.transform.position, out _seedDecodeGeneration, out _seedCell, out _seedFallback);
+        bool decoded = PcDecodeObserver.DesiredReadyAt(camera.transform.position, out _seedDecodeGeneration, out _seedCell, out _seedFallback);
         bool ready = ReferenceEquals(camera, _decodeCamera) && decoded;
         if (!ReferenceEquals(camera, _decodeCamera))
             _seedFallback = "gameplay camera not active";
@@ -114,7 +148,7 @@ internal sealed partial class PcGeometryGate
                 if (!SceneObject(component) || !component.AllowAdaptiveGridMapping)
                     continue;
                 lock (_preparedLayout.VisibilityLock.GetValue(component))
-                    if (!PcDynamicGridPassthrough.GroupDecoded(component, _preparedLayout.GroupCounterAccessor(component)))
+                    if (!PcDecodeObserver.GroupDecoded(component, _preparedLayout.GroupCounterAccessor(component)))
                     {
                         ready = false;
                         _seedFallback = "cross-scene group has no matching completed decode";
@@ -125,9 +159,8 @@ internal sealed partial class PcGeometryGate
         return SeedWaitDecision(ready, _seedWaited);
     }
     private Snapshot _snapshot;
-    private readonly PcDynamicGridPassthrough _dynamicGrid = new PcDynamicGridPassthrough();
     private Snapshot _preparedSnapshot;
-    private Layout _preparedLayout;
+    private PcLayout _preparedLayout;
     private PerfectCullingCamera[] _preparedCameras;
     private PerfectCullingCrossSceneSampler[] _preparedSamplers;
     private PerfectCullingCrossSceneGroup[] _preparedComponents;
@@ -246,7 +279,7 @@ internal sealed partial class PcGeometryGate
         _decodeCamera = null;
         _seedWaitStart = double.NaN;
         _desiredSeedRequested = _useDesiredSeed = false;
-        _dynamicGrid.StopObserving();
+        PcDecodeObserver.StopObserving(this);
         MapGroups.Clear();
         _preparedSnapshot = null;
         _startupHidden.Clear();
@@ -261,7 +294,7 @@ internal sealed partial class PcGeometryGate
         _preparedLights.TrimExcess();
     }
 
-    private struct Flags
+    internal struct Flags
     {
         internal bool Enabled;
         internal bool Forced;
@@ -269,7 +302,7 @@ internal sealed partial class PcGeometryGate
         internal bool ShadowCaptured;
     }
 
-    private sealed class Snapshot
+    internal sealed class Snapshot
     {
         internal readonly Dictionary<Behaviour, bool> Writers;
         internal readonly Dictionary<Renderer, Flags> Renderers;
@@ -289,39 +322,6 @@ internal sealed partial class PcGeometryGate
         }
     }
 
-    private static class NativeLightLayout
-    {
-        internal static readonly FieldInfo Worker = RequireField(typeof(CullingObject), "_setComponentsEnabledWorker", typeof(IEnumerator));
-    }
-
-    private sealed class Layout
-    {
-        internal readonly FieldInfo Threads = RequireField(typeof(PerfectCullingCrossSceneSampler), "_workThreads", typeof(Thread[]));
-        internal readonly FieldInfo AdaptiveTask = RequireField(typeof(PerfectCullingCrossSceneSampler), "_adaptiveGridUpdateTask", typeof(Task));
-        internal readonly FieldInfo CameraJob = RequireField(typeof(PerfectCullingCamera), "lastJobHandle", typeof(JobHandle?));
-        internal readonly FieldInfo WorkerJob = RequireField(typeof(PerfectCullingCrossSceneSampler), "_lastWorkerJob", typeof(JobHandle?));
-        internal readonly FieldInfo RecomputeJob = RequireField(typeof(PerfectCullingCrossSceneSampler), "_recomputeVisibilityJobHandle", typeof(JobHandle));
-        internal readonly FieldInfo Content = RequireField(typeof(PerfectCullingCrossSceneSampler), "_cullingGridContentSwitcher", typeof(CullingGridContentSwitcher), true);
-        internal readonly FieldInfo DynamicJob = RequireField(typeof(CullingGridContentSwitcher), "_dynamicVisibilityUpdateJobHandle", typeof(JobHandle));
-        internal readonly FieldInfo StaticJob = RequireField(typeof(CullingGridContentSwitcher), "_staticVisibilityJobUpdateHandle", typeof(JobHandle));
-        internal readonly FieldInfo SwitcherRenderers = RequireField(typeof(ScreenDistanceSwitcher), "_runtimeRenderers", typeof(Renderer[]));
-        internal readonly FieldInfo SwitcherDelegates = RequireField(typeof(ScreenDistanceSwitcher), "_runtimeDelegates", typeof(IBakedLODDelegate[]));
-        internal readonly FieldInfo GroupCounter = RequireField(typeof(PerfectCullingCrossSceneGroup), "int_0", typeof(int));
-        internal readonly FieldInfo VisibilityLock = RequireField(typeof(PerfectCullingCrossSceneGroup), "lockUpdateVisibilityQueues", typeof(object));
-        private Func<PerfectCullingCrossSceneGroup, int> _groupCounterAccessor;
-        // Compiled lazily, once per Layout. PrepareTopology builds a new Layout for every TopologyGeneration, so the accessor never
-        // outlives it. FieldInfo.GetValue would box an Int32 per read.
-        internal Func<PerfectCullingCrossSceneGroup, int> GroupCounterAccessor => _groupCounterAccessor ??= CompileGroupCounter(GroupCounter);
-
-        internal Layout()
-        {
-            // A new job/thread/task field means this gate no longer proves all writers are drained.
-            RequireWorkerLayout(typeof(PerfectCullingCamera), CameraJob);
-            RequireWorkerLayout(typeof(PerfectCullingCrossSceneSampler), Threads, AdaptiveTask, WorkerJob, RecomputeJob);
-            RequireWorkerLayout(typeof(CullingGridContentSwitcher), DynamicJob, StaticJob);
-        }
-    }
-
     internal static bool SceneObject(Component component)
     {
         return component != null && component.gameObject.scene.IsValid() && component.gameObject.scene.isLoaded;
@@ -337,7 +337,7 @@ internal sealed partial class PcGeometryGate
 
     // One live read of a bake membership shared by retained details (label "retained") and light eligibility ("light").
     // False is a transient decode miss (a replacement decode is in flight); a lost membership throws so the caller fails open.
-    private static bool TryGroupVisible(PerfectCullingCrossSceneGroup component, PerfectCullingBakeGroup group, object syncRoot,
+    internal static bool TryGroupVisible(PerfectCullingCrossSceneGroup component, PerfectCullingBakeGroup group, object syncRoot,
         Func<PerfectCullingCrossSceneGroup, int> counterOf, string label, out bool visible)
     {
         if (!SceneObject(component) || group == null || syncRoot == null)
@@ -347,7 +347,7 @@ internal sealed partial class PcGeometryGate
             int counter = counterOf(component);
             // DecodePrefix invalidates GroupDecoded before callbacks update the live counters.
             // A replacement decode is transient, not a lost-membership/ownership error.
-            if (component.AllowAdaptiveGridMapping && !PcDynamicGridPassthrough.GroupDecoded(component, counter))
+            if (component.AllowAdaptiveGridMapping && !PcDecodeObserver.GroupDecoded(component, counter))
             {
                 visible = false;
                 return false;
@@ -358,34 +358,14 @@ internal sealed partial class PcGeometryGate
     }
 
 
-    private static FieldInfo RequireField(Type type, string name, Type valueType, bool isStatic = false)
-    {
-        var field = type.GetField(name, Fields);
-        if (field == null || field.FieldType != valueType || field.IsStatic != isStatic)
-            throw new NotSupportedException("Unsupported PC layout: " + type.FullName + "." + name);
-        return field;
-    }
-
-    private static void RequireWorkerLayout(Type type, params FieldInfo[] expected)
-    {
-        foreach (var field in type.GetFields(Fields))
-        {
-            var t = field.FieldType;
-            bool worker = t == typeof(JobHandle) || t == typeof(JobHandle?) ||
-                          typeof(Task).IsAssignableFrom(t) || t == typeof(Thread) || t == typeof(Thread[]);
-            if (worker && !expected.Contains(field))
-                throw new NotSupportedException("Unknown PC worker field: " + type.FullName + "." + field.Name);
-        }
-    }
-
-    private void Collect(PerfectCullingCrossSceneGroup[] groups, ScreenDistanceSwitcher[] switchers, Layout layout)
+    private void Collect(PerfectCullingCrossSceneGroup[] groups, ScreenDistanceSwitcher[] switchers, PcLayout layout)
     {
         var work = CollectSteps(groups, switchers, layout);
         while (work.MoveNext())
         { }
     }
 
-    private IEnumerator CollectSteps(PerfectCullingCrossSceneGroup[] groups, ScreenDistanceSwitcher[] switchers, Layout layout)
+    private IEnumerator CollectSteps(PerfectCullingCrossSceneGroup[] groups, ScreenDistanceSwitcher[] switchers, PcLayout layout)
     {
         Owned.Clear();
         Proxies.Clear();
@@ -538,7 +518,16 @@ internal sealed partial class PcGeometryGate
     internal bool HasExternalEnabledWriter(Renderer renderer) => renderer != null && _externalEnabledWriters.Contains(renderer);
     // LODGroups written by PC static cells are a separate ownership boundary; hidden-LOD disabling never touches them.
     // The set is captured by CaptureLodGroupsSteps (handoff Snapshot phase); see VisibilityEngine.ResolveDisabledLod for the ordering contract.
-    internal bool IsPcLodGroup(LODGroup group) => group != null && _lodGroupOriginals.ContainsKey(group);
+    internal bool IsPcLodGroup(LODGroup group) => group != null && LodGroups.IsCaptured(group);
+    internal bool IsPcDetail(Renderer renderer) => renderer != null && _details.Contains(renderer);
+
+    // The prepared topology and handoff state the sub-owners read. Writes stay on the gate.
+    internal Snapshot CurrentSnapshot => _snapshot;
+    internal PcLayout PreparedLayout => _preparedLayout;
+    internal PerfectCullingCrossSceneGroup[] PreparedComponents => _preparedComponents;
+    internal ScreenDistanceSwitcher[] PreparedSwitchers => _preparedSwitchers;
+    internal bool UseDesiredSeed => _useDesiredSeed;
+    internal Camera DecodeCamera => _decodeCamera;
 
     private static Type _gpuInstancerPrefabType;
     private static Type GpuInstancerPrefabType()
@@ -643,13 +632,13 @@ internal sealed partial class PcGeometryGate
     {
         // During handoff retain the original snapshot; only membership/writer cursors change.
         if (_snapshot != null)
-            FailOpenLights("PC topology changed");
+            Lights.FailOpenLights("PC topology changed");
         var previousOwned = _snapshot != null ? new HashSet<Renderer>(Owned) : null;
         _preparedGeneration = -1;
         int generation = TopologyGeneration;
-        _preparedLayout = new Layout();
+        _preparedLayout = new PcLayout();
         yield return null;
-        _ = NativeLightLayout.Worker;
+        _ = PcLayout.NativeLightLayout.Worker;
         yield return null;
         _preparedWriterGeneration = WriterGeneration;
         _preparedCameras = Resources.FindObjectsOfTypeAll<PerfectCullingCamera>();
@@ -672,11 +661,16 @@ internal sealed partial class PcGeometryGate
             {
                 if (renderer != null && !Owned.Contains(renderer) && _snapshot.Renderers.TryGetValue(renderer, out var original))
                 {
-                    DetailDrawable?.Invoke(renderer);
+                    _holdObserver?.DetailDrawable(renderer);
                     renderer.enabled = original.Enabled;
+                    NativeWriteTrace.Record(renderer, NativeWriteTrace.RendererEnabled, original.Enabled ? 1 : 0);
                     renderer.forceRenderingOff = original.Forced;
+                    NativeWriteTrace.Record(renderer, NativeWriteTrace.ForceRenderingOff, original.Forced ? 1 : 0);
                     if (original.ShadowCaptured)
+                    {
                         renderer.shadowCastingMode = original.Shadow;
+                        NativeWriteTrace.Record(renderer, NativeWriteTrace.ShadowCastingMode, (int)original.Shadow);
+                    }
                     _startupHidden.Remove(renderer);
                 }
                 yield return null;
@@ -707,13 +701,13 @@ internal sealed partial class PcGeometryGate
             if (pair.Key != null)
             {
                 saved.WrittenLights.Add(pair.Key);
-                DrainNativeLightWorker(pair.Key, NativeLightLayout.Worker);
+                DrainNativeLightWorker(pair.Key, PcLayout.NativeLightLayout.Worker);
             }
     }
 
-    private static void SettleLightAutocull(CullingObject light, bool visible)
+    internal static void SettleLightAutocull(CullingObject light, bool visible)
     {
-        var field = NativeLightLayout.Worker;
+        var field = PcLayout.NativeLightLayout.Worker;
         for (int attempt = 0; light != null; attempt++)
         {
             if (attempt >= 64)
@@ -791,11 +785,17 @@ internal sealed partial class PcGeometryGate
     private void ClearHideFlags(Renderer renderer)
     {
         if (!renderer.enabled || renderer.forceRenderingOff)
-            DetailDrawable?.Invoke(renderer);
+            _holdObserver?.DetailDrawable(renderer);
         if (!renderer.enabled)
+        {
             renderer.enabled = true;
+            NativeWriteTrace.Record(renderer, NativeWriteTrace.RendererEnabled, 1);
+        }
         if (renderer.forceRenderingOff)
+        {
             renderer.forceRenderingOff = false;
+            NativeWriteTrace.Record(renderer, NativeWriteTrace.ForceRenderingOff, 0);
+        }
     }
 
     private static int CountSceneObjects(Component[] components)
@@ -820,7 +820,7 @@ internal sealed partial class PcGeometryGate
             if (renderer != null)
             {
                 if (_useDesiredSeed)
-                    RetainDetail(renderer);
+                    Retained.RetainDetail(renderer);
                 else
                 {
                     // Applied-flags fallback has no certified native desired state:
@@ -832,7 +832,7 @@ internal sealed partial class PcGeometryGate
             yield return null;
         }
         _startupHidden.Clear();
-        PrepareRetainedSources();
+        Retained.PrepareRetainedSources();
     }
 
     internal void BeginHandoff()
@@ -878,21 +878,21 @@ internal sealed partial class PcGeometryGate
             if (SceneObject(writer) && !saved.Writers.ContainsKey(writer))
                 saved.Writers.Add(writer, writer.enabled);
         _snapshot = saved;
-        ResetRetainedBoundary();
-        ResetLightEligibility();
+        Retained.ResetRetainedBoundary();
+        Lights.ResetLightEligibility();
         _handoffOutcomes.Clear();
         _handoffOutcomes.EnsureCapacity(_details.Count);
         _activeGate = this;
         try
         {
             PauseDrain(saved, cameras, samplers, layout);
-            SafeLog("PC static cell inventory at D handoff: pc_static_cells=" + CensusStaticCells());
-            _dynamicGrid.Engage();
+            SafeLog("PC static cell inventory at D handoff: pc_static_cells=" + PcLodGroupOwnership.CensusStaticCells());
+            PcWriterSuppression.Engage(this);
             _useDesiredSeed = _desiredSeedRequested && _decodeCamera != null &&
-                PcDynamicGridPassthrough.DesiredReadyAt(_decodeCamera.transform.position, out _seedDecodeGeneration, out _seedCell, out _seedFallback);
+                PcDecodeObserver.DesiredReadyAt(_decodeCamera.transform.position, out _seedDecodeGeneration, out _seedCell, out _seedFallback);
             CaptureDesiredVisibility(components, switchers, layout);
             Log.Debug("PC dynamic grid kept live for observed players/bots: samplers=" + CountSceneObjects(samplers) +
-                ", cameras=" + CountSceneObjects(cameras) + ", suppressed static writers=[" + PcDynamicGridPassthrough.SuppressedWriters + "]");
+                ", cameras=" + CountSceneObjects(cameras) + ", suppressed static writers=[" + PcWriterSuppression.SuppressedWriters + "]");
         }
         catch
         {
@@ -901,7 +901,7 @@ internal sealed partial class PcGeometryGate
         }
     }
 
-    private static void PauseDrain(Snapshot saved, PerfectCullingCamera[] cameras, PerfectCullingCrossSceneSampler[] samplers, Layout layout)
+    private static void PauseDrain(Snapshot saved, PerfectCullingCamera[] cameras, PerfectCullingCrossSceneSampler[] samplers, PcLayout layout)
     {
         // Keep camera membership/callbacks, observation points and sampler Update/LateUpdate alive.
         // Main-thread transitions cannot submit new jobs while these existing jobs are drained.
@@ -937,14 +937,10 @@ internal sealed partial class PcGeometryGate
     {
         if (renderer == null || !_details.Contains(renderer))
             return;
-        if (_buildingRetainedSources)
-        {
-            if (_retainedDetails.TryGetValue(renderer, out var retained))
-                retained.Sources.Add(source);
-            AddFollowSource(renderer, source);
-        }
+        if (Retained.BuildingSources)
+            Retained.AddMembershipSource(renderer, source);
         // Membership-only capture (retained/follower sources) must never rewrite the seed's desired map or counters.
-        if (_buildingRetainedSources)
+        if (Retained.BuildingSources)
             return;
         if (_desiredVisibility.TryGetValue(renderer, out bool previous))
         {
@@ -967,9 +963,9 @@ internal sealed partial class PcGeometryGate
                 AddDesiredMembership(renderer, visible, bakeGroup, source);
     }
 
-    private void CaptureDesiredVisibility(PerfectCullingCrossSceneGroup[] components, ScreenDistanceSwitcher[] switchers, Layout layout)
+    internal void CaptureDesiredVisibility(PerfectCullingCrossSceneGroup[] components, ScreenDistanceSwitcher[] switchers, PcLayout layout)
     {
-        if (!_buildingRetainedSources)
+        if (!Retained.BuildingSources)
         {
             _desiredVisibility.Clear();
             _seedSharedMixed.Clear();
@@ -982,10 +978,10 @@ internal sealed partial class PcGeometryGate
             lock (layout.VisibilityLock.GetValue(component))
             {
                 int counter = layout.GroupCounterAccessor(component);
-                if (component.AllowAdaptiveGridMapping && (_buildingRetainedSources || _useDesiredSeed) && !PcDynamicGridPassthrough.GroupDecoded(component, counter))
+                if (component.AllowAdaptiveGridMapping && (Retained.BuildingSources || _useDesiredSeed) && !PcDecodeObserver.GroupDecoded(component, counter))
                 {
-                    if (_buildingRetainedSources)
-                        _membershipUndecoded = true;
+                    if (Retained.BuildingSources)
+                        Retained.MarkMembershipUndecoded();
                     else
                     {
                         _useDesiredSeed = false;
@@ -997,7 +993,7 @@ internal sealed partial class PcGeometryGate
                     if (group == null)
                         continue;
                     bool visible = group.updateCounter == counter;
-                    if (!_buildingRetainedSources)
+                    if (!Retained.BuildingSources)
                     {
                         _seedGroupsTotal++;
                         if (visible)
@@ -1031,7 +1027,7 @@ internal sealed partial class PcGeometryGate
         }
         // Content-switcher static entries carry eligibility independently of the bake-group queues.
         // A null native list_0 (before PrepareStaticContent and after Dispose) walks as empty; UpdateStaticObjects skips it too.
-        foreach (var cell in StaticCellWalk.Open())
+        foreach (var cell in PcLodGroupOwnership.StaticCellWalk.Open())
             foreach (var lodGroup in cell._lodGroups)
                 if (SceneObject(lodGroup))
                     foreach (var lod in lodGroup.GetLODs())
@@ -1043,7 +1039,7 @@ internal sealed partial class PcGeometryGate
     {
         if (!_useDesiredSeed)
             return;
-        if (_decodeCamera != null && !PcDynamicGridPassthrough.DesiredReadyAt(_decodeCamera.transform.position, out _seedDecodeGeneration, out _seedCell, out _seedFallback))
+        if (_decodeCamera != null && !PcDecodeObserver.DesiredReadyAt(_decodeCamera.transform.position, out _seedDecodeGeneration, out _seedCell, out _seedFallback))
         {
             _useDesiredSeed = false;
             return;
@@ -1052,7 +1048,7 @@ internal sealed partial class PcGeometryGate
     }
 
     private void HandoffGeometry(Snapshot saved, PerfectCullingCrossSceneGroup[] components,
-        ScreenDistanceSwitcher[] switchers, Layout layout, bool keepVisibility)
+        ScreenDistanceSwitcher[] switchers, PcLayout layout, bool keepVisibility)
     {
         // Fixture callers may provide their own arrays; runtime reuses prepared topology.
         if (ReferenceEquals(components, _preparedComponents))
@@ -1065,8 +1061,8 @@ internal sealed partial class PcGeometryGate
         var snapshotWork = SnapshotGeometrySteps(saved);
         while (snapshotWork.MoveNext())
         { }
-        PrepareLightEligibility(components, layout, saved);
-        Lights(saved);
+        Lights.PrepareLightEligibility(components, layout, saved);
+        DrainAndValidateLights(saved);
         ReconcileGeometry(saved, keepVisibility);
     }
 
@@ -1088,7 +1084,7 @@ internal sealed partial class PcGeometryGate
     internal IEnumerator SnapshotSteps() => SnapshotGeometrySteps(_snapshot);
     private IEnumerator SnapshotGeometrySteps(Snapshot saved)
     {
-        var lods = CaptureLodGroupsSteps();
+        var lods = LodGroups.CaptureLodGroupsSteps();
         while (lods.MoveNext())
             yield return null;
         foreach (var group in _preparedGroups)
@@ -1129,7 +1125,7 @@ internal sealed partial class PcGeometryGate
     internal IEnumerator LightSteps()
     {
         var saved = _snapshot;
-        PrepareLightEligibility(_preparedComponents, _preparedLayout, saved);
+        Lights.PrepareLightEligibility(_preparedComponents, _preparedLayout, saved);
         foreach (var pair in saved.LightAutocull)
         {
             var light = pair.Key;
@@ -1140,7 +1136,7 @@ internal sealed partial class PcGeometryGate
             }
             saved.WrittenLights.Add(light);
             // Drain existing/replacement native continuations, but never release eligibility.
-            var work = DrainNativeLightWorkerSteps(light, NativeLightLayout.Worker);
+            var work = DrainNativeLightWorkerSteps(light, PcLayout.NativeLightLayout.Worker);
             try
             {
                 while (work.MoveNext())
@@ -1150,8 +1146,7 @@ internal sealed partial class PcGeometryGate
             {
                 (work as IDisposable)?.Dispose();
             }
-            if (_lightHistory.TryGetValue(light, out var state))
-                ValidateLightOwnership(light, state, saved);
+            Lights.ValidateHistoricalOwnership(light, saved);
             yield return null;
         }
     }
@@ -1222,11 +1217,10 @@ internal sealed partial class PcGeometryGate
         }
     }
     internal IEnumerator ReconcileSteps(bool keepVisibility) => ReconcileGeometrySteps(_snapshot, keepVisibility);
-    private void Lights(Snapshot saved)
+    private void DrainAndValidateLights(Snapshot saved)
     {
         DrainLightAutocull(saved);
-        foreach (var pair in _lightHistory)
-            ValidateLightOwnership(pair.Key, pair.Value, saved);
+        Lights.ValidateAllHistoricalOwnership(saved);
     }
     private int ReconcileGeometry(Snapshot saved, bool keepVisibility)
     {
@@ -1244,20 +1238,13 @@ internal sealed partial class PcGeometryGate
         int desiredHidden = 0;
         int desiredOnlyHidden = 0;
         if (!keepVisibility)
-        {
-            // Startup retention (active or suspended) stops for this boundary; followers only lose their stale index:
-            // they are revealed and a later valid preparation re-derives the membership.
-            if (_retainedSuspended || AnyStartupActive())
-                FailOpenRetained("PC topology reconciliation");
-            else if (_followOrder.Count > 0 || _followHeads.Count > 0 || _retainedDetails.Count > 0)
-                ClearFollowers();
-        }
+            Retained.ReleaseForTopologyReconciliation();
         foreach (var renderer in _details)
         {
             if (renderer != null)
             {
-                _retainedHistory.TryGetValue(renderer, out var retained);
-                if (retained != null && (retained.Transferred || !retained.OwnEnabled || !retained.OwnForced || !ValidateRetainedOwnership(renderer, retained)))
+                var retained = Retained.History(renderer);
+                if (retained != null && (retained.Transferred || !retained.OwnEnabled || !retained.OwnForced || !Retained.ValidateRetainedOwnership(renderer, retained)))
                 {
                     yield return null;
                     continue;
@@ -1287,17 +1274,29 @@ internal sealed partial class PcGeometryGate
                     if (applied)
                     {
                         if (renderer.enabled != original.Enabled)
+                        {
                             renderer.enabled = original.Enabled;
+                            NativeWriteTrace.Record(renderer, NativeWriteTrace.RendererEnabled, original.Enabled ? 1 : 0);
+                        }
                         if (renderer.forceRenderingOff != original.Forced)
+                        {
                             renderer.forceRenderingOff = original.Forced;
+                            NativeWriteTrace.Record(renderer, NativeWriteTrace.ForceRenderingOff, original.Forced ? 1 : 0);
+                        }
                     }
                     else if (CanDisable(renderer))
                     {
                         if (renderer.enabled)
+                        {
                             renderer.enabled = false;
+                            NativeWriteTrace.Record(renderer, NativeWriteTrace.RendererEnabled, 0);
+                        }
                     }
                     else if (!renderer.forceRenderingOff)
+                    {
                         renderer.forceRenderingOff = true;
+                        NativeWriteTrace.Record(renderer, NativeWriteTrace.ForceRenderingOff, 1);
+                    }
                     seedHidden++;
                     _startupHidden.Add(renderer);
                     if (!_handoffOutcomes.ContainsKey(renderer))
@@ -1307,7 +1306,7 @@ internal sealed partial class PcGeometryGate
                 {
                     if (applied)
                         _restoredDetails++;
-                    if (!RevealRetainedHistory(renderer))
+                    if (!Retained.RevealRetainedHistory(renderer))
                         ClearHideFlags(renderer);
                 }
                 if (retained != null)
@@ -1321,13 +1320,16 @@ internal sealed partial class PcGeometryGate
         foreach (var renderer in Proxies)
         {
             if (renderer != null && renderer.enabled)
+            {
                 renderer.enabled = false;
+                NativeWriteTrace.Record(renderer, NativeWriteTrace.RendererEnabled, 0);
+            }
             // Proxies stay suppressed for the whole D boundary; tell the engine so their LODGroups can count them (HidesDetail).
             if (renderer != null && !renderer.enabled)
-                DetailHidden?.Invoke(renderer);
+                _holdObserver?.DetailHidden(renderer);
             yield return null;
         }
-        var lods = EnableLodGroupsSteps();
+        var lods = LodGroups.EnableLodGroupsSteps();
         while (lods.MoveNext())
             yield return null;
         Status = $"PC geometry off: writers={saved.Writers.Count}, details={_details.Count}, proxies={Proxies.Count}, " +
@@ -1337,7 +1339,7 @@ internal sealed partial class PcGeometryGate
                 $"groups desired-visible {_seedGroupsVisible}/{_seedGroupsTotal}, details hidden {seedHidden}, applied-hidden {appliedHidden}, " +
                 $"desired-hidden {desiredHidden}, desired-only-hidden {desiredOnlyHidden}, shared-group-mixed {_seedSharedMixed.Count}, " +
                 $"decode generation {_seedDecodeGeneration} cell {_seedCell}, waited {_seedWaited:F3} s";
-        _status += LodGroupStatus;
+        _status += LodGroups.LodGroupStatus;
         _seedSharedMixed.Clear();
         _seedSharedMixed.TrimExcess();
     }
@@ -1349,13 +1351,13 @@ internal sealed partial class PcGeometryGate
         if (saved == null)
             return;
         // The baseline writes below make hidden details drawable: every disabled LODGroup is re-enabled first.
-        AllDetailsDrawable?.Invoke();
+        _holdObserver?.AllDetailsDrawable();
         int destroyedRenderers = 0;
         int destroyedWriters = 0;
         int destroyedLights = 0;
         int failures = 0;
         int mismatches = 0;
-        bool liveGrid = _dynamicGrid.IsInstalled;
+        bool liveGrid = PcWriterSuppression.IsInstalledBy(this);
         try
         {
             // Unlike the old all-writers freeze, dynamic jobs can have run since engagement.
@@ -1380,15 +1382,15 @@ internal sealed partial class PcGeometryGate
                     destroyedLights++;
                     continue;
                 }
-                if (!NeedsLightDrain(pair.Key, saved))
+                if (!Lights.NeedsLightDrain(pair.Key, saved))
                     continue;
                 try
                 {
                     // Even a relinquished light can retain a displaced/replacement worker.
                     // Finish its native component writes without changing external eligibility
                     // before restoring final renderer baselines.
-                    DrainNativeLightWorker(pair.Key, NativeLightLayout.Worker);
-                    if (!saved.WrittenLights.Contains(pair.Key) || !CanRestoreLight(pair.Key, saved))
+                    DrainNativeLightWorker(pair.Key, PcLayout.NativeLightLayout.Worker);
+                    if (!saved.WrittenLights.Contains(pair.Key) || !Lights.CanRestoreLight(pair.Key, saved))
                         continue;
                     SettleLightAutocull(pair.Key, pair.Value);
                     if (pair.Key.IsAutocullVisible != pair.Value)
@@ -1408,16 +1410,28 @@ internal sealed partial class PcGeometryGate
                 }
                 try
                 {
-                    if (!RestoreRetainedBaseline(pair.Key))
+                    if (!Retained.RestoreRetainedBaseline(pair.Key))
                     {
                         if (pair.Key.enabled != pair.Value.Enabled)
-                            pair.Key.enabled = pair.Value.Enabled;
+                        {
+                            bool enabledValue = pair.Value.Enabled;
+                            pair.Key.enabled = enabledValue;
+                            NativeWriteTrace.Record(pair.Key, NativeWriteTrace.RendererEnabled, enabledValue ? 1 : 0);
+                        }
                         if (pair.Key.forceRenderingOff != pair.Value.Forced)
-                            pair.Key.forceRenderingOff = pair.Value.Forced;
+                        {
+                            bool forcedValue = pair.Value.Forced;
+                            pair.Key.forceRenderingOff = forcedValue;
+                            NativeWriteTrace.Record(pair.Key, NativeWriteTrace.ForceRenderingOff, forcedValue ? 1 : 0);
+                        }
                         if (pair.Key.enabled != pair.Value.Enabled || pair.Key.forceRenderingOff != pair.Value.Forced)
                             mismatches++;
                         if (pair.Value.ShadowCaptured && pair.Key.shadowCastingMode != pair.Value.Shadow)
-                            pair.Key.shadowCastingMode = pair.Value.Shadow;
+                        {
+                            ShadowCastingMode shadowValue = pair.Value.Shadow;
+                            pair.Key.shadowCastingMode = shadowValue;
+                            NativeWriteTrace.Record(pair.Key, NativeWriteTrace.ShadowCastingMode, (int)shadowValue);
+                        }
                     }
                 }
                 catch (Exception)
@@ -1442,7 +1456,7 @@ internal sealed partial class PcGeometryGate
         }
         finally
         {
-            failures += RestoreLodGroups();
+            failures += LodGroups.RestoreLodGroups();
             // Scene unload may destroy snapshot objects. Never retain global freezes because of that loss.
             if (ReferenceEquals(_activeGate, this))
                 _activeGate = null;
@@ -1461,7 +1475,7 @@ internal sealed partial class PcGeometryGate
             }
             try
             {
-                _dynamicGrid.Release();
+                PcWriterSuppression.Release(this);
             }
             catch (Exception)
             {
@@ -1490,11 +1504,11 @@ internal sealed partial class PcGeometryGate
                 }
             }
             _snapshot = null;
-            ClearRetainedDetails();
-            ClearLightEligibility();
+            Retained.ClearRetainedDetails();
+            Lights.ClearLightEligibility();
             Status = $"PC restored: flags={saved.Renderers.Count}, lights={saved.LightAutocull.Count}, destroyedLights={destroyedLights}, " +
                 $"destroyedRenderers={destroyedRenderers}, destroyedWriters={destroyedWriters}, mismatches={mismatches}, failures={failures}; " +
-                "global gates released, cameras restored last" + LodGroupStatus;
+                "global gates released, cameras restored last" + LodGroups.LodGroupStatus;
         }
     }
 }

@@ -3,12 +3,14 @@
 // Never runs the global PC gate, native manager Update/job, camera render, scene step or GPU work.
 if(!EditorApplication.isPlaying||!EditorApplication.isPaused)throw new Exception("PC light fixture requires already-paused Play mode.");
 const string root="@@REPO@@";
+@@FIXTURE_KIT@@
 const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
 const BindingFlags staticFlags=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
 var gt=assembly.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate",true);var snapshotType=gt.GetNestedType("Snapshot",BindingFlags.NonPublic);
-var layout=Activator.CreateInstance(gt.GetNestedType("Layout",BindingFlags.NonPublic),true);
+var lt=assembly.GetType("FuckThisCulling.PerfectCulling.PcLightEligibility",true);
+var layout=Activator.CreateInstance(assembly.GetType("FuckThisCulling.PerfectCulling.PcLayout",true),true);
 object Get(object o,string n)=>o.GetType().GetField(n,flags).GetValue(o);
 void Set(object o,string n,object value)=>o.GetType().GetField(n,flags).SetValue(o,value);
 object Call(object o,string n,params object[] args)=>o.GetType().GetMethod(n,flags).Invoke(o,args);
@@ -61,11 +63,13 @@ object Gate()
     Set(saved,"WorkerDisabled",WorkerFlag());Set(saved,"SwitchersAllowed",SwitcherFlag());Set(gate,"_snapshot",saved);gates.Add(gate);return gate;
 }
 System.Collections.IDictionary Lights(object gate)=>(System.Collections.IDictionary)Get(Get(gate,"_snapshot"),"LightAutocull");
+object LightState(object gate,string field)=>KitGet(gate,"Lights."+field);
+void UpdateLights(object gate,double now)=>Call(KitGet(gate,"Lights"),"UpdateLightEligibility",now);
 void Handoff(object gate,Array components,bool keep)=>handoff.Invoke(gate,new object[]{Get(gate,"_snapshot"),components,Array.CreateInstance(switcherType,0),layout,keep});
 void RefreshLights(object gate)
 {
-    var cursor=Get(gate,"_lightRefresh");Call(cursor,"Reset");
-    int steps=0,budget=(int)gt.GetField("LightStepsPerFrame",staticFlags).GetRawConstantValue();
+    var cursor=LightState(gate,"_lightRefresh");Call(cursor,"Reset");
+    int steps=0,budget=(int)lt.GetField("LightStepsPerFrame",staticFlags).GetRawConstantValue();
     do
     {
         for(int i=0;i<budget;i++){if(!(bool)Call(cursor,"MoveNext"))return;if(++steps>4096)throw new Exception("Unbounded controlled light follower pass.");}
@@ -241,7 +245,7 @@ try
         var first=Group(new CullingObject[]{hidden,visible});var second=Group(new CullingObject[]{hidden,derived});
         Set(first,"updateCounter",17);
         var followerOwner=Component(first,second);var gate=Gate();Handoff(gate,Typed(componentType,followerOwner),true);
-        var followed=(System.Collections.IDictionary)Get(gate,"_lightSources");
+        var followed=(System.Collections.IDictionary)LightState(gate,"_lightSources");
         Check(followed.Count==3&&((System.Collections.IList)Get(followed[hidden],"Sources")).Count==2,"follower caches every shared-light bake membership");
         foreach(var source in (System.Collections.IList)Get(followed[hidden],"Sources"))
             Check(ReferenceEquals(Get(source,"SyncRoot"),((FieldInfo)Get(layout,"VisibilityLock")).GetValue(followerOwner)),"light membership carries the component visibility lock");
@@ -254,12 +258,12 @@ try
         ((FieldInfo)Get(layout,"GroupCounter")).SetValue(followerOwner,18);Set(first,"updateCounter",18);Set(second,"updateCounter",18);RefreshLights(gate);
         Check(hidden.IsAutocullVisible&&visible.IsAutocullVisible&&derived.IsAutocullVisible,"follower observes live component counter, not cached applied group flags");
         visible.SetAutocullVisibility(false);RefreshLights(gate);
-        Check(!visible.IsAutocullVisible&&!(bool)Get(followed[visible],"Owned")&&Convert.ToInt64(Get(gate,"_lightRelinquished"))==1,"external eligibility change relinquishes light without reasserting desired visibility");
+        Check(!visible.IsAutocullVisible&&!(bool)Get(followed[visible],"Owned")&&Convert.ToInt64(LightState(gate,"_lightRelinquished"))==1,"external eligibility change relinquishes light without reasserting desired visibility");
         Set(first,"updateCounter",17);Set(second,"updateCounter",17);RefreshLights(gate);
         Check(!hidden.IsAutocullVisible&&!derived.IsAutocullVisible&&!visible.IsAutocullVisible,"remaining owned lights continue converging after another owner takes a light");
-        Call(gate,"FailOpenLights","controlled fixture readiness failure");
+        Call(KitGet(gate,"Lights"),"FailOpenLights","controlled fixture readiness failure");
         Check(hidden.IsAutocullVisible&&derived.IsAutocullVisible&&!visible.IsAutocullVisible,"fail-open releases owned lights but preserves relinquished external eligibility");
-        Check((bool)Get(gate,"_lightStopped")&&NativeWorker(hidden)==null&&NativeWorker(derived)==null,"fail-open stops following and settles native workers");
+        Check((bool)LightState(gate,"_lightStopped")&&NativeWorker(hidden)==null&&NativeWorker(derived)==null,"fail-open stops following and settles native workers");
         string status=(string)gt.GetProperty("Status",flags).GetValue(gate,null);
         Check(status.Contains("light passes=")&&status.Contains("enables=")&&status.Contains("disables=")&&status.Contains("relinquished=1")&&status.Contains("controlled fixture readiness failure"),"status exposes follower counters and fail-open reason");
         Call(gate,"Restore");
@@ -269,51 +273,51 @@ try
     {
         // Production updater, synthetic completed decode only. Save every observer field
         // we touch; the real paused raid's observer and native sampler state stay intact.
-        var passthrough=assembly.GetType("FuckThisCulling.PerfectCulling.PcDynamicGridPassthrough",true);
+        var observer=assembly.GetType("FuckThisCulling.PerfectCulling.PcDecodeObserver",true);
         var savedObserver=new Dictionary<FieldInfo,object>();
         foreach(string n in new[]{"_observerEpoch","_decodedEpoch","_decodedCell","_decodeGeneration","_decodedPosition","_observerError"})
-        {var field=passthrough.GetField(n,staticFlags);savedObserver.Add(field,field.GetValue(null));}
+        {var field=observer.GetField(n,staticFlags);savedObserver.Add(field,field.GetValue(null));}
         var cellField=worker.GetField("_cullingCellId",staticFlags);savedObserver.Add(cellField,cellField.GetValue(null));
         try
         {
-            int budget=(int)gt.GetField("LightStepsPerFrame",staticFlags).GetRawConstantValue();Check(budget==512,"production light follower uses fixed 512-membership frame budget");
+            int budget=(int)lt.GetField("LightStepsPerFrame",staticFlags).GetRawConstantValue();Check(budget==512,"production light follower uses fixed 512-membership frame budget");
             var light=Native("budgeted follower",true);var groups=new object[budget+1];
             for(int i=0;i<groups.Length;i++)groups[i]=Group(new[]{light});
             Set(groups[budget],"updateCounter",17);var ownerForBudget=Component(groups);
             var gate=Gate();Handoff(gate,Typed(componentType,ownerForBudget),true);
             var camera=NewObject("synthetic light observer").AddComponent<Camera>();camera.transform.position=new Vector3(11,13,17);
             Set(gate,"_decodeCamera",camera);Set(gate,"_preparedLayout",layout);Set(gate,"_preparedGeneration",gt.GetProperty("TopologyGeneration",staticFlags).GetValue(null,null));
-            passthrough.GetField("_observerEpoch",staticFlags).SetValue(null,991);passthrough.GetField("_decodedEpoch",staticFlags).SetValue(null,991);
-            passthrough.GetField("_decodedCell",staticFlags).SetValue(null,37);cellField.SetValue(null,37);
-            passthrough.GetField("_decodeGeneration",staticFlags).SetValue(null,123L);passthrough.GetField("_decodedPosition",staticFlags).SetValue(null,camera.transform.position);
-            passthrough.GetField("_observerError",staticFlags).SetValue(null,null);
-            Call(gate,"UpdateLightEligibility",10d);
-            Check(!light.IsAutocullVisible&&(bool)Get(Get(gate,"_lightRefresh"),"Running"),"first production frame consumes only its budget and cannot apply an incomplete OR decision");
-            Call(gate,"UpdateLightEligibility",10000d);
-            Check(light.IsAutocullVisible&&Convert.ToInt64(Get(gate,"_lightRefreshPasses"))==1,"next frame completes desired-visible OR even after a hitch without a catch-up burst");
-            long enables=Convert.ToInt64(Get(gate,"_lightEnables"));Call(gate,"UpdateLightEligibility",10000.1d);
-            Check(Convert.ToInt64(Get(gate,"_lightRefreshPasses"))==1&&Convert.ToInt64(Get(gate,"_lightEnables"))==enables,"same completed generation neither rescans nor repeats native setter");
-            Set(groups[budget],"updateCounter",16);passthrough.GetField("_decodeGeneration",staticFlags).SetValue(null,124L);
-            Call(gate,"UpdateLightEligibility",10001d);Check(light.IsAutocullVisible,"partial hidden decision cannot disable before all memberships were read");
-            Call(gate,"UpdateLightEligibility",10002d);Check(!light.IsAutocullVisible,"second frame converges to hidden on new decode");
-            Set(groups[0],"updateCounter",17);passthrough.GetField("_decodeGeneration",staticFlags).SetValue(null,125L);Call(gate,"UpdateLightEligibility",10003d);
-            Set(groups[0],"updateCounter",16);passthrough.GetField("_decodeGeneration",staticFlags).SetValue(null,126L);Call(gate,"UpdateLightEligibility",10004d);
+            observer.GetField("_observerEpoch",staticFlags).SetValue(null,991);observer.GetField("_decodedEpoch",staticFlags).SetValue(null,991);
+            observer.GetField("_decodedCell",staticFlags).SetValue(null,37);cellField.SetValue(null,37);
+            observer.GetField("_decodeGeneration",staticFlags).SetValue(null,123L);observer.GetField("_decodedPosition",staticFlags).SetValue(null,camera.transform.position);
+            observer.GetField("_observerError",staticFlags).SetValue(null,null);
+            UpdateLights(gate,10d);
+            Check(!light.IsAutocullVisible&&(bool)Get(LightState(gate,"_lightRefresh"),"Running"),"first production frame consumes only its budget and cannot apply an incomplete OR decision");
+            UpdateLights(gate,10000d);
+            Check(light.IsAutocullVisible&&Convert.ToInt64(LightState(gate,"_lightRefreshPasses"))==1,"next frame completes desired-visible OR even after a hitch without a catch-up burst");
+            long enables=Convert.ToInt64(LightState(gate,"_lightEnables"));UpdateLights(gate,10000.1d);
+            Check(Convert.ToInt64(LightState(gate,"_lightRefreshPasses"))==1&&Convert.ToInt64(LightState(gate,"_lightEnables"))==enables,"same completed generation neither rescans nor repeats native setter");
+            Set(groups[budget],"updateCounter",16);observer.GetField("_decodeGeneration",staticFlags).SetValue(null,124L);
+            UpdateLights(gate,10001d);Check(light.IsAutocullVisible,"partial hidden decision cannot disable before all memberships were read");
+            UpdateLights(gate,10002d);Check(!light.IsAutocullVisible,"second frame converges to hidden on new decode");
+            Set(groups[0],"updateCounter",17);observer.GetField("_decodeGeneration",staticFlags).SetValue(null,125L);UpdateLights(gate,10003d);
+            Set(groups[0],"updateCounter",16);observer.GetField("_decodeGeneration",staticFlags).SetValue(null,126L);UpdateLights(gate,10004d);
             Check(!light.IsAutocullVisible,"replacement decode discards partial visible OR and restarts within one frame budget");
-            Call(gate,"UpdateLightEligibility",10005d);Check(!light.IsAutocullVisible,"restarted all-hidden generation cannot borrow an earlier visible membership");
+            UpdateLights(gate,10005d);Check(!light.IsAutocullVisible,"restarted all-hidden generation cannot borrow an earlier visible membership");
             // Follower readiness is PC's own cell rule: leaving the decoded cell's bounds while the published cell id is unchanged is not a readiness loss; a changed id is.
-            camera.transform.position+=new Vector3(500,0,500);passthrough.GetField("_decodeGeneration",staticFlags).SetValue(null,127L);
-            Call(gate,"UpdateLightEligibility",10005.1d);
-            Check(double.IsNaN((double)Get(gate,"_lightNotReadySince"))&&!(bool)Get(gate,"_lightStopped")&&Get(gate,"_lightFailure")==null,"observer moving outside the decoded cell with an unchanged published cell id keeps light eligibility ready");
-            cellField.SetValue(null,38);Call(gate,"UpdateLightEligibility",10005.2d);
-            Check(!double.IsNaN((double)Get(gate,"_lightNotReadySince"))&&!(bool)Get(gate,"_lightStopped"),"a changed published cell id is a readiness loss that starts the grace period");
-            cellField.SetValue(null,37);passthrough.GetField("_decodeGeneration",staticFlags).SetValue(null,128L);Call(gate,"UpdateLightEligibility",10005.3d);
-            Check(double.IsNaN((double)Get(gate,"_lightNotReadySince"))&&!light.IsAutocullVisible,"restored published cell id resumes light following at the new generation");
-            passthrough.GetField("_decodedEpoch",staticFlags).SetValue(null,-1);Call(gate,"UpdateLightEligibility",10006d);
-            Check(!light.IsAutocullVisible&&!(bool)Get(gate,"_lightStopped"),"transient readiness loss retains current eligibility within grace period");
-            Call(gate,"UpdateLightEligibility",10012d);
-            Check(light.IsAutocullVisible&&(bool)Get(gate,"_lightStopped")&&NativeWorker(light)==null,"readiness timeout fails open and settles eligible native state");
+            camera.transform.position+=new Vector3(500,0,500);observer.GetField("_decodeGeneration",staticFlags).SetValue(null,127L);
+            UpdateLights(gate,10005.1d);
+            Check(double.IsNaN((double)LightState(gate,"_lightNotReadySince"))&&!(bool)LightState(gate,"_lightStopped")&&LightState(gate,"_lightFailure")==null,"observer moving outside the decoded cell with an unchanged published cell id keeps light eligibility ready");
+            cellField.SetValue(null,38);UpdateLights(gate,10005.2d);
+            Check(!double.IsNaN((double)LightState(gate,"_lightNotReadySince"))&&!(bool)LightState(gate,"_lightStopped"),"a changed published cell id is a readiness loss that starts the grace period");
+            cellField.SetValue(null,37);observer.GetField("_decodeGeneration",staticFlags).SetValue(null,128L);UpdateLights(gate,10005.3d);
+            Check(double.IsNaN((double)LightState(gate,"_lightNotReadySince"))&&!light.IsAutocullVisible,"restored published cell id resumes light following at the new generation");
+            observer.GetField("_decodedEpoch",staticFlags).SetValue(null,-1);UpdateLights(gate,10006d);
+            Check(!light.IsAutocullVisible&&!(bool)LightState(gate,"_lightStopped"),"transient readiness loss retains current eligibility within grace period");
+            UpdateLights(gate,10012d);
+            Check(light.IsAutocullVisible&&(bool)LightState(gate,"_lightStopped")&&NativeWorker(light)==null,"readiness timeout fails open and settles eligible native state");
             Call(gate,"Restore");Check(!light.IsAutocullVisible,"timeout exit still restores captured hidden original");
-            passthrough.GetField("_decodedEpoch",staticFlags).SetValue(null,991);
+            observer.GetField("_decodedEpoch",staticFlags).SetValue(null,991);
             foreach(bool topologyFailure in new[]{true,false})
             {
                 var failingOwner=Component(Group(new[]{light}));
@@ -321,8 +325,8 @@ try
                 var failingGate=Gate();Handoff(failingGate,Typed(componentType,failingOwner),true);
                 Set(failingGate,"_decodeCamera",camera);Set(failingGate,"_preparedLayout",layout);
                 Set(failingGate,"_preparedGeneration",topologyFailure?-1:gt.GetProperty("TopologyGeneration",staticFlags).GetValue(null,null));
-                Call(failingGate,"UpdateLightEligibility",10020d);
-                Check(light.IsAutocullVisible&&(bool)Get(failingGate,"_lightStopped"),topologyFailure?"topology invalidation fails open before reading stale memberships":"invalid membership exception fails open instead of stranding hidden light");
+                UpdateLights(failingGate,10020d);
+                Check(light.IsAutocullVisible&&(bool)LightState(failingGate,"_lightStopped"),topologyFailure?"topology invalidation fails open before reading stale memberships":"invalid membership exception fails open instead of stranding hidden light");
                 Call(failingGate,"Restore");Check(!light.IsAutocullVisible,"failure exit restores original hidden eligibility");
             }
         }
@@ -334,8 +338,8 @@ try
         visible.SetAutocullVisibility(false);Call(gate,"Restore");
         Check(!hidden.IsAutocullVisible&&!visible.IsAutocullVisible,"exit detects external owner even without an intervening follower refresh");visible.IsAutocullVisible=true;
         gate=Gate();Handoff(gate,Typed(componentType,Component(Group(new CullingObject[]{hidden}))),true);
-        Call(gate,"UpdateLightEligibility",20d);
-        Check(hidden.IsAutocullVisible&&(bool)Get(gate,"_lightStopped"),"missing gameplay camera fails open independently of retained details");
+        UpdateLights(gate,20d);
+        Check(hidden.IsAutocullVisible&&(bool)LightState(gate,"_lightStopped"),"missing gameplay camera fails open independently of retained details");
         Call(gate,"Restore");Check(!hidden.IsAutocullVisible,"camera-loss restore recovers exact original");
     }
     if(analytic!=null)Check(analytic.enabled==analyticEnabled&&analytic.gameObject.activeSelf==analyticActive,"analytic source behaviour/activation untouched");

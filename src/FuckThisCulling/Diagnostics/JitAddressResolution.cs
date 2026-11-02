@@ -8,18 +8,21 @@ using System.Security.Cryptography;
 using System.Text;
 using EFT;
 
-namespace FuckThisCulling;
+namespace FuckThisCulling.Diagnostics;
 
-public sealed partial class Plugin
+internal sealed class JitAddressResolution
 {
     private const string MonoDll = "mono-2.0-bdwgc.dll";
     private const string SupportedMonoSha256 = "6974c5412ecc9f016aba74c796c6a0d071e3ad759e7268c50a9043e8b198cbb2";
     private const int JitAddressesPerUpdate = 32;
     private static readonly CultureInfo JitCulture = CultureInfo.InvariantCulture;
     private static readonly Encoding JitUtf8 = new UTF8Encoding(false, true);
-    private bool _jitResolveRequested;
-    private JitResolution _jitResolution;
-    private DateTime _jitRequestsNotBeforeUtc;
+
+    private readonly Func<Benchmark> _benchmark;
+    private readonly StatusNotice _notice;
+    private bool _resolveRequested;
+    private JitResolution _resolution;
+    private DateTime _requestsNotBeforeUtc;
 
     private sealed class JitResolution
     {
@@ -46,25 +49,34 @@ public sealed partial class Plugin
     [DllImport(MonoDll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     private static extern void mono_free(IntPtr allocation);
 
-    // Called only by ProcessControls in ordinary Update, never by the menu drawer.
-    // This owns its exception boundary: diagnostic failures must not reset Hi-Z.
-    private void AdvanceJitAddressResolution()
+    internal JitAddressResolution(Func<Benchmark> benchmark, StatusNotice notice)
     {
-        if (!_jitResolveRequested && _jitResolution == null)
+        _benchmark = benchmark;
+        _notice = notice;
+    }
+
+    internal void Request() => _resolveRequested = true;
+
+    // Called only from ordinary Update (after the menu's pending action), never by the menu drawer.
+    // This owns its exception boundary: diagnostic failures must not reset Hi-Z.
+    // Update never runs on a disabled or destroyed plugin, so the old shutting-down/disabled refusal is unreachable here;
+    // OnDisable/OnDestroy call Invalidate, which drops the request and any in-flight response.
+    internal void Advance(GameWorld trackedWorld, RaidState raid)
+    {
+        if (!_resolveRequested && _resolution == null)
             return;
         try
         {
-            bool requested = _jitResolveRequested;
-            _jitResolveRequested = false;
-            if (_shuttingDown || !isActiveAndEnabled)
-                throw new InvalidOperationException("plugin is shutting down or disabled");
-            if (_benchmark?.Active == true || _benchmark?.MatchedActive == true)
+            bool requested = _resolveRequested;
+            _resolveRequested = false;
+            var benchmark = _benchmark();
+            if (benchmark?.Active == true || benchmark?.MatchedActive == true)
                 throw new InvalidOperationException("stop the benchmark and WPR capture before resolving JIT addresses");
-            if (!TryLiveRaid(out var current, out var status) || status != GameStatus.Started || !ReferenceEquals(current, _world))
+            if (!raid.TryLiveRaid(out var current, out var status) || status != GameStatus.Started || !ReferenceEquals(current, trackedWorld))
                 throw new InvalidOperationException("the captured raid/domain must still be live; do not resolve after raid teardown");
-            if (_jitResolution == null && requested)
-                StartJitAddressResolution(current);
-            var state = _jitResolution;
+            if (_resolution == null && requested)
+                Start(current);
+            var state = _resolution;
             if (state == null)
                 return;
             if (!ReferenceEquals(state.World, current) || mono_domain_get() != state.Domain)
@@ -89,18 +101,28 @@ public sealed partial class Plugin
             state.Writer = null;
             // The destination is never visible until every response is complete.
             File.Move(state.Temporary, state.Output);
-            _jitResolution = null;
-            Report("Hi-Z JIT resolve: requested=" + state.Addresses.Length.ToString(JitCulture) + " resolved=" + state.Resolved.ToString(JitCulture) +
+            _resolution = null;
+            _notice.Report("Hi-Z JIT resolve: requested=" + state.Addresses.Length.ToString(JitCulture) + " resolved=" + state.Resolved.ToString(JitCulture) +
                 " output=" + state.Output);
         }
         catch (Exception error)
         {
-            AbandonJitResolution();
+            Abandon();
             Log.Warning("Hi-Z JIT resolve: " + error.GetType().Name + ": " + error.Message.Replace('\r', ' ').Replace('\n', ' '));
         }
     }
 
-    private void StartJitAddressResolution(GameWorld current)
+    // Lifecycle calls never invoke Mono and never propagate diagnostic I/O errors.
+    internal void Invalidate()
+    {
+        _requestsNotBeforeUtc = DateTime.UtcNow;
+        bool active = _resolveRequested || _resolution != null;
+        Abandon();
+        if (active)
+            Log.Warning("Hi-Z JIT resolve: abandoned because the raid/domain or plugin lifetime changed");
+    }
+
+    private void Start(GameWorld current)
     {
         if (IntPtr.Size != 8)
             throw new NotSupportedException("JIT resolution requires the supported x64 Mono runtime");
@@ -108,7 +130,7 @@ public sealed partial class Plugin
         string request = Path.Combine(captures, "jit-addresses.request.tsv");
         if (!File.Exists(request))
             throw new FileNotFoundException("request file not found", request);
-        if (File.GetLastWriteTimeUtc(request) < _jitRequestsNotBeforeUtc)
+        if (File.GetLastWriteTimeUtc(request) < _requestsNotBeforeUtc)
             throw new InvalidOperationException("request predates raid/domain teardown; capture and export again in the current live raid");
         var lines = File.ReadAllLines(request, JitUtf8);
         if (lines.Length < 7 || lines[0] != "#ftc-jit-request-v1" || lines[6] != "address")
@@ -169,7 +191,7 @@ public sealed partial class Plugin
             Output = output,
             Temporary = output + "." + Guid.NewGuid().ToString("N") + ".tmp"
         };
-        _jitResolution = state;
+        _resolution = state;
         state.Writer = new StreamWriter(new FileStream(state.Temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None), JitUtf8) { NewLine = "\n" };
         state.Writer.WriteLine("#ftc-jit-symbols-v1");
         state.Writer.WriteLine("#requestId=" + state.RequestId);
@@ -181,6 +203,32 @@ public sealed partial class Plugin
         state.Writer.WriteLine("#capturedUtc=" + DateTime.UtcNow.ToString("O", JitCulture));
         state.Writer.WriteLine("#domain=" + JitAddress(unchecked((ulong)domain.ToInt64())));
         state.Writer.WriteLine("address\tstatus\tcodeStart\tcodeSize\tnameBase64");
+    }
+
+    private void Abandon()
+    {
+        _resolveRequested = false;
+        var state = _resolution;
+        _resolution = null;
+        if (state == null)
+            return;
+        try
+        {
+            state.Writer?.Dispose();
+        }
+        catch (Exception error)
+        {
+            Log.InfoOnce("jit-abandon-writer", "Hi-Z JIT resolve: closing the abandoned response writer failed (" + error.GetType().Name + ": " + error.Message + ")");
+        }
+        try
+        {
+            if (state.Temporary != null && File.Exists(state.Temporary))
+                File.Delete(state.Temporary);
+        }
+        catch (Exception error)
+        {
+            Log.InfoOnce("jit-abandon-temp", "Hi-Z JIT resolve: deleting the abandoned temporary response failed (" + error.GetType().Name + ": " + error.Message + ")");
+        }
     }
 
     private static string JitMetadata(string line, string key)
@@ -250,41 +298,6 @@ public sealed partial class Plugin
         finally
         {
             mono_free(allocation);
-        }
-    }
-
-    // Lifecycle calls never invoke Mono and never propagate diagnostic I/O errors.
-    private void InvalidateJitResolution()
-    {
-        _jitRequestsNotBeforeUtc = DateTime.UtcNow;
-        bool active = _jitResolveRequested || _jitResolution != null;
-        AbandonJitResolution();
-        if (active)
-            Log.Warning("Hi-Z JIT resolve: abandoned because the raid/domain or plugin lifetime changed");
-    }
-    private void AbandonJitResolution()
-    {
-        _jitResolveRequested = false;
-        var state = _jitResolution;
-        _jitResolution = null;
-        if (state == null)
-            return;
-        try
-        {
-            state.Writer?.Dispose();
-        }
-        catch (Exception error)
-        {
-            Log.InfoOnce("jit-abandon-writer", "Hi-Z JIT resolve: closing the abandoned response writer failed (" + error.GetType().Name + ": " + error.Message + ")");
-        }
-        try
-        {
-            if (state.Temporary != null && File.Exists(state.Temporary))
-                File.Delete(state.Temporary);
-        }
-        catch (Exception error)
-        {
-            Log.InfoOnce("jit-abandon-temp", "Hi-Z JIT resolve: deleting the abandoned temporary response failed (" + error.GetType().Name + ": " + error.Message + ")");
         }
     }
 }

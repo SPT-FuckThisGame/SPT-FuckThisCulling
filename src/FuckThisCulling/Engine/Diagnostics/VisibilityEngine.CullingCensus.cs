@@ -20,8 +20,9 @@ internal sealed partial class VisibilityEngine
 {
     private static readonly int DetailStaticBoundsPaddingId = Shader.PropertyToID("DetailStaticBoundsPadding");
     // Include every configuration value, plus AA policy; exclude changing jitter offsets.
-    internal static string CensusPolicy(Plugin host) => CensusPolicyText(host, false);
-    private static string CensusPolicyText(Plugin host, bool comparable)
+    // The AA policy comes from the gameplay camera the caller resolves (preparation camera, else the measurement camera).
+    internal static string CensusPolicy(PluginSettings settings, Camera gameplay) => CensusPolicyText(settings, gameplay, false);
+    private static string CensusPolicyText(PluginSettings settings, Camera gameplay, bool comparable)
     {
         var b = new StringBuilder();
         foreach (var entry in ConfigDump.Entries)
@@ -29,18 +30,15 @@ internal sealed partial class VisibilityEngine
             // Mode and UI-only entries are provenance, not matched rendering policy.
             if (comparable && (entry.Name == "hiZSetting" || entry.Name == "Mode" || entry.Name == "Status" || entry.Name == "Actions"))
                 continue;
-            b.Append(entry.Name).Append('=').Append(entry.Read(host)).Append(';');
+            b.Append(entry.Name).Append('=').Append(entry.Read(settings)).Append(';');
         }
-        Camera gameplay;
-        if (!host.TryPreparationCamera(out gameplay))
-            gameplay = host.MeasurementCamera;
-        b.Append("cycle=").Append(host.NativeJitterCycleFrames).Append(";confirm=").Append(host.RequiredConfirmation).Append(';').Append(CensusAaPolicy(gameplay));
+        b.Append("cycle=").Append(JitterConfirmation.NativeCycleFrames()).Append(";confirm=").Append(JitterConfirmation.RequiredFor(settings)).Append(';').Append(CensusAaPolicy(gameplay));
         return b.ToString();
     }
-    internal static string CensusConfigSha256(Plugin host)
+    internal static string CensusConfigSha256(PluginSettings settings, Camera gameplay)
     {
         using (var hash = SHA256.Create())
-            return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(CensusPolicyText(host, true)))).Replace("-", "").ToLowerInvariant();
+            return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(CensusPolicyText(settings, gameplay, true)))).Replace("-", "").ToLowerInvariant();
     }
     // Reuse the same native camera policy in A and D; an absent engine is not an AA policy.
     internal static string CensusAaPolicy(Camera camera)
@@ -191,14 +189,14 @@ internal sealed partial class VisibilityEngine
                 reasons.Add("ineligible physics/animation driver");
             if (e.kind == 2 && _nativeGlassActive)
                 reasons.Add("native glass active");
-            if (e.window != null && (!_host.CullWindows.Value || e.window.IsDamaged || e.window.BrakeByDefault))
+            if (e.window != null && (!_settings.CullWindows.Value || e.window.IsDamaged || e.window.BrakeByDefault))
                 reasons.Add("window policy/native state");
-            if (e.loot != null && (!_host.CullLoot.Value || e.loot.IsPhysicsOn || e.loot.RigidBody != null || e.loot.Platform != null || e.loot is EFT.Interactive.Corpse))
+            if (e.loot != null && (!_settings.CullLoot.Value || e.loot.IsPhysicsOn || e.loot.RigidBody != null || e.loot.Platform != null || e.loot is EFT.Interactive.Corpse))
                 reasons.Add("loot policy/native state");
-            if (e.dynamic && e.loot == null && e.window == null && !_host.CullMovables.Value)
+            if (e.dynamic && e.loot == null && e.window == null && !_settings.CullMovables.Value)
                 reasons.Add("movables policy");
         }
-        if (_host.Mode == TestMode.D && e.kind == 2 && !_host.IncludePanes.Value)
+        if (_host.Mode == TestMode.D && e.kind == 2 && !_settings.IncludePanes.Value)
             reasons.Add("panes excluded");
         if (reasons.Count == 0 && !EligibleNow(e))
             reasons.Add("ineligible current coverage");
@@ -294,9 +292,9 @@ internal sealed partial class VisibilityEngine
             }
         if (query == null)
             return "Culling census needs a consumed Hi-Z query; enable Hi-Z culling and let it evaluate first";
-        return ExportCullingCensusCore(_host, _pc, _camera, this, query);
+        return ExportCullingCensusCore(_settings, _pc, _camera, this, query);
     }
-    internal static string ExportCullingCensus(Plugin host, PcGeometryGate pc, Camera camera)
+    internal static string ExportCullingCensus(PluginSettings settings, IEngineHost host, PcGeometryGate pc, Camera camera)
     {
         if (camera == null)
             return "Culling census needs an active FPS camera";
@@ -309,9 +307,9 @@ internal sealed partial class VisibilityEngine
             censusQueryVP = GL.GetGPUProjectionMatrix(projection, false) * camera.worldToCameraMatrix,
             frame = Time.frameCount
         };
-        return ExportCullingCensusCore(host, pc, camera, null, query);
+        return ExportCullingCensusCore(settings, pc, camera, null, query);
     }
-    private static string ExportCullingCensusCore(Plugin host, PcGeometryGate pc, Camera camera, VisibilityEngine engine, Slot query)
+    private static string ExportCullingCensusCore(PluginSettings settings, PcGeometryGate pc, Camera camera, VisibilityEngine engine, Slot query)
     {
         bool hasEngine = engine != null;
         string mode = hasEngine ? "D" : "A";
@@ -337,7 +335,7 @@ internal sealed partial class VisibilityEngine
             var cellVisibility = new Dictionary<LODGroup, bool>();
             var groupDraws = new Dictionary<LODGroup, bool>();
             var lodGroupBlocks = new Dictionary<LODGroup, string>();
-            string staticCells = PcGeometryGate.CensusStaticCells(cellVisibility);
+            string staticCells = PcLodGroupOwnership.CensusStaticCells(cellVisibility);
             var planes = CensusPlanes(query.censusQueryVP);
             var lodStates = CensusLodStates(query, memberships);
             int behindFarCount = 0, behindNearCount = 0;
@@ -556,7 +554,7 @@ internal sealed partial class VisibilityEngine
                     writer.WriteLine(sums.Key + "," + string.Join(",", sums.Value));
             }
             var summary = new StringBuilder("CULLING CENSUS: renderer-state evidence, NOT GPU draw counts. No renderer state is modified.\n");
-            summary.AppendLine("Policy=" + CensusPolicy(host));
+            summary.AppendLine("Policy=" + CensusPolicy(settings, camera));
             summary.AppendLine("Captured bounds policy: scale=" + (hasEngine ? R(engine._boxScale) : "-1") + " generalPadding=" + (hasEngine ? R(engine._boxPadding) : "-1") +
                 " staticMeshPadding=" + (hasEngine ? R(engine._staticBoxPadding) : "-1") + " depthBiasMaxMetres=" + (hasEngine ? R(engine._depthBiasMaxMetres) : "-1"));
             summary.AppendLine("oriented_boxes=enabled:" + (hasEngine && engine._orientedBounds ? 1 : 0) + ",oriented:" + orientedCount + ",fallback:" + fallbackCount);
@@ -570,7 +568,7 @@ internal sealed partial class VisibilityEngine
             summary.AppendLine("camera_rotation=" + R(query.rotation.x) + "," + R(query.rotation.y) + "," + R(query.rotation.z) + "," + R(query.rotation.w));
             summary.AppendLine("camera_fov=" + (camera == null ? "-1" : R(2 * Mathf.Atan(1 / query.queryProjection.m11) * Mathf.Rad2Deg)));
             summary.AppendLine("camera_pixels=" + (camera == null ? "-1x-1" : camera.pixelWidth + "x" + camera.pixelHeight));
-            summary.AppendLine("config_sha256=" + CensusConfigSha256(host));
+            summary.AppendLine("config_sha256=" + CensusConfigSha256(settings, camera));
             summary.AppendLine("pc_static_cells=" + staticCells);
             summary.AppendLine("instanced_groups=groups:" + instanceGroups.Count +
                 ",last_member_groups:" + instanceGroups.Values.Count(members => members.Count(drawnInstanceMembers.Contains) == 1));

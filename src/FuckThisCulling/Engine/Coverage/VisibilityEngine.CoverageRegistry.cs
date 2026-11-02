@@ -166,7 +166,7 @@ internal sealed partial class VisibilityEngine
         Metrics?.Add(RuntimeMetrics.Counter.BoundsReads);
         AttachShadowGroups(e);
         // A gate hide that happened before this entry existed (startup retention, proxies, rebuilt engine) is counted now.
-        if (_pc.HidesDetail(renderer))
+        if (_pc.Retained.HidesDetail(renderer))
             PcDetailHidden(renderer);
         if (e.dynamic)
         {
@@ -197,27 +197,27 @@ internal sealed partial class VisibilityEngine
 
     private System.Collections.IEnumerator InitializeCoverageSteps(bool prepared)
     {
-        _boxScale = _host.BoundsScale.Value;
-        _boxPadding = _host.BoundsPadding.Value;
-        _staticBoxPadding = _host.StaticBoundsPadding?.Value ?? -1;
+        _boxScale = _settings.BoundsScale.Value;
+        _boxPadding = _settings.BoundsPadding.Value;
+        _staticBoxPadding = _settings.StaticBoundsPadding.Value;
         _boxSettingsCaptured = true;
-        _orientedBounds = _host.OrientedBounds?.Value ?? false;
-        _depthBiasMaxMetres = _host.DepthBiasMaxMetres?.Value ?? 0f;
+        _orientedBounds = _settings.OrientedBounds.Value;
+        _depthBiasMaxMetres = _settings.DepthBiasMaxMetres.Value;
         _detailMode = (_preparing || _host.Mode == TestMode.D)
-            ? Math.Min(2, Math.Max(0, (int)(_host.DetailPolicy?.Value ?? DistantDetailPolicy.Conservative)))
+            ? Math.Min(2, Math.Max(0, (int)_settings.DetailPolicy.Value))
             : 0;
-        _detailDistance = _host.DetailDistance?.Value ?? 100f;
-        _detailDiameter = _host.DetailDiameter?.Value ?? 2f;
-        _detailVisibleArea = _host.DetailVisibleArea?.Value ?? 4f;
-        _heldGlimpseArea = _host.HeldGlimpseArea?.Value ?? 8f;
+        _detailDistance = _settings.DetailDistance.Value;
+        _detailDiameter = _settings.DetailDiameter.Value;
+        _detailVisibleArea = _settings.DetailVisibleArea.Value;
+        _heldGlimpseArea = _settings.HeldGlimpseArea.Value;
         _detailOutputSize = DetailDisplaySize();
         if (_detailOutputSize.x <= 0 || _detailOutputSize.y <= 0)
             _detailMode = 0;
-        _smallDistanceEnabled = _host.SmallObjectDistanceCull.Value;
-        _smallDiameter = _host.SmallObjectDiameter.Value;
-        _smallDistance = _host.SmallObjectDistance.Value;
+        _smallDistanceEnabled = _settings.SmallObjectDistanceCull.Value;
+        _smallDiameter = _settings.SmallObjectDiameter.Value;
+        _smallDistance = _settings.SmallObjectDistance.Value;
         _nativeGlassActive = WindowsManager.Instance != null && WindowsManager.Instance.isActiveAndEnabled;
-        if (!prepared && (_preparing || _host.Mode == TestMode.D) && _host.CullLoot.Value)
+        if (!prepared && (_preparing || _host.Mode == TestMode.D) && _settings.CullLoot.Value)
             foreach (var loot in Resources.FindObjectsOfTypeAll<LootItem>())
                 if (PcGeometryGate.SceneObject(loot) && loot.gameObject.activeInHierarchy && loot.GetComponentInParent<EFT.Player>(true) == null)
                     Walk(loot.transform, false);
@@ -414,19 +414,19 @@ internal sealed partial class VisibilityEngine
 
         // WindowBreaker mutates only its own Renderer and spawns pieces after damage; sibling panes under
         // the same intact owner are untouched and restore with the owner before any break.
-        if (e.window != null && (!_host.CullWindows.Value || e.window.IsDamaged || e.window.BrakeByDefault))
+        if (e.window != null && (!_settings.CullWindows.Value || e.window.IsDamaged || e.window.BrakeByDefault))
         {
             metrics?.Add(RuntimeMetrics.Counter.CoverageWindow);
             return AuditReason.Window;
         }
 
-        if (e.loot != null && (!_host.CullLoot.Value || e.loot.IsPhysicsOn || e.loot.RigidBody != null || e.loot.Platform != null || e.loot is EFT.Interactive.Corpse))
+        if (e.loot != null && (!_settings.CullLoot.Value || e.loot.IsPhysicsOn || e.loot.RigidBody != null || e.loot.Platform != null || e.loot is EFT.Interactive.Corpse))
         {
             metrics?.Add(RuntimeMetrics.Counter.CoverageLoot);
             return AuditReason.Loot;
         }
 
-        if (e.dynamic && e.loot == null && e.window == null && !_host.CullMovables.Value)
+        if (e.dynamic && e.loot == null && e.window == null && !_settings.CullMovables.Value)
         {
             metrics?.Add(RuntimeMetrics.Counter.CoverageMovable);
             return AuditReason.Movable;
@@ -444,13 +444,13 @@ internal sealed partial class VisibilityEngine
             tag |= 256;
         // An owned entry stays a candidate whatever its flags: our own hide may be enabled=false.
         bool visibleCandidate = EligibleNow(e)
-            && (!e.dynamic || e.startupCandidate || e.owned || _pc?.HasRetainedHidden(e.renderer) == true || e.renderer.enabled && !e.renderer.forceRenderingOff);
-        float staticPadding = _boxSettingsCaptured ? _staticBoxPadding : _host.StaticBoundsPadding?.Value ?? -1;
+            && (!e.dynamic || e.startupCandidate || e.owned || _pc?.Retained.HasRetainedHidden(e.renderer) == true || e.renderer.enabled && !e.renderer.forceRenderingOff);
+        float staticPadding = _boxSettingsCaptured ? _staticBoxPadding : _settings.StaticBoundsPadding.Value;
         bool useStaticPadding = staticPadding >= 0 && !e.dynamic && (e.kind == 0 || e.kind == 2);
         if (useStaticPadding)
             tag |= 512;
-        float scale = _boxSettingsCaptured ? _boxScale : _host.BoundsScale.Value;
-        float padding = useStaticPadding ? staticPadding : _boxSettingsCaptured ? _boxPadding : _host.BoundsPadding.Value;
+        float scale = _boxSettingsCaptured ? _boxScale : _settings.BoundsScale.Value;
+        float padding = useStaticPadding ? staticPadding : _boxSettingsCaptured ? _boxPadding : _settings.BoundsPadding.Value;
         e.orientedBox = TryOrientedAxes(e.localBounds, e.matrix, b, scale, padding, _orientedBounds, e.staticBatched, out e.axes);
         return new Box { center = b.center, extent = b.extents * scale + Vector3.one * padding, tag = tag, valid = visibleCandidate ? 1u : 0u };
     }
@@ -535,7 +535,7 @@ internal sealed partial class VisibilityEngine
         var e = _entries[index];
         if (e.dynamic)
             return;
-        _pc?.ReleaseRetainedForMutation(e.renderer);
+        _pc?.Retained.ReleaseRetainedForMutation(e.renderer);
         InvalidateEntry(index);
         e.dynamic = true;
         e.dynamicIndex = _dynamicEntries.Count;
@@ -559,7 +559,7 @@ internal sealed partial class VisibilityEngine
         var e = _entries[index];
         if (e.retired)
             return;
-        _pc?.ReleaseRetainedForMutation(e.renderer);
+        _pc?.Retained.ReleaseRetainedForMutation(e.renderer);
         InvalidateEntry(index);
         if (_boxes[index].valid == 1)
             Eligible[e.kind]--;
@@ -609,7 +609,7 @@ internal sealed partial class VisibilityEngine
             _activationDeadline.Remove(owner);
             return;
         }
-        _pc?.ReleaseRetainedOwner(owner);
+        _pc?.Retained.ReleaseRetainedOwner(owner);
         if (retire)
             _retiredOwners.Add(owner);
         if (retire)
@@ -700,7 +700,7 @@ internal sealed partial class VisibilityEngine
                 {
                     if (!_entries[i].retired && _entries[i].kind == 2)
                     {
-                        _pc?.ReleaseRetainedForMutation(_entries[i].renderer);
+                        _pc?.Retained.ReleaseRetainedForMutation(_entries[i].renderer);
                         InvalidateEntry(i);
                         uint valid = EligibleNow(_entries[i]) ? 1u : 0u;
                         if (_boxes[i].valid == 1)
@@ -837,7 +837,7 @@ internal sealed partial class VisibilityEngine
                 if (parent != e.parent)
                     _auditStudy?.Change(e, 1);
                 _auditStudy?.Change(e, 2);
-                _pc?.ReleaseRetainedForMutation(r);
+                _pc?.Retained.ReleaseRetainedForMutation(r);
                 InvalidateEntry(index);
                 if (_boxes[index].valid == 1)
                     Eligible[e.kind]--;
@@ -854,7 +854,7 @@ internal sealed partial class VisibilityEngine
             fullRefresh = true;
             e.unsupportedRecoveryDriver = HasUnsupportedDriver(e);
             bool eligible = EligibleNow(e);
-            if (!eligible || !e.owned && (!r.enabled || r.forceRenderingOff) && _pc?.HasRetainedHidden(r) != true)
+            if (!eligible || !e.owned && (!r.enabled || r.forceRenderingOff) && _pc?.Retained.HasRetainedHidden(r) != true)
             {
                 Metrics?.Add(RuntimeMetrics.Counter.AuditIneligibleOrDisabled);
                 Metrics?.Add(eligible ? RuntimeMetrics.Counter.AuditExternalDisabled : RuntimeMetrics.Counter.AuditIneligible);
@@ -910,7 +910,7 @@ internal sealed partial class VisibilityEngine
             if (ownerChanged || matrix != e.matrix || parent != e.parent || mesh != e.mesh || !b.Equals(e.rawBounds) || axesChanged || valid != _boxes[index].valid)
             {
                 if (matrix != e.matrix || parent != e.parent || mesh != e.mesh || !b.Equals(e.rawBounds) || axesChanged)
-                    _pc?.ReleaseRetainedForMutation(r);
+                    _pc?.Retained.ReleaseRetainedForMutation(r);
                 if (_auditStudy != null && (matrix != e.matrix || mesh != e.mesh || !b.Equals(e.rawBounds) || axesChanged))
                     _auditStudy.Change(e, 3);
                 var tested = _boxes[index];
@@ -1009,7 +1009,7 @@ internal sealed partial class VisibilityEngine
         bool player = e.renderer.GetComponentInParent<EFT.Player>(true) != null;
         if (player)
         {
-            _pc?.ReleaseRetainedForMutation(e.renderer);
+            _pc?.Retained.ReleaseRetainedForMutation(e.renderer);
             DetachDisabledLod(index, e);
             if (!e.attachedToPlayer || e.owned || e.pending || e.desired || _boxes[index].valid == 1)
             {

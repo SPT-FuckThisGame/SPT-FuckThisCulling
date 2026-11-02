@@ -146,15 +146,25 @@ These are bridge snippets, not `dotnet test` projects. Most construct isolated p
 
 | Group | Count | State/prerequisites |
 | --- | ---: | --- |
-| `safe` | 48 | Already-paused Edit mode, current Release DLL, exclusive Editor/GPU lane, D3D11 compute/readback, no competing loaded bundle/capture. Includes GPU/native tests; “safe” does not mean CPU-only. |
+| `safe` | 50 | Already-paused Edit mode, current Release DLL, exclusive Editor/GPU lane, D3D11 compute/readback, no competing loaded bundle/capture. Includes GPU/native tests; “safe” does not mean CPU-only. |
 | `asset` | 4 | Already-paused Edit mode **and authorization to import/save/delete isolated Unity Assets folders/scenes**. Includes real `/Locations/` collector and source-compute tests. |
 | `playmode` | 4 | **Already-paused Play mode**; never entered by the runner. PC light tests additionally need native `CullingManager` and no active optic override. No timed capture or competing plugin may own the state. |
 
 The runner submits strictly serially. For an asynchronous GPU submission its status companion is the **next** bridge call; it waits for a terminal status with bounded attempts before another fixture. Pending/submitted is never PASS. If a GPU lane remains pending, inspect/retire its resources before any more GPU work. The runner records responses, marker, group, duration and failure detail in timestamped `artifacts/test-output/results-*.json` and returns nonzero for failures. It never starts Play, builds, installs or repairs prerequisites.
 
+### Frozen equivalence baseline
+
+`artifacts/baseline/aac2d6a/` holds the frozen reference build of commit `aac2d6a`: `FuckThisCulling.dll`, `receipt.txt`, `fuckthisculling` (the compute bundle, sha256 `2d3aceb4…`, identical to `assets/`) and `FuckThisCullingTiming.dll` (native sources unchanged since `aac2d6a`). The plugin loads the bundle and timing helper from its DLL folder, so an Editor capture of the baseline DLL needs all of them; without the bundle it fails with `Cannot load fuckthisculling compute bundle`. `receipt.txt` has exactly two lines, `commit=aac2d6a` and `sha256=<64 lowercase hex>`, and covers only the managed DLL. The folder is built from `git archive aac2d6a` extracted to `artifacts/baseline/src/`. Pass the managed DLL explicitly with `-Baseline artifacts/baseline/aac2d6a/FuckThisCulling.dll`; the default is the current build, which is not independent equivalence evidence.
+
+The Phase 0 checks below exist in the tree. The two equivalence fixtures are `safe` and run in the default group; the perf snippet is on demand only.
+
+- `RefactorEquivalenceFixture` (`safe`, marker `REFACTOR_EQUIVALENCE_PASS steps=600 lanes=64 reuses=<n> controls=2 identical=<0|1> baseline=<8 hex> current=<8 hex>`): requires `-Baseline artifacts/baseline/aac2d6a/FuckThisCulling.dll`; without it, it fails with `baseline DLL does not match frozen receipt`. It runs 600 seeded steps through the frozen engine and the current engine and compares per-lane state, counters and versions. The frozen aac2d6a block inside the fixture is never edited. Negative control (a) must trip at step 10, lane 5, field `forceRenderingOff`. Negative control (b) changes `ControlSetting`/`ControlValue` (`StableQueries=3`) and must also trip. `identical=1` only when the baseline and current DLL SHA-256 hashes match (`identical=0` otherwise). It writes `artifacts/test-output/refactor-equivalence.txt` with a `coverage ...` line.
+- `SuppressionOrderFixture` (`safe`, marker `SUPPRESSION_ORDER_PASS paths=<n> reveals=<n> negative=tripped`): records native write order through `NativeWriteTrace` (see [architecture](architecture.md#native-renderer-state-ownership)). It writes `artifacts/test-output/suppression-order.txt`.
+- `tests/perf/RefactorConsumerPerf.cs` (on demand, paused Edit mode): run `pwsh ./scripts/Invoke-Bridge.ps1 -Snippet tests/perf/RefactorConsumerPerf.cs -Baseline artifacts/baseline/aac2d6a/FuckThisCulling.dll`. The first output line is `REFACTOR_CONSUMER_PERF ratio=… baselineMedianUs=… currentMedianUs=… gc0Delta=… monoGrowth=… result=PASS|FAIL`. PASS requires median ratio ≤ 1.05, current `gc0Delta` 0 and `monoGrowth` ≤ 0. Recorded M0 result (2026-11-02, baseline `e2678464` vs current `9a237680`, 20,000 lanes, 1,000 changed lanes per consume, 9 × 2,000 consumes): ratio 1.00 (both medians 5.8 µs), median-of-means 0.9965, `gc0Delta` 0. This is an Editor CPU microbenchmark on synthetic data, not a frame-time claim; Stopwatch resolution is 0.1 µs, so medians are quantized.
+
 ### Complete static fixture inventory
 
-Names are `.cs` files in `tests/fixtures/`. The registry contains **56 fixture submissions** (48 safe, 4 asset, 4 playmode) and **11 paired status readers**. This table describes the runner contract, **not executed PASS results**. Paired status readers are part of their parent fixture, not additional independent regressions.
+Names are `.cs` files in `tests/fixtures/`. The registry contains **58 fixture submissions** (50 safe, 4 asset, 4 playmode) and **11 paired status readers**. This table describes the runner contract, **not executed PASS results**. Paired status readers are part of their parent fixture, not additional independent regressions.
 
 | Fixture | Group | Required success marker / companion |
 | --- | --- | --- |
@@ -202,6 +212,7 @@ Names are `.cs` files in `tests/fixtures/`. The registry contains **56 fixture s
 | PcLodGroupOwnershipFixture | safe | `PC_LOD_GROUP_OWNERSHIP_PASS` |
 | PcRetainedDetailsFixture | safe | `PC_RETAINED_DETAILS_FIXTURE_PASS` |
 | PcUncertainFollowFixture | safe | `PC_UNCERTAIN_FOLLOW_FIXTURE_PASS`; CPU-only: Hi-Z-uncertain/outside unowned PC detail hand-back to PC live desired visibility (delta-cache follow lanes, hide only while desired decode is ready, immediate reveal on visible and on readiness loss, resume, per-renderer undecoded-group fail-open, occluded adoption, exact baseline restore, lifecycle/external-write relinquishment, PreserveShadows exclusion, camera-loss stop). |
+| RefactorEquivalenceFixture | safe | `REFACTOR_EQUIVALENCE_PASS steps=600 lanes=64 reuses=<n> controls=2 identical=<0\|1> baseline=<8 hex> current=<8 hex>`; requires `-Baseline artifacts/baseline/aac2d6a/FuckThisCulling.dll`; writes `artifacts/test-output/refactor-equivalence.txt` with a `coverage ...` line. |
 | RuntimeMetricsEngineFixture | safe | `RUNTIME_METRICS_ENGINE_PASS` |
 | RuntimeMetricsRecorderFixture | safe | `RUNTIME_METRICS_RECORDER_PASS` |
 | MatchedBenchmarkFixture | safe | `MATCHED_BENCHMARK_PASS` (CPU-only synthetic arm clock) |
@@ -211,6 +222,7 @@ Names are `.cs` files in `tests/fixtures/`. The registry contains **56 fixture s
 | StagedEngineNativeFixture | safe | `STAGED_ENGINE_NATIVE_PASS` |
 | StartupPreparationFixture | asset | `STARTUP_PREPARATION_FIXTURE_PASS` |
 | StartupVisibilityCpuFixture | safe | `STARTUP_VISIBILITY_CPU_PASS` |
+| SuppressionOrderFixture | safe | `SUPPRESSION_ORDER_PASS paths=<n> reveals=<n> negative=tripped`; records native write order through `NativeWriteTrace`; writes `artifacts/test-output/suppression-order.txt`. |
 | TargetedCacheCpuFixture | safe | `TARGETED_CACHE_CPU_FIXTURE_PASS` |
 | TinyHoleSparseCpuFixture | safe | `TINY_HOLE_SPARSE_CPU_PASS` |
 | VisibilityStabilityCacheFixture | safe | `VISIBILITY_STABILITY_CACHE_FIXTURE_PASS`; includes live decal visible-share cache cutover: raise/lower/enable/disable share and change distance, once-per-real-change generation invalidation through `SyncDecalPolicy`, retire retained/ready/staged/predecessor/pending/tiny-hole/confirmation-phase caches, preserve busy-slot and owned-renderer state, force first-fresh full decode despite an empty GPU change mask, rebuild desired state for unchanged reason-33/reason-39 occlusion, complete the normal confirmation count across unchanged packets without another invalidation, and allow immediate reveals. |
@@ -244,6 +256,7 @@ The dated fixture baselines (the 0.1.36 pre-migration baseline, the 0.2.0 migrat
 
 | Token | Value |
 | --- | --- |
+| `@@FIXTURE_KIT@@` | Replaced first, by the text of `tests/fixtures/kit/FixtureKit.cs`; the kit may itself use the other tokens. Unresolved tokens still throw. |
 | `@@REPO@@` | Repository root with forward slashes. |
 | `@@BIN@@` | Release `netstandard2.1` binary directory. |
 | `@@ASSETS@@` | Repository `assets/`. |
@@ -254,6 +267,12 @@ The dated fixture baselines (the 0.1.36 pre-migration baseline, the 0.2.0 migrat
 
 A snippet is a complete **method body**, not a class/using declaration. Byte-loaded assemblies remain resident until domain reload; they are not hot-unload coverage. Preserve fixture checks and cleanup rather than weakening prerequisites to make a suite appear green.
 
+### Fixture kit
+
+`tests/fixtures/kit/FixtureKit.cs` is the shared helper kit. `Invoke-Bridge.ps1` pastes its text in place of `@@FIXTURE_KIT@@` before the other tokens are substituted. Every identifier starts with `Kit`, so it does not collide with a fixture's own helpers. Snippets reach engine members only through production member names (`KitGet`/`KitSet`/`KitCall`) or the named semantic accessors; the kit reads no host variables. `KitSettings` binds real defaults into an uninitialized `Plugin` against a real `ConfigFile`, with overrides addressed by Plugin member name (for example `StableQueries`). Before WP1.1, `KitHost` cannot honour a `Func<bool>` that returns true and throws at creation. `DisabledLodCpuFixture.cs` and `ConsumerFixture.cs` are the reference migrations.
+
+`KitPluginApi(assembly)` resolves the plugin entry points that `tests/measurement/` snippets use (mode switch, engine and gate access, Benchmark access, runtime measurement start/sample/stop) once per loaded assembly. It probes the planned post-WP1.2 owners first and then the aac2d6a names, and throws a `MissingMemberException` listing both candidates when neither layout matches. Readers come from `KitApiGet<T>(api, key)`; `KitPluginActive(assembly)` returns the static active-measurement reader, or null for builds without one. `LoadMeasurementPlugin.cs` loads `@@BASELINE_DLL@@`, which defaults to the current DLL, so a capture against the frozen build passes `-Baseline artifacts/baseline/aac2d6a/FuckThisCulling.dll`.
+
 `Run-Fixtures.ps1` requests an Editor script reload before the suite (skipped while playing, or with `-NoDomainReload`): fixtures are one-shot per AppDomain (submission keys) and `Assembly.LoadFrom` caches `@@BIN@@`, so a reload is what makes a rerun test the current build.
 
 ## Debugging, profiling, and measurement
@@ -261,7 +280,7 @@ A snippet is a complete **method body**, not a class/using declaration. Byte-loa
 1. Start with status/logs: startup phase timings/restarts, the `Hi-Z culling on` status's `seed source=pc-desired` vs fallback and `details hidden` count, camera layout, result age, busy drops, active/cold audit populations and transition counts. Enable the read-only overlay only for diagnosis; its core timing excludes UI.
 2. Use ConfigurationManager **Actions** to freeze/resume visibility, start/stop frame CSV, capture 128 queries of renderer churn, or export a census. Outputs are under plugin-relative `captures/`. Freeze is diagnostic and deliberately suppresses ordinary temporal/camera reevaluation.
 3. Enable `GpuTimestamps` **before starting Hi-Z** for native D3D11 Hi-Z/query ranges. Missing data is unavailable, not zero. These ranges are overhead measurements, not net GPU-frame savings.
-4. `tests/perf/` contains `GpuOptionCpuProbe.cs` (CPU option probe) and `DistantDetailEnvelopeFixture.cs` (distant-detail GPU envelope probe). They are synthetic component costs, not frame-time acceptance. Never run a competing GPU probe alongside fixtures or captures.
+4. `tests/perf/` contains `GpuOptionCpuProbe.cs` (CPU option probe) and `DistantDetailEnvelopeFixture.cs` (distant-detail GPU envelope probe). They are synthetic component costs, not frame-time acceptance. Never run a competing GPU probe alongside fixtures or captures. `RefactorConsumerPerf.cs` is the Phase 0 CPU consumer baseline comparison; see [Frozen equivalence baseline](#frozen-equivalence-baseline).
 5. `tests/measurement/` is an **explicit, authorized Editor workflow**, not an automatic raid launcher: inspect/prepare the environment, enter the guarded Play session, supply a private measurement config/runtime under `@@OUT@@/measurement`, load the real plugin, wait for raid readiness, run a bounded capture/observer arm, inspect status/export, dispose owned state and finish the Editor environment. Read each body first. `PrepareCaptureEnvironment` checks the reconstructed shader prerequisites and refuses an existing live world; `LoadMeasurementPlugin` uses a non-saving config copy. `StopOwnedMeasurementRaid` requires the recorded private-profile backup and refuses an unowned raid. Do not fabricate that prerequisite or use it on the user's session.
 6. `tests/analysis/AnalyzeRuntimeMetrics.py` analyzes recorder CSV/provenance/epochs; `AnalyzeAuditPopulation.py` validates audit schema/reason/lane conservation (with `TestAnalyzeAuditPopulation.py`). Pass capture paths explicitly and keep raw data outside tracked source. Preview tools in `tests/tools/` render synthetic overlay data only.
 7. `tests/measurement/RunMotionSweep.cs` and `tests/analysis/AnalyzeMotionSweep.py` are the scripted motion and scope-sweep harness and its analyzer; see [Scripted motion and scope-sweep measurement](#scripted-motion-and-scope-sweep-measurement) for the exact invocation order, truth definition and limits.
@@ -270,6 +289,23 @@ A snippet is a complete **method body**, not a class/using declaration. Byte-loa
 For performance claims, retain version/MVID/hashes, exact configuration, map/time/weather, camera route, AA/render scale, warmup and measurement windows, diagnostics state and cleanup evidence. Compare matched A/D **whole-frame or presentation-time** results with distribution/tails, not just average renderer counts. Do not subtract observer overhead as a hypothetical counterfactual, add overlapping CPU/GPU spans into fake frame cost, or treat a different-pose census as a draw-call comparison. An Editor fixture can verify native flags/compute parity while still missing actual raid visuals, scheduling, bot population, optics and frame delivery.
 
 Before modifying reflected EFT/Perfect Culling integration, inspect the installed `Assembly-CSharp.dll` with the .NET/Unity decompiler tooling, resolve actual types/signatures and read relevant source/IL/callers. Never infer obfuscated fields from an older version's prose. Update focused restoration/lifecycle fixtures with the change, then run authorized verification once all coordinated edits have landed.
+
+### Editor-hosted raid capture of the frozen baseline
+
+`tests/measurement/RunMeasurementCapture.cs` is a method-body snippet driven by `FuckThisCulling.MeasurementNext` (keys `label`, `mode`, `overlay`, `gpuTimers`, `scenario`, `durationSeconds`, `warmupSeconds`, `metrics`). Its D arm adopts the engine the plugin already activated, because `SetMode(D)` only activates a completed preparation and `SetMode(A)` cancels it. Procedure for a D arm:
+
+1. In a started raid, load the plugin with `LoadMeasurementPlugin.cs`.
+2. Set `EnableHiZCulling` on, in the private config copy or on the plugin's entry.
+3. Unpause the raid until `Mode==D`, then pause.
+4. Set `FuckThisCulling.MeasurementNext` and arm. The metadata records `engineAdopted=1`. For an adopted engine the pose callback is registered after the engine's own preCull; this does not matter for `stationary`.
+
+M0 Editor-hosted baseline (2026-11-02): baseline DLL `aac2d6a` (sha256 `e2678464…`, MVID `2f55cad9-8355-4dcd-9dc7-addc2fe16138`), Customs (`bigmap`) with no bots, PMC spawn pose position (291.79, 2.64, −197.16), rotation quaternion (0.00091, −0.15391, 0.00296, −0.98808), installed config snapshot sha256 `79dd8b7b…`, mode D, overlay and GPU timers off, scenario `stationary`, warm-up 5 s and capture 30 s (analysis window 24.99 s, 2,792 rows). Analysis with `python tests/analysis/AnalyzeRuntimeMetrics.py <csv> --warmup-seconds 5` gave:
+
+- core envelope (Prepare + Consume + Callback + OtherCamera): mean 0.178 ms, p50 0.172 ms, p95 0.241 ms, p99 0.304 ms;
+- `profilerAllocatedBytes`: p50 10,152 B, mean 13,448 B;
+- `frameMs`: p50 8.69 ms, p99 13.97 ms.
+
+Later comparisons (M3/M4) check the core-envelope median against this (+5% limit), p99 (+10% limit) and `profilerAllocatedBytes` median, and must use the same map, pose and config snapshot. This is an Editor diagnostic capture: it is not a normal-client, FPS or improvement claim. The spawn pose comes from the raid start and may differ between sessions; record it, and treat a pose mismatch as invalidating the comparison.
 
 ### Fixed-pose A/D measurement protocol
 
