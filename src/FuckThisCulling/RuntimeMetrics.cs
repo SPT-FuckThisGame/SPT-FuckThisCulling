@@ -47,6 +47,7 @@ namespace FuckThisCulling
             FastAuditVisits,ColdRecoveryVisits,ColdRecoverySweepsStarted,ColdRecoverySweepsCompleted,ColdRecoveryPauseFrames,ColdRecoveryOverrunFrames,ColdRecoveryPromotions,
             OpticCameraCalls,OpticPyramidAttach,OpticMergedQueries,OpticHoldConsumes,OpticTransitions,OpticUnsupported,
             DisabledLodApplied,DisabledLodReleased,DisabledLodAuditReleased,DisabledLodRelinquished,
+            BehindQueued,BehindApplied,BehindRevealed,
             Count
         }
         const int Capacity=72000,EventCapacity=32768,CameraCapacity=64;

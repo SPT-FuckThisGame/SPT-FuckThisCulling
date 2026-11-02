@@ -87,6 +87,7 @@ for(int reverse=0;reverse<2;reverse++)for(int config=0;config<cfgNames.Length;co
     foreach(string kernel in new[]{"TestBounds","TestCompact"})
     {
         int k=shader.FindKernel(kernel);cb.SetComputeTextureParam(shader,k,"FullDepth",background);cb.SetComputeBufferParam(shader,k,"Boxes",input);cb.SetComputeBufferParam(shader,k,"BoxAxes",boxAxes);
+        cb.SetComputeTextureParam(shader,k,"ActorMask",Texture2D.blackTexture);
         cb.SetComputeBufferParam(shader,k,"HeldMask",heldMask);
         for(int i=0;i<13;i++)cb.SetComputeTextureParam(shader,k,"H"+i,background);
         if(kernel=="TestBounds")cb.SetComputeBufferParam(shader,k,"Results",full);

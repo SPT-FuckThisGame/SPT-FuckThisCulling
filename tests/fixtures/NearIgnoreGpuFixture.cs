@@ -2,6 +2,7 @@
 EditorApplication.isPaused=true;
 const string key="FuckThisCulling.NearIgnoreGpuV1";
 if(AppDomain.CurrentDomain.GetData(key)!=null)throw new Exception("Inspect prior near-ignore fixture before rerunning");
+Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
 var bundle=AssetBundle.LoadFromFile("@@ASSETS@@/fuckthisculling");if(bundle==null)throw new Exception("Packaged bundle unavailable");
 var shader=bundle.LoadAsset<ComputeShader>("Assets/Editor/FuckThisCullingBuild/Visibility.compute");
@@ -145,9 +146,11 @@ for(int index=0;index<names.Length;index++)for(int rev=0;rev<2;rev++)
     if(bindMode[c]!=0)BindIgnore(r,p,metresCase[c],widthCase[c],heightCase[c],bindMode[c]==2);
     int copy=shader.FindKernel("CopyDepth"),query=shader.FindKernel("TestCompact");
     cb.SetComputeIntParams(shader,"SourceSize",S,S);cb.SetComputeIntParams(shader,"DestinationSize",Half,Half);cb.SetComputeIntParam(shader,"RecordSource",1);
+    cb.SetComputeTextureParam(shader,copy,"ActorMask",Texture2D.blackTexture);
     cb.SetComputeTextureParam(shader,copy,"Source",occluders[r,occluderIndex[c]]);cb.SetComputeTextureParam(shader,copy,"Destination",h0);cb.SetComputeBufferParam(shader,copy,"DepthInfo",info);
     cb.DispatchCompute(shader,copy,Half/8,Half/8,1);
     cb.SetComputeTextureParam(shader,query,"FullDepth",occluders[r,occluderIndex[c]]);cb.SetComputeBufferParam(shader,query,"Boxes",queryBoxes);cb.SetComputeBufferParam(shader,query,"BoxAxes",boxAxes);cb.SetComputeBufferParam(shader,query,"HeldMask",heldMask);
+    cb.SetComputeTextureParam(shader,query,"ActorMask",Texture2D.blackTexture);
     for(int i=0;i<13;i++)cb.SetComputeTextureParam(shader,query,"H"+i,h0);
     cb.SetComputeBufferParam(shader,query,"DepthInfo",info);cb.SetComputeBufferParam(shader,query,"Compact",compact);
     cb.DispatchCompute(shader,query,1,1,1);
@@ -214,6 +217,7 @@ for(int rev=0;rev<2;rev++)
         var info=Buffer(4,4);info.SetData(new uint[4]);var h0=Target(Half,Half);var h1=Target(Half/2,Half/2);var h0s=Target(Half,Half);var snapshotDepth=Target(S,S);
         int copy=shader.FindKernel("CopyDepth"),reduce=shader.FindKernel("ReduceDepth"),snapshotKernel=shader.FindKernel("CopyDepthSnapshot");
         cb.SetComputeIntParams(shader,"SourceSize",S,S);cb.SetComputeIntParams(shader,"DestinationSize",Half,Half);cb.SetComputeIntParam(shader,"RecordSource",1);
+        cb.SetComputeTextureParam(shader,copy,"ActorMask",Texture2D.blackTexture);cb.SetComputeTextureParam(shader,snapshotKernel,"ActorMask",Texture2D.blackTexture);
         cb.SetComputeTextureParam(shader,copy,"Source",pattern);cb.SetComputeTextureParam(shader,copy,"Destination",h0);cb.SetComputeBufferParam(shader,copy,"DepthInfo",info);cb.DispatchCompute(shader,copy,Half/8,Half/8,1);
         cb.SetComputeIntParams(shader,"SourceSize",Half,Half);cb.SetComputeIntParams(shader,"DestinationSize",Half/2,Half/2);cb.SetComputeIntParam(shader,"RecordSource",0);
         cb.SetComputeTextureParam(shader,reduce,"Source",h0);cb.SetComputeTextureParam(shader,reduce,"Destination",h1);cb.SetComputeBufferParam(shader,reduce,"DepthInfo",info);cb.DispatchCompute(shader,reduce,Half/16,Half/16,1);
@@ -227,7 +231,7 @@ for(int rev=0;rev<2;rev++)
     }
 }
 // FullDepth reads: a tiny-hole box 12 m ahead over an all-far level 0 (so only the full-resolution pixels decide) behind a full-screen 0.3 m occluder. With the ignore on, the
-// occluder pixels read far through LoadFullDepth, count as visible and exceed the 1 pixel budget (state 0, reason 0); with it off they occlude (state 1, reason 33 = byte 133).
+// occluder pixels read far through LoadFullDepth, count as visible and exceed the 1 pixel budget (state 0, reason 29 tiny-hole visible = byte 116); with it off they occlude (state 1, reason 33 = byte 133).
 for(int rev=0;rev<2;rev++)foreach(bool on in new[]{true,false})
 {
     int r=rev,token=53000+rev*2+(on?1:0);var p=Projection(rev);float far=rev==1?0f:1f;string label="tiny-hole FullDepth "+(on?"enabled":"disabled")+" z="+r;
@@ -238,9 +242,10 @@ for(int rev=0;rev<2;rev++)foreach(bool on in new[]{true,false})
     var farLevel=Target(Half,Half);cb.SetRenderTarget(farLevel);cb.ClearRenderTarget(false,true,new Color(far,far,far,far));
     var info=Buffer(4,4);info.SetData(new uint[]{S,S,0,(uint)token});var compact=Buffer(5,4);compact.SetData(new uint[5]);int query=shader.FindKernel("TestCompact");
     cb.SetComputeTextureParam(shader,query,"FullDepth",occluders[r,0]);cb.SetComputeBufferParam(shader,query,"Boxes",detailBoxes);cb.SetComputeBufferParam(shader,query,"BoxAxes",boxAxes);cb.SetComputeBufferParam(shader,query,"HeldMask",heldMask);
+    cb.SetComputeTextureParam(shader,query,"ActorMask",Texture2D.blackTexture);
     for(int i=0;i<13;i++)cb.SetComputeTextureParam(shader,query,"H"+i,farLevel);
     cb.SetComputeBufferParam(shader,query,"DepthInfo",info);cb.SetComputeBufferParam(shader,query,"Compact",compact);cb.DispatchCompute(shader,query,1,1,1);
-    uint expected=on?0u:133u;bool enabled=on;
+    uint expected=on?116u:133u;bool enabled=on;
     ReadBuffer(compact,label+" compact",data=>
     {
         Check(data.Length==5,label+" compact ABI");if(data.Length!=5)return;

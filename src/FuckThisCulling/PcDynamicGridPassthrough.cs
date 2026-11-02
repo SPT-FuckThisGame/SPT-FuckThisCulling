@@ -217,7 +217,19 @@ namespace FuckThisCulling
             return __exception;
         }
 
-        internal static bool DesiredReady(Vector3 position,out long generation,out int cell,out string reason)
+        // Continuously re-evaluated followers (retained details, uncertain follows, light eligibility) use PC's
+        // own rule: RecomputeVisibilityJob keeps a decoded cell's visibility while that cell stays the nearest
+        // overlapping one, even when the observer is outside its bounds, so position never gates readiness here.
+        // A nearest-cell change shows up as a changed published cell id and invalidates immediately.
+        internal static bool DesiredReady(out long generation,out int cell,out string reason)
+            => DesiredReadyCore(null,out generation,out cell,out reason);
+
+        // One-shot startup seed: the published cell id may still be stale right after spawn/teleport, so a decode
+        // taken at a different observer position is only borrowed while the camera remains inside the active cell.
+        internal static bool DesiredReadyAt(Vector3 position,out long generation,out int cell,out string reason)
+            => DesiredReadyCore(position,out generation,out cell,out reason);
+
+        private static bool DesiredReadyCore(Vector3? position,out long generation,out int cell,out string reason)
         {
             try
             {
@@ -226,12 +238,12 @@ namespace FuckThisCulling
                     generation=decodeGeneration;cell=PerfectCullingCrossSceneSampler.CullingCellId;
                     if(decodedEpoch!=observerEpoch){reason=observerError??"no successful decode since gameplay camera activation";return false;}
                     if(cell!=decodedCell){reason="observer cell changed after decode";return false;}
-                    if((position-decodedPosition).sqrMagnitude>0.01f)
+                    if(position.HasValue&&(position.Value-decodedPosition).sqrMagnitude>0.01f)
                     {
                         // Movement inside the already-decoded oriented cell does not require another decode.
                         var current=activeCell.GetValue(null) as CullingCellData;
                         bool inside=false;
-                        if(current!=null&&current.RuntimeCellId==cell)current.CellBounds.ClosestPointOriented(position,out inside);
+                        if(current!=null&&current.RuntimeCellId==cell)current.CellBounds.ClosestPointOriented(position.Value,out inside);
                         if(!inside){reason="observer moved outside decoded cell";return false;}
                     }
                     reason=null;return true;

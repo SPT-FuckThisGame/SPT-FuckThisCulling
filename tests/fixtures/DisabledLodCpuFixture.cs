@@ -69,7 +69,9 @@ object Engine(bool enabled=true,int capacity=32,bool keep=false)
     Set(engine,"boxes",Array.CreateInstance(boxType,capacity));Set(engine,"applyQueue",new int[capacity]);Set(engine,"slots",Array.CreateInstance(slotType,3));
     Set(engine,"deltaCache",Activator.CreateInstance(deltaCacheType,flags,null,new object[]{capacity},null));
     Set(engine,"disableLods",enabled);Set(engine,"disabledLodBudgetFrame",-1);
-    Call(engine,"CaptureShadowPolicy");return engine;
+    // Two bits per lane (bit 0 held, bit 1 hidden); the engine's SyncHeldBit keeps them, the GPU upload is not exercised here.
+    Set(engine,"heldBits",new uint[(capacity+15)/16]);Set(engine,"heldDirtyMin",int.MaxValue);Set(engine,"heldDirtyMax",-1);
+    Call(engine,"CaptureShadowPolicy");Call(engine,"BindPcDetailHooks");return engine;
 }
 int Register(object engine,MeshRenderer renderer)
 {
@@ -78,6 +80,9 @@ int Register(object engine,MeshRenderer renderer)
 }
 int[] RegisterAll(object engine,MeshRenderer[] members)=>members.Select(renderer=>Register(engine,renderer)).ToArray();
 object Entry(object engine,int index)=>((System.Collections.IList)Get(engine,"entries"))[index];
+bool LaneBit(object engine,int index,int bit)=>((((uint[])Get(engine,"heldBits"))[index>>4]>>((index&15)*2+bit))&1u)!=0;
+bool HeldBit(object engine,int index)=>LaneBit(engine,index,0);
+bool HiddenBit(object engine,int index)=>LaneBit(engine,index,1);
 void EnsureDictionary(object engine,string name){if(Get(engine,name)==null){var field=et.GetField(name,flags);field.SetValue(engine,Activator.CreateInstance(field.FieldType));}}
 object LinkSiblingShadow(object engine,LODGroup group,MeshRenderer proxy,int[] indices,out object shadowState)
 {
@@ -114,8 +119,18 @@ void NextFrame(object engine)
     // The Editor stays paused: invalidate only the production frame stamp, not Time or global state.
     Set(engine,"disabledLodBudgetFrame",Time.frameCount-1);
 }
-void Pump(object engine)=>Call(engine,"PumpSuppressionOnly",false);
-void Apply(object engine)=>Call(engine,"ApplyDisabledLods");
+// The Editor clock cannot be advanced: shift a queued group's dwell start and slot time into the past instead (Pump/Apply age every queued group).
+float dwell=(float)et.GetField("DisabledLodDwellSeconds",staticFlags).GetRawConstantValue();
+void AgeGroup(object state)
+{
+    float since=(float)Get(state,"hiddenSince");if(!Flag(state,"queued")||since<0f)return;
+    Set(state,"hiddenSince",since-dwell-1f);Set(state,"queuedAt",(float)Get(state,"queuedAt")-dwell-1f);
+}
+void AgeAll(object engine){foreach(var state in ((System.Collections.IDictionary)Get(engine,"lodGroups")).Values)AgeGroup(state);}
+void Pump(object engine){AgeAll(engine);PumpRaw(engine);}
+void PumpRaw(object engine)=>Call(engine,"PumpSuppressionOnly",false);
+void Apply(object engine){AgeAll(engine);ApplyRaw(engine);}
+void ApplyRaw(object engine)=>Call(engine,"ApplyDisabledLods");
 void Audit(object engine)=>Call(engine,"AuditDisabledLods");
 // A registered, fully hidden, applied group on the next frame.
 (LODGroup group,MeshRenderer[] members,int[] indices,object state) Disabled(object engine,string name)
@@ -134,6 +149,29 @@ void Audit(object engine)=>Call(engine,"AuditDisabledLods");
     HideAll(engine,indices);var state=State(engine,group);NextFrame(engine);Apply(engine);
     Check(!group.enabled&&Flag(state,"disabled")&&Flag(shadowState,"suppressed"),name+" setup disables the fully hidden colour/shadow group");
     return (group,members,proxy,indices,shadowGroup,shadowState,state);
+}
+// PC gate rig: retained/follower state for an engine-registered PC detail, hidden through the production gate writer (ApplyRetainedVisibility),
+// so the engine hooks fire exactly as in D. No native decode, bake groups, cameras or jobs are involved.
+var retainedType=gt.GetNestedType("RetainedDetail",BindingFlags.NonPublic);var gateFlagsType=gt.GetNestedType("Flags",BindingFlags.NonPublic);var snapshotType=gt.GetNestedType("Snapshot",BindingFlags.NonPublic);
+var gateLayout=Activator.CreateInstance(gt.GetNestedType("Layout",BindingFlags.NonPublic),true);
+var samplerType=((FieldInfo)Get(gateLayout,"RecomputeJob")).DeclaringType;var switcherType=((FieldInfo)Get(gateLayout,"SwitcherRenderers")).DeclaringType;
+bool originalWorker=(bool)samplerType.GetField("disableWorkThread",staticFlags).GetValue(null),originalAllow=(bool)switcherType.GetProperty("AllowRuntimeUpdate",staticFlags).GetValue(null,null);
+void GateRig(object gate)
+{
+    if(Get(gate,"snapshot")!=null)return;
+    var saved=Activator.CreateInstance(snapshotType,true);Set(saved,"WorkerDisabled",originalWorker);Set(saved,"SwitchersAllowed",originalAllow);Set(gate,"snapshot",saved);
+}
+void GateHold(object engine,MeshRenderer renderer,bool follower)
+{
+    var gate=Get(engine,"pc");GateRig(gate);
+    var baseline=Activator.CreateInstance(gateFlagsType);Set(baseline,"Enabled",true);Set(baseline,"Forced",false);
+    ((System.Collections.IDictionary)Get(Get(gate,"snapshot"),"Renderers")).Add(renderer,baseline);
+    ((HashSet<Renderer>)Get(gate,"details")).Add(renderer);
+    var state=Activator.CreateInstance(retainedType,true);
+    Set(state,"Baseline",baseline);Set(state,"ExpectedEnabled",true);Set(state,"ExpectedForced",false);Set(state,"Follower",follower);Set(state,"Uncertain",follower);
+    if(follower){((List<Renderer>)Get(gate,"followOrder")).Add(renderer);Set(state,"InFollowOrder",true);}
+    ((System.Collections.IDictionary)Get(gate,"retainedDetails")).Add(renderer,state);((System.Collections.IDictionary)Get(gate,"retainedHistory")).Add(renderer,state);
+    Call(gate,"ApplyRetainedVisibility",renderer,false);
 }
 try
 {
@@ -372,7 +410,7 @@ try
     {
         var engine=Engine();var group=Group("direct detach",out var members);var indices=RegisterAll(engine,members);HideAll(engine,indices);Apply(engine);var state=State(engine,group);
         Check(Flag(state,"disabled")&&!group.enabled,"detach setup disables the group");
-        Call(engine,"DetachDisabledLod",Entry(engine,indices[0]));
+        Call(engine,"DetachDisabledLod",indices[0],Entry(engine,indices[0]));
         Check(group.enabled&&!Flag(state,"disabled")&&Flag(state,"ineligible")&&Count(engine,"LodGroupsIneligible")==1&&Count(engine,"DisabledLodGroups")==0&&Counter(engine,"DisabledLodReleases")==1,"DetachDisabledLod immediately re-enables and invalidates the group");
         Check(Get(Entry(engine,indices[0]),"lodGroup")==null&&!Flag(Entry(engine,indices[0]),"lodResolved"),"DetachDisabledLod clears the entry's group link and resolution");
     }
@@ -471,11 +509,273 @@ try
     {
         var engine=Engine();var mixed=Mixed(engine,"reset shadow states",false);
         Call(engine,"ResetDisabledLodShadowStates");
-        Check(mixed.group.enabled&&!Flag(mixed.state,"disabled")&&Flag(mixed.state,"ineligible")&&Count(engine,"LodGroupsIneligible")==1&&Get(mixed.shadowState,"lodGroup")==null&&Counter(engine,"DisabledLodReleases")==1&&Count(engine,"DisabledLodGroups")==0,"ResetDisabledLodShadowStates re-enables and invalidates every group with shadow members and clears back-links");
+        Check(mixed.group.enabled&&!Flag(mixed.state,"disabled")&&Flag(mixed.state,"ineligible")&&Count(engine,"LodGroupsIneligible")==0&&Count(engine,"LodGroupsTracked")==0&&Get(mixed.shadowState,"lodGroup")==null&&Counter(engine,"DisabledLodReleases")==1&&Count(engine,"DisabledLodGroups")==0,"ResetDisabledLodShadowStates re-enables and drops every group with shadow members and clears back-links");
         Call(engine,"RestoreAll");Check(mixed.group.enabled&&mixed.proxy.enabled&&mixed.members.All(r=>!r.forceRenderingOff)&&Counter(engine,"DisabledLodReleases")==1,"RestoreAll after a shadow reset restores proxy and colours without another release");
     }
+    {
+        // A shadow reset forgets the group (instead of leaving it ineligible forever); the catch-up pass re-resolves its owned members.
+        var engine=Engine();var mixed=Mixed(engine,"reset then catch-up",false);
+        Call(engine,"ResetDisabledLodShadowStates");
+        Check(Count(engine,"LodGroupsTracked")==0&&Count(engine,"LodGroupsIneligible")==0&&!((System.Collections.IDictionary)Get(engine,"lodGroups")).Contains(mixed.group)&&mixed.indices.All(i=>!Flag(Entry(engine,i),"lodResolved")&&Get(Entry(engine,i),"lodGroup")==null),"a shadow reset drops the group and unresolves its members");
+        Call(engine,"StartDisabledLodCatchup");Call(engine,"StepDisabledLodCatchup");
+        var state=State(engine,mixed.group);
+        Check(!ReferenceEquals(state,mixed.state)&&!Flag(state,"ineligible")&&Count(state,"hidden")==3&&Count(state,"shadowHidden")==1&&Flag(state,"queued")&&ReferenceEquals(Get(mixed.shadowState,"lodGroup"),state)&&!(bool)Get(engine,"disabledLodCatchupActive"),"catch-up re-resolves the owned members into a fresh eligible group that links the proxy again");
+        Apply(engine);Check(!mixed.group.enabled&&Flag(state,"disabled"),"the re-resolved group disables after its dwell");
+        Call(engine,"RestoreAll");Check(mixed.group.enabled&&mixed.members.All(r=>!r.forceRenderingOff),"RestoreAll after catch-up restores the members and re-enables the group");
+    }
+    {
+        // While the shadow topology is prepared nothing is resolved, so a proxy whose state does not exist yet cannot make the group ineligible.
+        var engine=Engine();Set(engine,"shadowTopologyPreparing",true);
+        var group=GroupWithShadow("deferred shadow topology",out var members,out var proxy);var indices=RegisterAll(engine,members);
+        HideAll(engine,indices);
+        Check(Count(engine,"LodGroupsTracked")==0&&Count(engine,"LodGroupsIneligible")==0&&Pending(engine)==0&&indices.All(i=>Owned(engine,i)&&!Flag(Entry(engine,i),"lodResolved")),"owned hides are not resolved while the shadow topology is being prepared");
+        var shadowGroup=LinkSiblingShadow(engine,group,proxy,indices,out var shadowState);
+        Set(engine,"shadowTopologyPreparing",false);
+        Call(engine,"SetShadowGroupSuppressed",shadowGroup,true);
+        Check(Flag(shadowState,"suppressed")&&!proxy.enabled,"the sibling proxy is suppressed once the topology is final");
+        Call(engine,"StartDisabledLodCatchup");Call(engine,"StepDisabledLodCatchup");
+        var state=State(engine,group);
+        Check(!Flag(state,"ineligible")&&((Array)Get(state,"shadowMembers")).Length==1&&Count(state,"hidden")==3&&Count(state,"shadowHidden")==1&&Flag(state,"queued"),"catch-up resolves the deferred members with the tracked proxy as a shadow member");
+        Apply(engine);Check(!group.enabled&&Flag(state,"disabled"),"the group with a tracked sibling proxy disables");
+        Call(engine,"RestoreAll");
+    }
+    {
+        // Gate hides from before the hooks were bound are replayed by the catch-up pass; a renderer registered after the gate hid it is counted at registration.
+        var engine=Engine(capacity:64);var gate=Get(engine,"pc");var group=Group("gate replay",out var members);var indices=RegisterAll(engine,members);
+        Call(engine,"UnbindPcDetailHooks");GateHold(engine,members[2],true);
+        Check(Count(engine,"PcGateHidden")==0&&!Flag(Entry(engine,indices[2]),"lodGateHidden")&&(bool)Call(gate,"HidesDetail",members[2]),"a gate hide before the hooks are bound is not counted");
+        Call(engine,"BindPcDetailHooks");Call(engine,"Hide",indices[0]);Call(engine,"Hide",indices[1]);var state=State(engine,group);
+        Check(Count(state,"hidden")==2&&!Flag(state,"queued"),"the unnoticed gate hide leaves the group incomplete");
+        Call(engine,"StartDisabledLodCatchup");Call(engine,"StepDisabledLodCatchup");
+        Check(Count(engine,"PcGateHidden")==1&&Flag(Entry(engine,indices[2]),"lodGateHidden")&&Count(state,"hidden")==3&&Flag(state,"queued")&&!(bool)Get(engine,"disabledLodCatchupActive"),"catch-up replays the gate hide into the group and queues it");
+        Apply(engine);Check(!group.enabled&&Flag(state,"disabled"),"the replayed group disables after its dwell");
+        Call(engine,"RestoreAll");
+        var lateEngine=Engine(capacity:64);var lateGroup=Group("gate late registration",out var lateMembers);var a=Register(lateEngine,lateMembers[0]);var b=Register(lateEngine,lateMembers[1]);
+        GateHold(lateEngine,lateMembers[2],true);
+        Check(Count(lateEngine,"PcGateHidden")==0,"a gate-held renderer without an entry is not counted");
+        int c=Register(lateEngine,lateMembers[2]);
+        Check(Flag(Entry(lateEngine,c),"lodGateHidden")&&Count(lateEngine,"PcGateHidden")==1,"registration counts a renderer the gate already holds hidden");
+        Call(lateEngine,"Hide",a);Call(lateEngine,"Hide",b);var lateState=State(lateEngine,lateGroup);
+        Check(Count(lateState,"hidden")==3&&Flag(lateState,"queued")&&!Flag(lateState,"ineligible"),"engine hides complete the group with the late-registered gate-held member");
+        Call(lateEngine,"RestoreAll");
+    }
+    {
+        // PC proxies the handoff suppressed count as gate-held members and are released before gate Restore writes them.
+        var engine=Engine(capacity:64);var gate=Get(engine,"pc");var group=Group("pc proxy member",out var members);var indices=RegisterAll(engine,members);
+        GateRig(gate);
+        var baseline=Activator.CreateInstance(gateFlagsType);Set(baseline,"Enabled",true);Set(baseline,"Forced",false);
+        ((System.Collections.IDictionary)Get(Get(gate,"snapshot"),"Renderers")).Add(members[2],baseline);
+        ((HashSet<Renderer>)Get(gate,"Proxies")).Add(members[2]);members[2].enabled=false;
+        Check((bool)Call(gate,"HidesDetail",members[2]),"a suppressed PC proxy is held by the gate");
+        Call(engine,"StartDisabledLodCatchup");Call(engine,"StepDisabledLodCatchup");
+        Check(Flag(Entry(engine,indices[2]),"lodGateHidden")&&Count(engine,"PcGateHidden")==1,"replay counts the suppressed proxy");
+        Call(engine,"Hide",indices[0]);Call(engine,"Hide",indices[1]);var state=State(engine,group);Apply(engine);
+        Check(!group.enabled&&Flag(state,"disabled"),"engine-owned members plus a suppressed proxy disable the group");
+        var order=new List<string>();var all=(Action)Get(gate,"AllDetailsDrawable");
+        Set(gate,"AllDetailsDrawable",(Action)(()=>{all();order.Add((group.enabled?"group enabled":"group disabled")+"/"+(members[2].enabled?"member drawable":"member hidden"));}));
+        Call(gate,"Restore");
+        Check(order.Count==1&&order[0]=="group enabled/member hidden"&&members[2].enabled&&group.enabled,"gate Restore re-enables the group before the proxy is restored");
+        Call(engine,"RestoreAll");
+    }
+    {
+        // Census: first blocking reason per enabled group.
+        var off=Engine(false);var offGroup=Group("census off",out var offMembers);
+        Check((string)Call(off,"CensusLodGroup",offGroup)=="setting-off","setting off is reported");
+        var engine=Engine(capacity:64);
+        var partial=Group("census partial",out var pm);var pi=RegisterAll(engine,pm);Call(engine,"Hide",pi[0]);Call(engine,"Hide",pi[1]);
+        Check((string)Call(engine,"CensusLodGroup",partial)=="uncounted:drawn"&&(string)Call(engine,"CensusLodMember",pm[0])=="ok-owned","a drawn member blocks and is named");
+        pm[2].gameObject.SetActive(false);
+        Check((string)Call(engine,"CensusLodGroup",partial)=="uncounted:inactive","an inactive registered member blocks and is named");
+        pm[2].gameObject.SetActive(true);Call(engine,"Hide",pi[2]);
+        Check((string)Call(engine,"CensusLodGroup",partial)=="dwell-pending","a complete group inside its dwell is reported as such");
+        var partialState=State(engine,partial);AgeAll(engine);
+        Check((string)Call(engine,"CensusLodGroup",partial)=="apply-pending(budget/queue)","a complete group past its dwell waits for apply");
+        ApplyRaw(engine);Check(!partial.enabled,"setup: the group disables");partial.enabled=true;
+        Check((string)Call(engine,"CensusLodGroup",partial)=="relinquished-external-enable","an externally re-enabled disabled group is reported as relinquished");
+        var unmanaged=Group("census unmanaged",out var um);var ui=new[]{Register(engine,um[0]),Register(engine,um[1])};Call(engine,"Hide",ui[0]);Call(engine,"Hide",ui[1]);
+        Check((string)Call(engine,"CensusLodGroup",unmanaged)=="ineligible:unmanaged-member"&&(string)Call(engine,"CensusLodMember",um[2])=="unregistered-drawn","an unregistered member is the recorded ineligibility cause");
+        var untracked=Group("census untracked",out var tm);RegisterAll(engine,tm);
+        Check((string)Call(engine,"CensusLodGroup",untracked)=="untracked:drawn","a never-resolved group names its first non-qualifying member");
+    }
+    {
+        // Disable dwell: only a group whose members all stayed hidden for the dwell is disabled; any reveal cancels it with no write.
+        var engine=Engine();
+        var steady=Group("dwell steady",out var steadyMembers);var steadyIndices=RegisterAll(engine,steadyMembers);HideAll(engine,steadyIndices);var steadyState=State(engine,steady);
+        Check(dwell==.75f&&Flag(steadyState,"queued")&&(float)Get(steadyState,"hiddenSince")>=0f&&Pending(engine)==1,"completing a group starts the 0.75 s dwell and queues it");
+        NextFrame(engine);ApplyRaw(engine);
+        Check(steady.enabled&&!Flag(steadyState,"disabled")&&Flag(steadyState,"queued")&&Pending(engine)==1&&Counter(engine,"DisabledLodApplies")==0&&Count(engine,"disabledLodAttempts")==0,"a group inside its dwell is neither disabled nor charged to the 128/frame budget and keeps its slot");
+        var flipper=Group("dwell flipper",out var flipMembers);var flipIndices=RegisterAll(engine,flipMembers);HideAll(engine,flipIndices);var flipState=State(engine,flipper);
+        long releases=Counter(engine,"DisabledLodReleases");
+        Call(engine,"Restore",flipIndices[1]);
+        Check((float)Get(flipState,"hiddenSince")<0f&&flipper.enabled&&Counter(engine,"DisabledLodReleases")==releases&&Counter(engine,"DisabledLodApplies")==0,"a member reveal during the dwell cancels it without any release or setter call");
+        AgeAll(engine);NextFrame(engine);ApplyRaw(engine);
+        Check(!steady.enabled&&Flag(steadyState,"disabled")&&Counter(engine,"DisabledLodApplies")==1,"a steadily hidden group is disabled once its dwell elapsed");
+        Check(flipper.enabled&&!Flag(flipState,"disabled")&&!Flag(flipState,"queued")&&Pending(engine)==0&&Counter(engine,"DisabledLodReleases")==releases,"the cancelled group is dropped from the queue and is never disabled");
+        Call(engine,"Hide",flipIndices[1]);
+        Check(Flag(flipState,"queued")&&(float)Get(flipState,"hiddenSince")>=0f&&Pending(engine)==1,"re-completing the cancelled group starts a fresh dwell");
+        NextFrame(engine);ApplyRaw(engine);
+        Check(flipper.enabled&&!Flag(flipState,"disabled")&&Counter(engine,"DisabledLodApplies")==1,"the fresh dwell is not satisfied by the earlier hidden time");
+        AgeGroup(flipState);NextFrame(engine);ApplyRaw(engine);
+        Check(!flipper.enabled&&Flag(flipState,"disabled")&&Counter(engine,"DisabledLodApplies")==2,"the re-hidden group disables after its new dwell");
+        releases=Counter(engine,"DisabledLodReleases");
+        Call(engine,"Restore",flipIndices[0]);
+        Check(flipper.enabled&&!Flag(flipState,"disabled")&&Counter(engine,"DisabledLodReleases")==releases+1,"a reveal of an already disabled group still re-enables it immediately");
+        Call(engine,"RestoreAll");
+    }
+    {
+        // A cancelled-then-re-hidden group keeps its old queue slot; Apply re-sorts it once without charging budget and lets the ready group behind it through.
+        var engine=Engine();
+        var a=Group("dwell re-hidden",out var aMembers);var aIndices=RegisterAll(engine,aMembers);HideAll(engine,aIndices);var aState=State(engine,a);
+        var b=Group("dwell younger",out var bMembers);var bIndices=RegisterAll(engine,bMembers);HideAll(engine,bIndices);var bState=State(engine,b);
+        Set(aState,"queuedAt",(float)Get(aState,"queuedAt")-1f);
+        Call(engine,"Restore",aIndices[0]);Call(engine,"Hide",aIndices[0]);
+        Check(Flag(aState,"queued")&&Pending(engine)==2&&(float)Get(aState,"hiddenSince")>(float)Get(aState,"queuedAt"),"a re-hidden group keeps its single slot with a dwell start later than the slot time");
+        AgeGroup(bState);NextFrame(engine);ApplyRaw(engine);
+        Check(!b.enabled&&Flag(bState,"disabled")&&Counter(engine,"DisabledLodApplies")==1&&Count(engine,"disabledLodAttempts")==1,"the ready group behind a stale head is disabled and only it is charged to the budget");
+        Check(a.enabled&&!Flag(aState,"disabled")&&Flag(aState,"queued")&&Pending(engine)==1&&(float)Get(aState,"hiddenSince")==(float)Get(aState,"queuedAt"),"the re-hidden group moved to its real position and still waits for its dwell");
+        AgeGroup(aState);NextFrame(engine);ApplyRaw(engine);
+        Check(!a.enabled&&Flag(aState,"disabled")&&Counter(engine,"DisabledLodApplies")==2&&Pending(engine)==0,"the re-hidden group disables once its own dwell elapsed");
+        Call(engine,"RestoreAll");
+    }
+    {
+        // A proxy reveal is a member reveal too; teardown drops pending candidates without writes.
+        var engine=Engine();var group=GroupWithShadow("dwell proxy reveal",out var members,out var proxy);var indices=RegisterAll(engine,members);
+        var shadowGroup=LinkSiblingShadow(engine,group,proxy,indices,out var shadowState);HideAll(engine,indices);var state=State(engine,group);
+        Check(Flag(state,"queued")&&(float)Get(state,"hiddenSince")>=0f&&Count(state,"shadowHidden")==1,"colour hides plus proxy suppression start the dwell");
+        Call(engine,"SetShadowGroupSuppressed",shadowGroup,false);
+        Check((float)Get(state,"hiddenSince")<0f&&group.enabled&&Counter(engine,"DisabledLodReleases")==0,"a proxy reveal during the dwell cancels it without a write");
+        AgeAll(engine);NextFrame(engine);ApplyRaw(engine);
+        Check(group.enabled&&!Flag(state,"disabled")&&!Flag(state,"queued")&&Counter(engine,"DisabledLodApplies")==0&&Pending(engine)==0,"the proxy-cancelled group is never disabled");
+        var pending=Group("dwell teardown",out var pendingMembers);HideAll(engine,RegisterAll(engine,pendingMembers));var pendingState=State(engine,pending);
+        Check(Flag(pendingState,"queued")&&Pending(engine)==1,"a candidate is pending inside its dwell");
+        Call(engine,"RestoreAll");
+        Check(pending.enabled&&!Flag(pendingState,"queued")&&(float)Get(pendingState,"hiddenSince")<0f&&Pending(engine)==0&&Counter(engine,"DisabledLodApplies")==0&&Counter(engine,"DisabledLodReleases")==0&&pendingMembers.All(r=>!r.forceRenderingOff),"RestoreAll clears pending dwell candidates with no setter call or release");
+    }
+    {
+        // Members held hidden by the PC gate (uncertain follower / retained state) count like engine-owned hides: a mixed group disables after the dwell.
+        var engine=Engine(capacity:64);var gate=Get(engine,"pc");var group=Group("gate mix",out var members);var indices=RegisterAll(engine,members);
+        Call(engine,"Hide",indices[0]);Call(engine,"Hide",indices[1]);var state=State(engine,group);
+        Check(Count(state,"hidden")==2&&Pending(engine)==0&&Count(engine,"PcGateHidden")==0,"two engine-owned hides leave the group incomplete");
+        GateHold(engine,members[2],true);
+        Check(!members[2].enabled&&!members[2].forceRenderingOff&&Count(engine,"PcGateHidden")==1&&Flag(Entry(engine,indices[2]),"lodGateHidden")&&(bool)Call(gate,"HidesDetail",members[2]),"the follower hides the third member with enabled=false and the gate reports it held");
+        Check(!Owned(engine,indices[2])&&Count(state,"hidden")==3&&Flag(state,"queued")&&Pending(engine)==1&&group.enabled&&!Flag(state,"ineligible"),"the gate hide counts the member, resolves the group and queues the complete group for its dwell");
+        Check(HiddenBit(engine,indices[0])&&HiddenBit(engine,indices[1])&&HiddenBit(engine,indices[2])&&HeldBit(engine,indices[0])&&!HeldBit(engine,indices[2]),"engine-owned lanes are held+hidden; the gate-held lane gets the hidden bit only (a gate hide is not a proven occlusion)");
+        Set(engine,"Eligible",new[]{10,0,0});var overlay=Call(engine,"OverlayMetrics");
+        Check((int)Get(overlay,"Hidden")==3&&(int)Get(overlay,"PcHidden")==1&&(int)Get(overlay,"Eligible")==10,"overlay hidden figure adds the gate-held member to the two engine-owned hides and reports the PC share");
+        NextFrame(engine);ApplyRaw(engine);
+        Check(group.enabled&&Counter(engine,"DisabledLodApplies")==0,"a mixed group inside its dwell is not disabled");
+        Apply(engine);
+        Check(!group.enabled&&Flag(state,"disabled")&&Counter(engine,"DisabledLodApplies")==1&&!members[2].enabled,"after the dwell the mixed engine-owned/follower-hidden group is disabled");
+        var order=new List<string>();var drawable=(Action<Renderer>)Get(gate,"DetailDrawable");
+        bool bitAtDrawable=true;
+        Set(gate,"DetailDrawable",(Action<Renderer>)(r=>{drawable(r);bitAtDrawable=HiddenBit(engine,indices[2]);order.Add((group.enabled?"group enabled":"group disabled")+"/"+(r.enabled?"member drawable":"member hidden"));}));
+        long releases=Counter(engine,"DisabledLodReleases");
+        Call(gate,"ApplyRetainedVisibility",members[2],true);
+        Check(order.Count==1&&order[0]=="group enabled/member hidden","the follower reveal re-enables the disabled group BEFORE the member's enabled=true write");
+        Check(members[2].enabled&&group.enabled&&!Flag(state,"disabled")&&Counter(engine,"DisabledLodReleases")==releases+1&&Count(state,"hidden")==2&&Count(engine,"PcGateHidden")==0&&!Flag(Entry(engine,indices[2]),"lodGateHidden"),"the reveal releases the group once and drops the member from the hidden and gate-held counts");
+        Check((float)Get(state,"hiddenSince")<0f&&!(bool)Call(gate,"HidesDetail",members[2]),"the reveal cancels the dwell and the gate no longer holds the member");
+        Check(!bitAtDrawable&&!HiddenBit(engine,indices[2])&&HiddenBit(engine,indices[0]),"DetailDrawable clears the gate-held lane's hidden bit before the reveal write and leaves the engine-owned lanes alone");
+        Set(gate,"DetailDrawable",drawable);
+        Call(engine,"RestoreAll");Check(members.All(r=>!r.forceRenderingOff),"RestoreAll restores the engine-owned members");
+    }
+    {
+        // A follower revealed during the dwell cancels it; the group is never disabled until a fresh dwell completes.
+        var engine=Engine(capacity:64);var gate=Get(engine,"pc");var group=Group("gate dwell reveal",out var members);var indices=RegisterAll(engine,members);
+        Call(engine,"Hide",indices[0]);Call(engine,"Hide",indices[1]);var state=State(engine,group);
+        GateHold(engine,members[2],true);
+        Check(Flag(state,"queued")&&(float)Get(state,"hiddenSince")>=0f,"the gate hide starts the dwell");
+        long releases=Counter(engine,"DisabledLodReleases");
+        Call(gate,"ApplyRetainedVisibility",members[2],true);
+        Check((float)Get(state,"hiddenSince")<0f&&group.enabled&&Counter(engine,"DisabledLodReleases")==releases&&members[2].enabled,"a follower reveal during the dwell cancels it without any group write");
+        Apply(engine);
+        Check(group.enabled&&!Flag(state,"disabled")&&Counter(engine,"DisabledLodApplies")==0&&Pending(engine)==0,"a group whose follower member was revealed during the dwell is never disabled");
+        Call(gate,"ApplyRetainedVisibility",members[2],false);
+        Check(Flag(state,"queued")&&(float)Get(state,"hiddenSince")>=0f&&Count(state,"hidden")==3,"the follower hiding again starts a fresh dwell");
+        NextFrame(engine);ApplyRaw(engine);
+        Check(group.enabled&&Counter(engine,"DisabledLodApplies")==0,"the fresh dwell is not satisfied by the earlier hidden time");
+        Apply(engine);
+        Check(!group.enabled&&Flag(state,"disabled")&&Counter(engine,"DisabledLodApplies")==1,"the re-hidden group disables after its new dwell");
+        Call(engine,"RestoreAll");
+    }
+    {
+        // Gate Restore re-enables every disabled group before it writes any baseline.
+        var engine=Engine(capacity:64);var gate=Get(engine,"pc");var group=Group("gate restore",out var members);var indices=RegisterAll(engine,members);
+        Call(engine,"Hide",indices[0]);Call(engine,"Hide",indices[1]);var state=State(engine,group);
+        GateHold(engine,members[2],true);Apply(engine);
+        Check(!group.enabled&&Flag(state,"disabled")&&!members[2].enabled,"setup: mixed group disabled with a follower-held member");
+        var order=new List<string>();var all=(Action)Get(gate,"AllDetailsDrawable");
+        Set(gate,"AllDetailsDrawable",(Action)(()=>{all();order.Add((group.enabled?"group enabled":"group disabled")+"/"+(members[2].enabled?"member drawable":"member hidden"));}));
+        Call(gate,"Restore");
+        Check(order.Count==1&&order[0]=="group enabled/member hidden","gate Restore re-enables the disabled group before the member baseline is written");
+        Check(members[2].enabled&&group.enabled&&!Flag(state,"disabled")&&Count(engine,"PcGateHidden")==0&&Count(state,"hidden")==2&&members[0].forceRenderingOff&&members[1].forceRenderingOff,"gate Restore reveals the held member and clears the gate-held count while engine-owned members stay with the engine");
+        Call(engine,"RestoreAll");Check(group.enabled&&members.All(r=>r.enabled&&!r.forceRenderingOff),"engine RestoreAll completes the exit");
+    }
+    foreach(string exit in new[]{"EndUncertain","ReleaseRetainedForMutation","FailOpenRetained"})
+    {
+        // Every other gate path that stops holding a member re-enables its group first.
+        var engine=Engine(capacity:64);var gate=Get(engine,"pc");var group=Group("gate exit "+exit,out var members);var indices=RegisterAll(engine,members);
+        Call(engine,"Hide",indices[0]);Call(engine,"Hide",indices[1]);var state=State(engine,group);
+        GateHold(engine,members[2],true);Apply(engine);
+        Check(!group.enabled&&Flag(state,"disabled"),exit+" setup disables the mixed group");
+        var order=new List<string>();var drawable=(Action<Renderer>)Get(gate,"DetailDrawable");
+        Set(gate,"DetailDrawable",(Action<Renderer>)(r=>{drawable(r);order.Add((group.enabled?"group enabled":"group disabled")+"/"+(r.enabled?"member drawable":"member hidden"));}));
+        if(exit=="FailOpenRetained")Call(gate,exit,"fixture");else Call(gate,exit,members[2]);
+        Check(order.Count>=1&&order[0]=="group enabled/member hidden","gate "+exit+" re-enables the group before the member can draw");
+        Check(members[2].enabled&&group.enabled&&!Flag(state,"disabled")&&Count(engine,"PcGateHidden")==0&&Count(state,"hidden")==2,"gate "+exit+" leaves the member drawn, the group enabled and the counts consistent");
+        Call(engine,"RestoreAll");
+    }
+    {
+        // Startup-retained (gate-held) members claimed by the engine keep their group count exactly once; the group stays disabled through the transfer.
+        var engine=Engine(capacity:64);var gate=Get(engine,"pc");var group=Group("gate claim",out var members);var boxes=(Array)Get(engine,"boxes");var indices=RegisterAll(engine,members);
+        for(int i=0;i<members.Length;i++)
+        {
+            var box=boxes.GetValue(indices[i]);Set(box,"valid",1u);boxes.SetValue(box,indices[i]);
+            GateHold(engine,members[i],false);
+        }
+        var state=State(engine,group);
+        Check(Count(state,"hidden")==3&&Count(engine,"PcGateHidden")==3&&Flag(state,"queued"),"three retained gate-held members complete the group");
+        Apply(engine);Check(!group.enabled&&Flag(state,"disabled"),"a group held hidden only by retained gate state disables after the dwell");
+        long releases=Counter(engine,"DisabledLodReleases");
+        Call(engine,"SeedStartupVisibility",indices[0]);
+        Check(Owned(engine,indices[0])&&Count(engine,"PcGateHidden")==2&&Count(state,"hidden")==3&&!group.enabled&&Counter(engine,"DisabledLodReleases")==releases,"claiming a gate-held member transfers it to the engine without changing the count or touching the disabled group");
+        Call(engine,"SeedStartupVisibility",indices[1]);Call(engine,"SeedStartupVisibility",indices[2]);
+        Check(indices.All(i=>Owned(engine,i))&&Count(engine,"PcGateHidden")==0&&Count(state,"hidden")==3&&!group.enabled&&members.All(r=>!r.enabled),"after every claim the group stays disabled with every member engine-owned");
+        Call(engine,"RestoreAll");
+        Check(group.enabled&&!Flag(state,"disabled")&&Count(state,"hidden")==0&&members.All(r=>r.enabled),"RestoreAll then re-enables the group and restores the members");
+    }
+    {
+        // RestoreAll never reveals gate-held members, so it requeues the groups they keep complete.
+        var engine=Engine(capacity:64);var gate=Get(engine,"pc");var group=Group("gate restore all",out var members);var indices=RegisterAll(engine,members);
+        foreach(var member in members)GateHold(engine,member,true);
+        var state=State(engine,group);Apply(engine);
+        Check(!group.enabled&&Flag(state,"disabled")&&Count(engine,"PcGateHidden")==3,"a group held hidden only by followers disables after its dwell");
+        Check(indices.All(i=>HiddenBit(engine,i)&&!HeldBit(engine,i)),"every follower-held lane has the hidden bit and no held bit");
+        long releases=Counter(engine,"DisabledLodReleases");Call(engine,"RestoreAll");
+        Check(group.enabled&&!Flag(state,"disabled")&&Counter(engine,"DisabledLodReleases")==releases+1&&members.All(r=>!r.enabled)&&Count(engine,"PcGateHidden")==3,"RestoreAll re-enables the group and leaves the gate-held members hidden");
+        Check(indices.All(i=>HiddenBit(engine,i)),"RestoreAll leaves gate-held lanes hidden: the gate still holds them");
+        Check(Flag(state,"queued")&&(float)Get(state,"hiddenSince")>=0f&&Pending(engine)==1,"RestoreAll requeues the still-complete gate-held group for a fresh dwell");
+        NextFrame(engine);ApplyRaw(engine);Check(group.enabled&&Counter(engine,"DisabledLodApplies")==1,"the requeued group waits out its fresh dwell");
+        Apply(engine);Check(!group.enabled&&Flag(state,"disabled")&&Counter(engine,"DisabledLodApplies")==2,"the requeued group disables again after the dwell");
+        Call(gate,"Restore");
+        Check(group.enabled&&!Flag(state,"disabled")&&members.All(r=>r.enabled)&&Count(engine,"PcGateHidden")==0,"gate Restore re-enables the group and reveals every held member");
+        Check(indices.All(i=>!HiddenBit(engine,i)&&!HeldBit(engine,i)),"gate Restore (AllDetailsDrawable) clears every hidden bit");
+    }
+    {
+        // A gate-held renderer that is not a registered entry keeps the group ineligible; an external re-enable of a held member is audited.
+        var engine=Engine(capacity:64);var group=Group("gate unregistered",out var members);var registered=new[]{Register(engine,members[0]),Register(engine,members[1])};
+        foreach(var member in members)GateHold(engine,member,true);
+        var state=State(engine,group);
+        Check(Flag(state,"ineligible")&&Count(engine,"PcGateHidden")==2&&Pending(engine)==0,"an unregistered gate-held member makes the group ineligible and it is never queued");
+        Apply(engine);Check(group.enabled&&Counter(engine,"DisabledLodApplies")==0,"the ineligible group is never disabled");
+        var audited=Engine(capacity:64);var auditGroup=Group("gate audit",out var auditMembers);var auditIndices=RegisterAll(audited,auditMembers);
+        Call(audited,"Hide",auditIndices[0]);Call(audited,"Hide",auditIndices[1]);var auditState=State(audited,auditGroup);GateHold(audited,auditMembers[2],true);Apply(audited);
+        Check(!auditGroup.enabled&&Flag(auditState,"disabled"),"setup: audited gate-held group is disabled");
+        auditMembers[2].enabled=true;NextFrame(audited);Audit(audited);
+        Check(auditGroup.enabled&&!Flag(auditState,"disabled")&&Counter(audited,"DisabledLodAuditReleases")==1&&Counter(audited,"DisabledLodRelinquished")==0,"audit releases a group whose gate-held member was externally re-enabled, because the gate no longer holds it");
+        Call(audited,"RestoreAll");
+    }
     Check(EditorApplication.isPaused&&!EditorApplication.isPlaying,"Editor remains in paused Edit mode");
-    var result="DISABLED_LOD_CPU_PASS checks="+checks+"; production Hide/Restore/PumpSuppressionOnly/ApplyDisabledLods/AuditDisabledLods/RestoreAll/Dispose/DetachDisabledLod/RetireEntry/SeedStartupVisibility/ShadowOwnershipChanged/SetShadowGroupSuppressed/RequeueDisabledLods/InvalidateDisabledLodShadow/ResetDisabledLodShadowStates and PcGeometryGate.IsPcLodGroup; real two-level LODGroups with LODGroup.enabled asserted directly; setting off, partial/full hidden, forceRenderingOff and enabled=false members, ShadowsOnly-hidden member blocking, immediate re-enable on Restore/shadow reveal/RestoreAll/Dispose/retire/detach, external group enable relinquish (Restore/audit/RestoreAll) with no write-back, external member/proxy reveal audit, membership/inactive/destroyed audit, 128-per-frame disable budget across 257 groups, 32-visit round-robin audit with an independent 2-per-frame membership cursor, 5 s apply-time membership revalidation window, apply guards, PC static-cell exclusion, unregistered/non-mesh/unmanaged-shadow ineligibility, managed sibling proxy membership and visible-linked-detail veto, startup-seeded ownership. CPU-only: no rendering, GPU, PC discovery or in-game LOD/shadow verification.";
+    var result="DISABLED_LOD_CPU_PASS checks="+checks+"; production Hide/Restore/PumpSuppressionOnly/ApplyDisabledLods/AuditDisabledLods/RestoreAll/Dispose/DetachDisabledLod/RetireEntry/SeedStartupVisibility/ShadowOwnershipChanged/SetShadowGroupSuppressed/RequeueDisabledLods/InvalidateDisabledLodShadow/ResetDisabledLodShadowStates/StartDisabledLodCatchup/StepDisabledLodCatchup/CensusLodGroup/CensusLodMember/OverlayMetrics and PcGeometryGate.IsPcLodGroup/HidesDetail/ApplyRetainedVisibility/EndUncertain/ReleaseRetainedForMutation/FailOpenRetained/Restore with the engine's real gate hooks; real two-level LODGroups with LODGroup.enabled asserted directly; setting off, partial/full hidden, forceRenderingOff and enabled=false members, ShadowsOnly-hidden member blocking, immediate re-enable on Restore/shadow reveal/RestoreAll/Dispose/retire/detach, external group enable relinquish (Restore/audit/RestoreAll) with no write-back, external member/proxy reveal audit, membership/inactive/destroyed audit, 128-per-frame disable budget across 257 groups, 32-visit round-robin audit with an independent 2-per-frame membership cursor, 5 s apply-time membership revalidation window, apply guards, PC static-cell exclusion, unregistered/non-mesh/unmanaged-shadow ineligibility, managed sibling proxy membership and visible-linked-detail veto, startup-seeded ownership, PC-gate-held (follower/retained) members completing groups with engine-owned members, group re-enable before every gate reveal/exit (follower reveal, end of follow, lifecycle release, fail-open, gate Restore), reveal during the dwell, gate-to-engine claim transfer, RestoreAll requeue of gate-held groups, unregistered gate-held member ineligibility, external re-enable audit, the engine/PC overlay split, resolution deferral while the shadow topology is prepared with catch-up afterwards, shadow-reset forgetting and re-resolution, gate-hide replay (hooks unbound / entry registered later), PC proxies as gate-held members and first-blocking-reason census classification. CPU-only: no rendering, GPU, PC discovery, native decode or in-game LOD/shadow verification.";
     System.IO.File.WriteAllText("@@OUT@@/disabled-lod-cpu.txt",result);return result;
 }
 finally

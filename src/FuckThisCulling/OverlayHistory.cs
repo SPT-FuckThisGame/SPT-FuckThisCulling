@@ -12,7 +12,7 @@ namespace FuckThisCulling
         {
             internal double Prepare,Consume,Callback,Gpu;
             internal long GpuSamples,Hides,Reveals,Writes,Accepted,Held,Submitted,Busy,Errors;
-            internal int Hidden,Eligible,Age;
+            internal int Hidden,PcHidden,Eligible,Age;
             internal bool Active,GpuEnabled,HasResult;
         }
         internal struct Bin
@@ -26,7 +26,7 @@ namespace FuckThisCulling
         {
             internal double Duration,FrameMs,FramePeak,CpuMs,CpuPeak,GpuPerQuery,Age,Hides,Reveals,Writes,HeldPercent,BusyPercent;
             internal long Frames,GpuSamples,Errors;
-            internal int Hidden,Eligible;
+            internal int Hidden,PcHidden,Eligible;
             internal bool Active,GpuEnabled,HasAge;
         }
         readonly Bin[] bins=new Bin[Capacity];
@@ -72,7 +72,7 @@ namespace FuckThisCulling
         }
         internal Summary Summarize(double now,double seconds)
         {
-            var summary=new Summary{Active=latest.Active,GpuEnabled=latest.GpuEnabled,Hidden=latest.Hidden,Eligible=latest.Eligible};
+            var summary=new Summary{Active=latest.Active,GpuEnabled=latest.GpuEnabled,Hidden=latest.Hidden,PcHidden=latest.PcHidden,Eligible=latest.Eligible};
             double cutoff=now-seconds,frame=0,cpu=0,gpu=0,age=0;
             long hides=0,reveals=0,writes=0,accepted=0,held=0,submitted=0,busy=0,ages=0;
             // The ring remains 30 seconds; text windows select only whole closed bins.

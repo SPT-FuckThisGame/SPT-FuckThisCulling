@@ -14,9 +14,10 @@ namespace FuckThisCulling
         [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
         private struct WordMetadata
         {
-            // Nine uints, 36-byte stride. Category k occupies bit k in each byte.
+            // Ten uints, 40-byte stride. Category k occupies bit k in each byte.
             // Follow marks PC-follow lanes; FollowAction is the last emitted "uncertain/outside while unowned" bit.
-            internal uint Eligible, Owned, Action, Forced, Tiny, Kinds, Counted, Follow, FollowAction;
+            // Behind marks lanes whose behind/margin reason transitions are reported (see SetBehind).
+            internal uint Eligible, Owned, Action, Forced, Tiny, Kinds, Counted, Follow, FollowAction, Behind;
         }
         private readonly WordMetadata[] wordMetadata;
         private readonly uint lastWordMask;
@@ -77,6 +78,48 @@ namespace FuckThisCulling
             if (IsWordInitialized(word)) Force(word, bit * 3u);
         }
 
+        // Behind lanes: static hide candidates plus any lane that may currently be behind-hidden. The flag only adds
+        // behind/margin/hold reason transitions to ChangedIndices; ordinary action mapping is unchanged.
+        internal void SetBehind(int index, bool behind)
+        {
+            if (index < 0 || index >= count) return;
+            int word = index / 4; uint bit = 1u << ((index & 3) * 8);
+            ref var metadata=ref wordMetadata[word];
+            if (((metadata.Behind & bit) != 0) == behind) return;
+            if (behind) metadata.Behind |= bit; else metadata.Behind &= ~bit;
+            if (IsWordInitialized(word)) Force(word, bit * 3u);
+        }
+
+        // Tracking folds two extra bits per lane into the cached word: bit2 behind-hold (reasons 48..56), bit3 behind-far (48..55).
+        // With tracking off the cached word and every scan are exactly the state-only form. Callers re-flag lanes through SetBehind
+        // after enabling, which forces one revisit of each so words the GPU change mask would not list are still resynchronized.
+        internal void SetBehindTracking(bool enabled) { behindTracking = enabled; }
+        internal bool IsBehindHold(int index)
+        {
+            if (!behindTracking || index < 0 || index >= count || !IsWordInitialized(index / 4)) return false;
+            return ((previousWords[index / 4] >> ((index & 3) * 8 + 2)) & 1u) != 0;
+        }
+        internal bool IsBehindFar(int index)
+        {
+            if (!behindTracking || index < 0 || index >= count || !IsWordInitialized(index / 4)) return false;
+            return ((previousWords[index / 4] >> ((index & 3) * 8 + 3)) & 1u) != 0;
+        }
+
+        private bool behindTracking;
+        private static uint Wide(uint mask) { uint lane = mask & LaneMask; return mask | (lane << 2) | (lane << 3); }
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        private uint Fold(uint raw)
+        {
+            uint value = raw & StateMask;
+            if (!behindTracking) return value;
+            // State 3 with reason 110xxx (48..55, far) or 111000 (56, within the radius).
+            uint outside = raw & (raw >> 1) & LaneMask;
+            uint top = (raw >> 7) & (raw >> 6) & outside;
+            uint far = top & ~(raw >> 5) & LaneMask;
+            uint near = top & (raw >> 5) & ~((raw >> 4) | (raw >> 3) | (raw >> 2)) & LaneMask;
+            return value | (far << 3) | ((far | near) << 2);
+        }
+
         internal void SetOwned(int index, bool owned)
         {
             if (index < 0 || index >= count) return;
@@ -121,7 +164,7 @@ namespace FuckThisCulling
                     for (; word + 3 < full; word += 4)
                     {
                         uint ra=packet[word],rb=packet[word+1],rc=packet[word+2],rd=packet[word+3];
-                        uint a=ra&StateMask,b=rb&StateMask,c=rc&StateMask,d=rd&StateMask;
+                        uint a=Fold(ra),b=Fold(rb),c=Fold(rc),d=Fold(rd);
                         if(special&&((forcedWordBits[word/32]>>(word&31))&15u)!=0)
                         {
                             ScanWord(word,ra,StateMask,observeTiny);ScanWord(word+1,rb,StateMask,observeTiny);
@@ -169,7 +212,7 @@ namespace FuckThisCulling
 
         private void ScanWord(int word,uint raw,uint mask,bool observeTiny)
         {
-            uint current=raw&mask;
+            uint current=Fold(raw)&Wide(mask);
             uint bit=1u<<(word&31);int group=word/32;
             ref var metadata=ref wordMetadata[word];
             uint forced=0;
@@ -205,9 +248,16 @@ namespace FuckThisCulling
             actions |= current & (current >> 1) & metadata.Owned & LaneMask;
             // Follow lanes additionally report unowned uncertain (2) / outside (3) transitions.
             uint follows = (current >> 1) & LaneMask & metadata.Follow & ~metadata.Owned;
+            uint behindChanges=0;
+            if(behindTracking)
+            {
+                // Reason-only transitions between margin/behind-far/behind-hold surface for flagged lanes, regardless of ownership filtering.
+                uint behindDifference=wasInitialized?current^previous:uint.MaxValue;
+                behindChanges=((behindDifference>>2)|(behindDifference>>3))&LaneMask&metadata.Behind&valid;
+            }
             // A reset retains ownership, so every eligible first observation must
             // reach the consumer before action deltas can suppress zero actions.
-            uint changes = actionFiltering ? (wasInitialized ? (actions ^ metadata.Action) | (follows ^ metadata.FollowAction) | forced : valid) & metadata.Eligible & valid : rawChanges;
+            uint changes = actionFiltering ? (wasInitialized ? (actions ^ metadata.Action) | (follows ^ metadata.FollowAction) | forced | behindChanges : valid) & metadata.Eligible & valid : rawChanges | behindChanges;
             metadata.Action = actions;metadata.FollowAction = follows;
             // Frustum-only raw changes finish above without visiting entries.
             if (changes == 0) return;

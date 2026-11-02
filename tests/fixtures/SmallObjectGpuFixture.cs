@@ -43,7 +43,8 @@ for(int reverse=0;reverse<2;reverse++)for(int enabled=0;enabled<2;enabled++){
     int rev=reverse,on=enabled,token=1600+reverse*2+enabled;
     string label="z="+rev+" distance="+(on==1?100:0);
     uint[] expectedStates={on==1?1u:0u,0,0,0,2,2,3,2};
-    uint[] expectedReasons={on==1?31u:0u,0,0,0,3,2,10,4};
+    // State 0 over the all-background source with LevelCount 1 and no refinements enabled: 23 (coarse only), still sampling the hierarchy.
+    uint[] expectedReasons={on==1?31u:23u,23,23,23,3,2,10,4};
     var info=new ComputeBuffer(4,4);info.SetData(new uint[]{65,37,0,(uint)token});buffers.Add(info);
     var full=new ComputeBuffer(names.Length,48);buffers.Add(full);var compact=new ComputeBuffer(4+(names.Length+3)/4,4);buffers.Add(compact);
     cb.SetRenderTarget(background);cb.ClearRenderTarget(false,true,new Color(rev==1?0:1,0,0,0));
@@ -53,6 +54,7 @@ for(int reverse=0;reverse<2;reverse++)for(int enabled=0;enabled<2;enabled++){
     cb.SetComputeIntParams(shader,"FullSize",65,37);cb.SetComputeIntParam(shader,"BoxCount",names.Length);cb.SetComputeIntParam(shader,"LevelCount",1);
     foreach(string kernel in new[]{"TestBounds","TestCompact"}){
         int k=shader.FindKernel(kernel);cb.SetComputeTextureParam(shader,k,"FullDepth",background);cb.SetComputeBufferParam(shader,k,"Boxes",ib);cb.SetComputeBufferParam(shader,k,"BoxAxes",boxAxes);
+        cb.SetComputeTextureParam(shader,k,"ActorMask",Texture2D.blackTexture);
         cb.SetComputeBufferParam(shader,k,"HeldMask",heldMask);
         for(int i=0;i<13;i++)cb.SetComputeTextureParam(shader,k,"H"+i,background);
         if(kernel=="TestBounds")cb.SetComputeBufferParam(shader,k,"Results",full);
@@ -68,7 +70,7 @@ for(int reverse=0;reverse<2;reverse++)for(int enabled=0;enabled<2;enabled++){
                 check(data[i*12]==expectedStates[i],label+" "+names[i]+" full state");
                 check(data[i*12+3]==expectedReasons[i],label+" "+names[i]+" full reason");
                 // Distance-removal and guards must not sample the depth hierarchy.
-                if(expectedReasons[i]!=0)check(data[i*12+2]==0,label+" "+names[i]+" no depth reads");
+                if(expectedReasons[i]!=23u)check(data[i*12+2]==0,label+" "+names[i]+" no depth reads");
                 else check(data[i*12+2]>0,label+" "+names[i]+" background sampled");
             }
         }catch(Exception ex){check(false,label+" full exception "+ex);}finally{finish();}

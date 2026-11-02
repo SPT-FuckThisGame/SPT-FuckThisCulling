@@ -40,6 +40,8 @@ namespace FuckThisCulling
             Suppressed[e.kind]++; HideTransitions++;StartupSuppressed++;
             if (PreserveEntryShadows(e) && e.oldShadow != ShadowCastingMode.Off)
             {
+                // A claimed gate-held member can already sit in a disabled group: re-enable it before the member can draw shadows.
+                if (e.lodGroup != null) ReleaseDisabledLod(e.lodGroup);
                 // Hide colour first. Enabling an inherited disabled renderer must
                 // never expose colour, even transiently during the handoff.
                 e.appliedShadow = ShadowCastingMode.ShadowsOnly;

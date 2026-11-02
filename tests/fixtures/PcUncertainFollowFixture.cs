@@ -1,4 +1,4 @@
-// Already-paused Edit-mode bridge fixture. Real VisibilityEngine.ConsumeRetained over synthetic one-lane packets and a real
+// Already-paused Edit-mode bridge fixture. Real VisibilityEngine.ConsumeRetained over synthetic one-lane and multi-lane packets and a real
 // PcGeometryGate follower index over synthetic bake groups. No native decode, interception, scene step, camera render, jobs or GPU work.
 if(EditorApplication.isPlaying||!EditorApplication.isPaused)throw new Exception("Uncertain-follow fixture requires already-paused Edit mode.");
 const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
@@ -65,7 +65,7 @@ object Owner(params object[] groups)
 Camera ReadyCamera(object gate)
 {
     var camera=Node("synthetic ready observer").AddComponent<Camera>();camera.transform.position=new Vector3(11,13,17);
-    Set(gate,"decodeCamera",camera);Set(gate,"retainedObserverPosition",camera.transform.position);
+    Set(gate,"decodeCamera",camera);
     Ready(camera.transform.position,123L);return camera;
 }
 void Ready(Vector3 position,long generation)
@@ -128,6 +128,44 @@ void Packet((object Gate,object Engine,object Entry,object Group,object Owner,Me
     Call(rig.Engine,"SnapshotCoverage",s);Set(rig.Engine,"retained",s);Set(rig.Engine,"budgetFrame",-1);Call(rig.Engine,"ConsumeRetained","");
 }
 bool Owned((object Gate,object Engine,object Entry,object Group,object Owner,MeshRenderer Renderer,List<string> Logs) rig)=>(bool)Get(rig.Entry,"owned");
+// Several PC details of one bake group registered as static, valid Hi-Z entries whose lanes are follow lanes (engine capacity 8 lanes).
+(object Gate,object Engine,List<MeshRenderer> Renderers) BuildMany(string name,int count,bool groupVisible)
+{
+    var gate=Activator.CreateInstance(gt,true);gates.Add(gate);
+    var saved=Activator.CreateInstance(snapshotType,true);Set(saved,"WorkerDisabled",originalWorker);Set(saved,"SwitchersAllowed",originalAllow);
+    Set(gate,"snapshot",saved);Set(gate,"useDesiredSeed",true);Set(gate,"preparedLayout",layout);
+    Set(gate,"preparedGeneration",gt.GetProperty("TopologyGeneration",statics).GetValue(null,null));
+    var renderers=new List<MeshRenderer>();
+    for(int i=0;i<count;i++)
+    {
+        var r=Cube(name+" "+i);r.transform.position=new Vector3(i*3f,0f,0f);renderers.Add(r);
+        var baseline=Activator.CreateInstance(flagsType);Set(baseline,"Enabled",true);Set(baseline,"Forced",false);
+        ((System.Collections.IDictionary)Get(saved,"Renderers")).Add(r,baseline);
+        ((HashSet<Renderer>)Get(gate,"details")).Add(r);((HashSet<Renderer>)Get(gate,"Owned")).Add(r);
+    }
+    var group=Bake(groupVisible,renderers.Select(x=>(Renderer)x).ToArray());
+    Set(gate,"preparedComponents",Typed(ownerType,Owner(group)));Set(gate,"preparedSwitchers",Array.CreateInstance(switcherType,0));
+    Set(gate,"FollowRequested",true);Call(gate,"PrepareRetainedSources");
+    Check(Followed(gate).Count==0&&((System.Collections.IDictionary)Get(gate,"followHeads")).Count==count,"follower index covers every eligible detail");
+    ReadyCamera(gate);
+    var engine=EngineFor(gate,false);
+    foreach(var r in renderers)Call(engine,"AddCandidate",r,r.GetComponent<MeshFilter>(),r.sharedMaterials);
+    var entries=(System.Collections.IList)Get(engine,"entries");
+    Check(entries.Count==count,"every detail is registered as an engine entry");
+    foreach(var entry in entries)Set(entry,"dynamic",false);
+    ((System.Collections.IList)Get(engine,"dynamicEntries")).Clear();
+    Call(engine,"EnsureClassificationCache");
+    foreach(var entry in entries)Check((bool)Get(entry,"pc")&&(bool)Get(entry,"pcFollow"),"every CanDisable PC detail is a follow lane");
+    foreach(var r in renderers){r.enabled=true;r.forceRenderingOff=false;}
+    return (gate,engine,renderers);
+}
+// One packet carrying the raw Hi-Z state (0 visible, 1 occluded, 2 uncertain, 3 outside) of each lane.
+void PacketLanes(object engine,params byte[] states)
+{
+    var data=new uint[6];for(int i=0;i<states.Length;i++)data[4+i/4]|=(uint)states[i]<<((i&3)*8);
+    var s=Activator.CreateInstance(slotType,true);Set(s,"token",++token);Set(s,"data",data);Set(s,"queryProjection",Matrix4x4.identity);
+    Call(engine,"SnapshotCoverage",s);Set(engine,"retained",s);Set(engine,"budgetFrame",-1);Call(engine,"ConsumeRetained","");
+}
 try
 {
     Field(gridType,"list_0",statics).SetValue(null,Activator.CreateInstance(Field(gridType,"list_0",statics).FieldType));
@@ -195,6 +233,18 @@ try
         Flags(r,false,false,"completed matching decode resumes the follow and re-hides per desired visibility");
         Check(Followed(gate).Contains(r)&&rig.Logs.Exists(t=>t.Contains("uncertain-detail follow resumed")),"resumption is logged");
         Call(gate,"Restore");Flags(r,true,false,"restore after resume returns the exact baseline");
+    }
+    // Followers use PC's own cell rule: leaving the decoded cell's bounds with the published cell id unchanged keeps the follow; a changed id releases immediately.
+    {
+        var rig=Build("outside cell bounds",false);var gate=rig.Gate;var r=rig.Renderer;
+        Call(gate,"UpdateRetainedDetails",1d);Packet(rig,2);Call(gate,"UpdateRetainedDetails",2d);Flags(r,false,false,"setup: follower hides while ready");
+        ((Camera)Get(gate,"decodeCamera")).transform.position+=new Vector3(500f,0f,500f);Generation(124L);Call(gate,"UpdateRetainedDetails",3d);
+        Flags(r,false,false,"camera outside the decoded cell with an unchanged published cell id keeps the follower hide");
+        Check(Followed(gate).Contains(r)&&(bool)Get(gate,"followArmed")&&!rig.Logs.Exists(t=>t.Contains("uncertain-detail follow released")),"outside-bounds movement never releases followers");
+        Field(samplerType,"_cullingCellId",statics).SetValue(null,38);Call(gate,"UpdateRetainedDetails",4d);
+        Flags(r,true,false,"a changed published cell id reveals followed details immediately");
+        Check(Followed(gate).Count==0&&!(bool)Get(gate,"followArmed")&&rig.Logs.Exists(t=>t.Contains("uncertain-detail follow released 1 details")),"cell change disarms followers and logs the release");
+        Call(gate,"Restore");Flags(r,true,false,"cell-change exit restores the exact baseline");
     }
     // Undecoded owner group: that detail alone fails open, the pass continues, readiness is untouched.
     {
@@ -297,8 +347,42 @@ try
         Flags(r,true,false,"promoted entry stays drawn");Check(Followed(gate).Count==0&&History(gate).Count==0,"promoted entry is never followed");
         Call(gate,"Restore");
     }
+    // More follow-eligible lanes than the per-consume registration limit (injected as 2 here, 256 in production): deferred lanes
+    // are retried from the overflow queue on later consumes and every desired-hidden lane ends up hidden; none is dropped.
+    {
+        var many=BuildMany("many lanes",6,false);var gate=many.Gate;var lanes=many.Renderers;
+        Set(many.Engine,"pcFollowPerConsumeOverride",2);
+        // Followers arm on the first gate update that has a follow request (an update with nothing followed returns early).
+        PacketLanes(many.Engine,2,2,2,3,3,3);Call(gate,"UpdateRetainedDetails",1d);var overflow=(System.Collections.IList)Get(many.Engine,"pcFollowOverflow");
+        Check(Followed(gate).Count==2&&overflow.Count==4&&(long)Get(gate,"FollowDeferred")==4,"lanes beyond the per-consume limit are queued, not dropped");
+        PacketLanes(many.Engine,2,2,2,3,3,3);
+        Check(Followed(gate).Count==4&&overflow.Count==2,"a later consume registers the next deferred lanes without any lane changing state");
+        PacketLanes(many.Engine,2,2,2,3,3,3);
+        Check(Followed(gate).Count==6&&overflow.Count==0&&(long)Get(gate,"FollowDeferred")==4,"every deferred lane is eventually followed and retries do not defer again");
+        foreach(var entry in (System.Collections.IList)Get(many.Engine,"entries"))Check(!(bool)Get(entry,"pcFollowQueued"),"no lane stays flagged as queued");
+        Call(gate,"UpdateRetainedDetails",2d);
+        foreach(var r in lanes)Flags(r,false,false,"every uncertain/outside lane hidden by PC desired visibility is hidden after enough frames");
+        Check(((string)gt.GetProperty("Status",flags).GetValue(gate,null)).Contains("capped=4"),"status counts deferred registrations");
+        Call(many.Engine,"RestoreAll");Call(gate,"Restore");
+        foreach(var r in lanes)Flags(r,true,false,"exit restores every follower baseline");
+    }
+    // A lane that becomes visible while queued is skipped on retry and stays drawn; the other queued lanes are still followed.
+    {
+        var many=BuildMany("queued lane turns visible",6,false);var gate=many.Gate;var lanes=many.Renderers;
+        Set(many.Engine,"pcFollowPerConsumeOverride",2);
+        PacketLanes(many.Engine,2,2,2,3,3,3);Call(gate,"UpdateRetainedDetails",1d);
+        PacketLanes(many.Engine,2,2,2,3,3,0);
+        Check(Followed(gate).Count==4,"visible while queued consumes no registration budget");
+        PacketLanes(many.Engine,2,2,2,3,3,0);
+        Check(Followed(gate).Count==5&&((System.Collections.IList)Get(many.Engine,"pcFollowOverflow")).Count==0,"remaining queued lanes are all registered");
+        Call(gate,"UpdateRetainedDetails",2d);
+        for(int i=0;i<5;i++)Flags(lanes[i],false,false,"followed lane hidden");
+        Flags(lanes[5],true,false,"lane that turned visible while queued stays drawn");
+        Call(many.Engine,"RestoreAll");Call(gate,"Restore");
+        foreach(var r in lanes)Flags(r,true,false,"exit restores every baseline");
+    }
     Check(EditorApplication.isPaused&&!EditorApplication.isPlaying,"Editor remains in paused Edit mode");
-    var result="PC_UNCERTAIN_FOLLOW_FIXTURE_PASS checks="+checks+"; delta-cache follow lanes (unowned uncertain/outside only, ownership and flag revisits, non-follow silence), uncertain + desired hidden hides with enabled=false, uncertain + desired visible stays drawn and reveals on later visible decisions, Hi-Z visible immediate reveal regardless of desired, outside lane follow, readiness loss immediate reveal then resume on completed matching decode (uncertain-while-not-ready fails open), per-renderer undecoded-group fail-open, occluded adoption of a follower hide without reveal-rehide and drawn-detail ordinary path, exact applied-hidden/visible baseline restore, lifecycle release permanence, external-write relinquishment, PreserveShadows exclusion and camera-loss stop. Synthetic packets and reflected production engine/gate operations; no native decode, scene step, jobs, GPU, in-game visuals or performance exercised.";
+    var result="PC_UNCERTAIN_FOLLOW_FIXTURE_PASS checks="+checks+"; delta-cache follow lanes (unowned uncertain/outside only, ownership and flag revisits, non-follow silence), uncertain + desired hidden hides with enabled=false, uncertain + desired visible stays drawn and reveals on later visible decisions, Hi-Z visible immediate reveal regardless of desired, outside lane follow, readiness loss immediate reveal then resume on completed matching decode (uncertain-while-not-ready fails open), per-renderer undecoded-group fail-open, occluded adoption of a follower hide without reveal-rehide and drawn-detail ordinary path, exact applied-hidden/visible baseline restore, lifecycle release permanence, external-write relinquishment, PreserveShadows exclusion, camera-loss stop, and more follow lanes than the per-consume registration limit (deferred lanes retried from the overflow queue until every desired-hidden lane is hidden, none dropped, visible-while-queued skipped). Synthetic packets and reflected production engine/gate operations; no native decode, scene step, jobs, GPU, in-game visuals or performance exercised.";
     System.IO.File.WriteAllText("@@OUT@@/pc-uncertain-follow-fixture.txt",result);return result;
 }
 finally

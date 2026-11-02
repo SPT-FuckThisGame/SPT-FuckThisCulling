@@ -121,7 +121,7 @@ namespace FuckThisCulling
             var cb=opticCommands;
             cb.SetComputeIntParam(shader,reversedId,SystemInfo.usesReversedZBuffer?1:0);cb.SetComputeIntParam(shader,sourceTokenId,0);
             // The optic pyramid is built from the optic's own depth; the FPS near-ignore box must never reach it.
-            BindNearIgnore(cb,null,true);
+            BindNearIgnore(cb,null,true);BindNoActorMask(cb,copyKernel);
             cb.BeginSample("FuckThisCulling.OpticHiZ");
             for(int i=0;i<opticLevels.Count;i++)
             {
@@ -263,7 +263,7 @@ namespace FuckThisCulling
             // pre-ADS proof stays valid behind the eyepiece; farther movement falls back to reveal.
             bool ringHold=opticRingAnchorValid&&Vector3.Distance(slot.position,opticRingAnchor)<=host.MotionDistance.Value;
             cb.SetComputeIntParam(shader,opticRingHoldId,ringHold?1:0);
-            BindDecalPolicy(cb,true);BindNearZone(cb,slot,true);BindNearIgnore(cb,slot,true);
+            BindDecalPolicy(cb,true);BindNearZone(cb,slot,true);BindBehind(cb,slot,true);BindNearIgnore(cb,slot,true);BindNoActorMask(cb,kernel);
             FlushHeldMask(cb);cb.SetComputeBufferParam(shader,kernel,heldMaskId,heldMask);cb.SetComputeFloatParam(shader,heldGlimpseMaxAreaId,0);
             cb.DispatchCompute(shader,kernel,groups,1,1);slot.opticMerged=true;OpticMergedQueries++;Metrics?.Add(RuntimeMetrics.Counter.OpticMergedQueries);
             if(ringHold)OpticRingHoldMerges++;else OpticRingRevealMerges++;

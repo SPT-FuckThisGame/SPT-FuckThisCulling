@@ -44,7 +44,6 @@ namespace FuckThisCulling
         private long retainedGeneration=-1,retainedRearmGeneration=-1,retainedRefreshPasses,retainedReveals,retainedRehides,retainedVetoOnlyReveals,retainedResumptions;
         private Func<PerfectCullingCrossSceneGroup,int> retainedGroupCounter;
         private double retainedNotReadySince=double.NaN;
-        private Vector3 retainedObserverPosition;
         private string retainedFailure;
         internal Action<string> RetainedLog;
         private const int RetainedStepsPerFrame=64;
@@ -62,8 +61,8 @@ namespace FuckThisCulling
         private readonly List<Renderer> followOrder=new List<Renderer>();
         private RetainedRefreshCursor followRefresh;
         private bool followArmed,followDirty;
-        private long followGeneration=-1,followPasses,followStarted,followEnded,followCapped,followUnresolved,followDisarms;
-        private int followActive,followCompactAt=1024;
+        private long followGeneration=-1,followPasses,followStarted,followEnded,followUnresolved,followDisarms;
+        private int followCompactAt=1024;
         private double followLogNextRelease,followLogNextResume;
         // Engine registered at least one follow lane; only then does handoff capture the follower membership index.
         internal bool FollowRequested;
@@ -74,9 +73,10 @@ namespace FuckThisCulling
         private static readonly List<RetainedSource> EmptySources=new List<RetainedSource>();
         // The engine sets this only around its explicit Hi-Z-occluded claim of a follower-hidden detail.
         internal bool ClaimFollowers;
+        // Follow registrations the engine deferred (per-consume budget) and retries from its overflow queue; a deferred lane is never dropped.
+        internal long FollowDeferred;
         private const int FollowerStepsPerFrame=512;
-        private const int MaxFollowStates=32768;
-        private string RetainedStatus=>$"; retained={retainedDetails.Count}, retained passes={retainedRefreshPasses}, reveals={retainedReveals}, re-hides={retainedRehides}, veto-only revealed {retainedVetoOnlyReveals}, fail-open={retainedFailure??"none"}, resumed={retainedResumptions}, uncertain follow={(followArmed?"armed":"idle")} tracked={followOrder.Count} started={followStarted} ended={followEnded} passes={followPasses} unresolved-revealed={followUnresolved} capped={followCapped}";
+        private string RetainedStatus=>$"; retained={retainedDetails.Count}, retained passes={retainedRefreshPasses}, reveals={retainedReveals}, re-hides={retainedRehides}, veto-only revealed {retainedVetoOnlyReveals}, fail-open={retainedFailure??"none"}, resumed={retainedResumptions}, uncertain follow={(followArmed?"armed":"idle")} tracked={followOrder.Count} started={followStarted} ended={followEnded} passes={followPasses} unresolved-revealed={followUnresolved} capped={FollowDeferred}";
 
         private void RetainDetail(Renderer renderer)
         {
@@ -92,6 +92,7 @@ namespace FuckThisCulling
             retainedHasStartup=true;
             RecordHandoffOutcome(renderer,"retained");
             ValidateRetainedOwnership(renderer,state);
+            NotifyDetailHidden(renderer);
         }
 
         private void ClearFollowIndex()
@@ -195,6 +196,9 @@ namespace FuckThisCulling
 
         private void RevealRetained(Renderer renderer,RetainedDetail state)
         {
+            // Single choke point of every retained/follower exit (reveal, relinquish, fail-open, suspension, lifecycle release, end of follow):
+            // the engine re-enables a disabled LODGroup first, before any flag below makes the member drawable.
+            DetailDrawable?.Invoke(renderer);
             bool hidden=!renderer.enabled||renderer.forceRenderingOff;
             if(state.OwnForced&&renderer.forceRenderingOff){renderer.forceRenderingOff=false;state.ExpectedForced=false;}
             if(state.OwnEnabled&&!renderer.enabled){renderer.enabled=true;state.ExpectedEnabled=true;}
@@ -210,15 +214,49 @@ namespace FuckThisCulling
             // Renderers with other enabled writers (CanDisable=false) keep forceRenderingOff. Already-hidden renderers are untouched.
             if(!renderer.enabled||renderer.forceRenderingOff)return;
             if(state.OwnEnabled&&CanDisable(renderer))
-            {renderer.enabled=false;state.ExpectedEnabled=false;retainedRehides++;}
+            {renderer.enabled=false;state.ExpectedEnabled=false;retainedRehides++;DetailHidden?.Invoke(renderer);}
             else if(state.OwnForced)
-            {renderer.forceRenderingOff=true;state.ExpectedForced=true;retainedRehides++;}
+            {renderer.forceRenderingOff=true;state.ExpectedForced=true;retainedRehides++;DetailHidden?.Invoke(renderer);}
         }
 
+        // True while the gate holds this renderer in a way the off-screen behind path must not take over: startup-retained
+        // (seed baseline accounting, suspend/resume semantics), or an uncertain follower that is currently HIDDEN by PC desired
+        // visibility (it needs nothing). A follower that leaves the renderer drawn is releasable (TryReleaseDrawnFollower).
+        internal bool ControlsDetail(Renderer renderer)
+        {
+            if(renderer==null)return false;
+            bool hidden=!renderer.enabled||renderer.forceRenderingOff;
+            if(retainedDetails.TryGetValue(renderer,out var active))return !active.Follower||hidden;
+            return hidden&&retainedHistory.TryGetValue(renderer,out var state)&&state.Follower&&state.Uncertain&&!state.Transferred;
+        }
+        // Hands a DRAWN uncertain follower to the engine: the follow request ends exactly as for a Hi-Z decision (EndUncertain: no flag
+        // written while drawn, baseline untouched, state Transferred, removed from the live set), so the engine's Hide is the only owner.
+        // The engine hands the renderer back through FollowUncertain after its restore. False for hidden, startup or unfollowed renderers.
+        internal bool TryReleaseDrawnFollower(Renderer renderer)
+        {
+            if(renderer==null||!renderer.enabled||renderer.forceRenderingOff)return false;
+            if(!retainedHistory.TryGetValue(renderer,out var state)||!state.Follower||!state.Uncertain||state.Transferred)return false;
+            if(retainedDetails.TryGetValue(renderer,out var active)&&!active.Follower)return false;
+            EndUncertain(renderer);
+            return state.Transferred;
+        }
         internal bool HasRetainedHidden(Renderer renderer)
         {
             return renderer!=null&&retainedDetails.TryGetValue(renderer,out var state)&&
                 ValidateRetainedOwnership(renderer,state)&&(!renderer.enabled||renderer.forceRenderingOff);
+        }
+        // O(1): the gate's own live hide of this detail is still in place: a startup-retained detail or uncertain follower whose flag the gate
+        // wrote and still owns, or a PC proxy the handoff suppressed with enabled=false for the whole D boundary. Pure query: never
+        // validates, relinquishes or writes.
+        internal bool HidesDetail(Renderer renderer)
+        {
+            if(renderer==null)return false;
+            if(!retainedDetails.TryGetValue(renderer,out var state))return snapshot!=null&&!renderer.enabled&&Proxies.Contains(renderer);
+            return state.OwnEnabled&&!state.ExpectedEnabled&&!renderer.enabled||state.OwnForced&&state.ExpectedForced&&renderer.forceRenderingOff;
+        }
+        private void NotifyDetailHidden(Renderer renderer)
+        {
+            if(DetailHidden!=null&&HidesDetail(renderer))DetailHidden(renderer);
         }
         internal bool ClaimRetainedHidden(Renderer renderer)
         {
@@ -362,7 +400,7 @@ namespace FuckThisCulling
                     // Never combine different generations into a supposedly visible AND.
                     if(gate.decodeCamera!=null)
                     {
-                        bool ready=PcDynamicGridPassthrough.DesiredReady(gate.retainedObserverPosition,out long current,out _,out _);
+                        bool ready=PcDynamicGridPassthrough.DesiredReady(out long current,out _,out _);
                         if(!ready||current!=readGeneration)
                         {Abort();return false;}
                     }
@@ -387,8 +425,7 @@ namespace FuckThisCulling
             {
                 if(decodeCamera==null){FailOpenRetained("gameplay camera lost");return;}
                 if(!TopologyValid){FailOpenRetained("PC topology changed");return;}
-                retainedObserverPosition=decodeCamera.transform.position;
-                if(!PcDynamicGridPassthrough.DesiredReady(retainedObserverPosition,out long generation,out _,out string reason))
+                if(!PcDynamicGridPassthrough.DesiredReady(out long generation,out _,out string reason))
                 {
                     retainedRefresh?.Abort();followRefresh?.Abort();
                     // Uncertain follows never outlive their decode: reveal immediately, resume when ready again.
@@ -420,7 +457,7 @@ namespace FuckThisCulling
                 {
                     if(retainedRefresh.Interrupted)
                     {
-                        PcDynamicGridPassthrough.DesiredReady(retainedObserverPosition,out _,out _,out string interruptedReason);
+                        PcDynamicGridPassthrough.DesiredReady(out _,out _,out string interruptedReason);
                         RetainedReadinessLost(now,interruptedReason);
                         return false;
                     }
@@ -491,10 +528,10 @@ namespace FuckThisCulling
                 candidates.Add(renderer);
             }
             // The whole membership read must belong to one completed decode.
-            if(!PcDynamicGridPassthrough.DesiredReady(retainedObserverPosition,out long confirmed,out _,out _)||confirmed!=generation)
+            if(!PcDynamicGridPassthrough.DesiredReady(out long confirmed,out _,out _)||confirmed!=generation)
             {candidates.Clear();retainedRearmGeneration=-1;return;}
             int count=candidates.Count;
-            foreach(var renderer in candidates){retainedDetails.Add(renderer,retainedHistory[renderer]);RecordHandoffOutcome(renderer,"retained");}
+            foreach(var renderer in candidates){retainedDetails.Add(renderer,retainedHistory[renderer]);RecordHandoffOutcome(renderer,"retained");NotifyDetailHidden(renderer);}
             candidates.Clear();
             retainedSuspended=false;retainedNotReadySince=double.NaN;
             if(count==0)return;
@@ -535,9 +572,10 @@ namespace FuckThisCulling
             followScratch.Clear();AppendFollowSources(renderer,followScratch);
             if(followScratch.Count==0)return;
             bool wanted=false;
+            // No state cap: follower state is keyed by renderer and only renderers with a captured bake membership
+            // (followHeads) reach here, so it is bounded by the follow-eligible PC detail population.
             if(!retainedHistory.TryGetValue(renderer,out var state))
             {
-                if(followActive>=MaxFollowStates){followCapped++;return;}
                 if(!snapshot.Renderers.TryGetValue(renderer,out var baseline))return;
                 state=new RetainedDetail{Baseline=baseline,Follower=true};
                 retainedHistory[renderer]=state;
@@ -545,11 +583,10 @@ namespace FuckThisCulling
             // Lifecycle/ownership loss is permanent; an unclaimed startup-retained detail still belongs to startup retention.
             else if(!state.OwnEnabled||!state.OwnForced||!state.Transferred&&!state.Follower)return;
             else if(state.Follower&&state.Uncertain&&!state.Transferred)wanted=true;
-            else if(followActive>=MaxFollowStates){followCapped++;return;}
             if(ReferenceEquals(state.Sources,EmptySources))state.Sources=followListPool.Count>0?followListPool.Pop():new List<RetainedSource>(2);
             state.Sources.Clear();state.Sources.AddRange(followScratch);followScratch.Clear();
             state.Follower=true;state.Transferred=false;
-            if(!state.Uncertain){state.Uncertain=true;followActive++;}
+            state.Uncertain=true;
             state.ExpectedEnabled=true;state.ExpectedForced=false;
             if(!wanted)followStarted++;
             bool restart=true;
@@ -558,11 +595,11 @@ namespace FuckThisCulling
             if(followArmed)retainedDetails[renderer]=state;
         }
 
-        // The follow request ends (frees its capacity slot); counted once however it ends.
+        // The follow request ends; counted once however it ends (claimed, revealed, relinquished or lifecycle-released).
         private void EndWant(RetainedDetail state)
         {
             if(!state.Follower||!state.Uncertain)return;
-            state.Uncertain=false;followActive--;followEnded++;
+            state.Uncertain=false;followEnded++;
         }
 
         // Followers keep a pooled source list only while followed; dead/ended states return it.
@@ -580,7 +617,7 @@ namespace FuckThisCulling
             foreach(var renderer in followOrder)
                 if(renderer!=null&&retainedHistory.TryGetValue(renderer,out var state)&&state.Follower)
                 {state.Uncertain=false;state.InFollowOrder=false;state.Transferred=true;RecycleSources(state);}
-            followOrder.Clear();followArmed=followDirty=false;followGeneration=-1;followActive=0;
+            followOrder.Clear();followArmed=followDirty=false;followGeneration=-1;
             if(followRefresh!=null)followRefresh.Running=false;
             ClearFollowIndex();
         }
@@ -701,13 +738,13 @@ namespace FuckThisCulling
         {
             ClearRetainedDetails();
             retainedRefreshPasses=retainedReveals=retainedRehides=retainedVetoOnlyReveals=retainedResumptions=0;retainedFailure=null;
-            followPasses=followStarted=followEnded=followCapped=followUnresolved=followDisarms=0;followLogNextRelease=followLogNextResume=0;
+            followPasses=followStarted=followEnded=followUnresolved=followDisarms=0;FollowDeferred=0;followLogNextRelease=followLogNextResume=0;
         }
         private void ClearRetainedDetails()
         {
             retainedDetails.Clear();retainedHistory.Clear();retainedOrder.Clear();retainedRefresh=null;retainedGroupCounter=null;retainedRearmBuffer.Clear();
             buildingRetainedSources=false;retainedStopped=false;retainedSuspended=false;retainedHasStartup=false;retainedGeneration=-1;retainedRearmGeneration=-1;retainedNotReadySince=double.NaN;
-            followOrder.Clear();followRefresh=null;followArmed=followDirty=false;followGeneration=-1;followActive=0;followCompactAt=1024;ClaimFollowers=false;
+            followOrder.Clear();followRefresh=null;followArmed=followDirty=false;followGeneration=-1;followCompactAt=1024;ClaimFollowers=false;
             followTombstones.Clear();followListPool.Clear();
             ClearFollowIndex();
         }

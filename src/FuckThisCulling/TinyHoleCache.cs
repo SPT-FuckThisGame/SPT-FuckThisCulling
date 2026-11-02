@@ -55,7 +55,7 @@ namespace FuckThisCulling
                     history|=1;
                     if((history&2)!=0)current&=~(bit*3u);
                 }
-                else if(state==0&&reason==0&&history!=0)history=2;
+                else if(state==0&&VisibleReason.IsVisible(reason)&&history!=0)history=2;
                 else history=0; // Definite depth occlusion, guards and outside reset this policy.
                 next=(next&~(bit*3u))|(history<<shift);
             }

@@ -15,6 +15,7 @@
     <Compile Include="../../src/FuckThisCulling/GpuChangeScan.cs" Link="GpuChangeScan.cs" />
     <Compile Include="../../src/FuckThisCulling/RangedChangeScan.cs" Link="RangedChangeScan.cs" />
     <Compile Include="../../src/FuckThisCulling/TinyHoleCache.cs" Link="TinyHoleCache.cs" />
+    <Compile Include="../../src/FuckThisCulling/VisibleReason.cs" Link="VisibleReason.cs" />
     <Compile Include="../../src/FuckThisCulling/StepCostHistogram.cs" Link="StepCostHistogram.cs" />
     <Compile Include="../analysis/NativeProfile/ProfileAggregation.cs" Link="ProfileAggregation.cs" />
   </ItemGroup>

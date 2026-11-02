@@ -78,10 +78,16 @@ try
 
     Reset();Queue(0);Queue(1);Queue(2);Call(engine,"CancelHide",1,false);
     Check((int)Get(engine,"pendingHead")==0&&(int)Get(entries[0],"pendingNext")==2&&(int)Get(entries[2],"pendingPrevious")==0,"middle cancellation preserves intrusive FIFO links");
-    Set(entries[0],"version",(int)Get(entries[0],"version")+1);Call(engine,"PumpSuppression",false);
-    Check(!Owned(0)&&Pending()==1&&(int)Get(engine,"pendingHead")==2,"version mismatch discards queued stale head within budget");
-    Set(engine,"generation",2);NewFrame();Call(engine,"PumpSuppression",false);
-    Check(!Owned(2)&&Pending()==0,"generation mismatch discards stale queue without hide");
+    Set(entries[0],"version",(int)Get(entries[0],"version")+1);NewFrame();Call(engine,"PumpSuppression",false);
+    Check(!Owned(0)&&Owned(2)&&Pending()==0&&(int)Get(engine,"queueVisits")==2&&(int)Get(engine,"hideAttempts")==1,"stale head costs a queue visit, not the apply budget: the next valid entry hides in the same frame under a one-hide budget");
+    Reset();Queue(0);Queue(1);Set(engine,"generation",2);NewFrame();Call(engine,"PumpSuppression",false);
+    Check(!Owned(0)&&!Owned(1)&&Pending()==0,"generation mismatch discards stale queue without hide");
+    var visitBudget=Config("HideQueueVisitBudget",2);Set(hideBudget,"_typedValue",3);
+    Check((int)engineType.GetProperty("StagedQueueVisitBudget",flags).GetValue(engine)==3,"queue visit budget is never below the effective hide budget");
+    Set(visitBudget,"_typedValue",2);Set(hideBudget,"_typedValue",1);Reset();Queue(0);Queue(1);Queue(2);
+    Set(entries[0],"version",(int)Get(entries[0],"version")+1);Set(entries[1],"version",(int)Get(entries[1],"version")+1);NewFrame();Call(engine,"PumpSuppression",false);
+    Check(!Owned(2)&&Pending()==1&&(int)Get(engine,"queueVisits")==2,"queue visits stop at the visit budget even when no hide was applied");
+    Set(hideBudget,"_typedValue",1);Set(host,"HideQueueVisitBudget",null);
 
     Reset();Queue(0);Queue(1);Call(engine,"PumpSuppression",true);
     Check(Pending()==0&&((List<int>)Get(engine,"owned")).Count==0,"debug clears queued suppression");

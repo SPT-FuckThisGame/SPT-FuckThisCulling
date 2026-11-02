@@ -44,6 +44,20 @@ namespace FuckThisCulling
                 return budget/slices+(budget%slices==0?0:1);
             }
         }
+        // Queue entries examined per frame; never below the effective hide budget so a hide-budget increase is never throttled by visits.
+        internal int StagedQueueVisitBudget
+        {
+            get
+            {
+                int budget=host.HideQueueVisitBudget?.Value??1024;
+                if(stagedPath)
+                {
+                    int slices=retained!=null&&retained.ranged?Math.Max(1,retained.sliceCount):Math.Min(queryInterval,Math.Max(1,(compactWords-4+31)/32));
+                    budget=budget/slices+(budget%slices==0?0:1);
+                }
+                return Math.Max(budget,StagedHideBudget);
+            }
+        }
 
         // Interleave complete 32-word groups across slices, distributing registry-order churn.
         internal static void SnapshotRange(int capacity,int interval,int slice,out int first,out int count,out int slices)

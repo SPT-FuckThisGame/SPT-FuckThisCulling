@@ -17,7 +17,7 @@ namespace FuckThisCulling
         void ConfigureClassification(int index)
         {
             if(deltaCache==null||boxes==null)return;
-            deltaCache.Configure(index,entries[index].kind,boxes[index].valid==1);SyncPcFollow(index);
+            deltaCache.Configure(index,entries[index].kind,boxes[index].valid==1);SyncPcFollow(index);SyncBehind(index);
             CopyFrustumCounts();
         }
         void EnsureClassificationCache()
@@ -27,7 +27,7 @@ namespace FuckThisCulling
             // Uninitialized isolated fixtures initialize once on first consume.
             for(int i=0;i<entries.Count;i++)
             {
-                deltaCache.Configure(i,entries[i].kind,boxes[i].valid==1);SyncPcFollow(i);
+                deltaCache.Configure(i,entries[i].kind,boxes[i].valid==1);SyncPcFollow(i);SyncBehind(i);
                 deltaCache.SetOwned(i,entries[i].owned);
             }
             deltaCache.EnableActionFiltering();classificationCacheReady=true;

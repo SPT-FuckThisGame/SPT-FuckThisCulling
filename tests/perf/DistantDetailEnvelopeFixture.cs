@@ -41,6 +41,7 @@ try
     {
         int k=shader.FindKernel(i==0?"CopyDepth":"ReduceDepth");var dst=levels[i];
         pyramid.SetComputeIntParams(shader,"SourceSize",i==0?size:levels[i-1].width,i==0?size:levels[i-1].height);pyramid.SetComputeIntParams(shader,"DestinationSize",dst.width,dst.height);pyramid.SetComputeIntParam(shader,"RecordSource",i==0?1:0);
+        pyramid.SetComputeTextureParam(shader,k,"ActorMask",Texture2D.blackTexture);
         pyramid.SetComputeBufferParam(shader,k,"DepthInfo",info);pyramid.SetComputeTextureParam(shader,k,"Source",i==0?new UnityEngine.Rendering.RenderTargetIdentifier(source):new UnityEngine.Rendering.RenderTargetIdentifier(levels[i-1]));pyramid.SetComputeTextureParam(shader,k,"Destination",dst);pyramid.DispatchCompute(shader,k,(dst.width+7)/8,(dst.height+7)/8,1);
     }
     bool pyramidDone=false;pyramid.RequestAsyncReadback(info,r=>{pyramidDone=true;if(r.hasError){failure="hierarchy header readback";return;}var d=r.GetData<uint>();if(d.Length!=4||d[0]!=size||d[1]!=size||d[2]!=0||d[3]!=token)failure="hierarchy source metadata";});
@@ -68,6 +69,7 @@ try
         cb.SetComputeBufferParam(shader,query,"BoxAxes",boxAxes);cb.SetComputeIntParam(shader,"OrientedBoxes",0);
         cb.SetComputeFloatParam(shader,"DecalVisibleSharePercent",0);cb.SetComputeFloatParam(shader,"DecalMinimumDistanceMetres",50);
         cb.SetComputeBufferParam(shader,query,"Boxes",input);cb.SetComputeBufferParam(shader,query,"Compact",compact);cb.SetComputeBufferParam(shader,query,"DepthInfo",info);cb.SetComputeTextureParam(shader,query,"FullDepth",source);for(int i=0;i<13;i++)cb.SetComputeTextureParam(shader,query,"H"+i,levels[Math.Min(i,levels.Count-1)]);
+        cb.SetComputeTextureParam(shader,query,"ActorMask",Texture2D.blackTexture);
         for(int i=0;i<dispatches;i++)cb.DispatchCompute(shader,query,(count+63)/64,1,1);cb.RequestAsyncReadback(compact,callbacks[mode]);return cb;
     }
     void Execute(UnityEngine.Rendering.CommandBuffer cb){int before=fences;Graphics.ExecuteCommandBuffer(cb);UnityEngine.Rendering.AsyncGPUReadback.WaitAllRequests();Check(fences==before+1&&failure==null,"compact fence/classification "+failure);}

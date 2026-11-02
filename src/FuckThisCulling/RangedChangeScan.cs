@@ -109,7 +109,7 @@ namespace FuckThisCulling
                         {
                             int word=first+offset;
                             uint ra=packet[offset],rb=packet[offset+1],rc=packet[offset+2],rd=packet[offset+3];
-                            uint a=ra&StateMask,b=rb&StateMask,c=rc&StateMask,d=rd&StateMask;
+                            uint a=Fold(ra),b=Fold(rb),c=Fold(rc),d=Fold(rd);
                             if(specialBits!=0&&((specialBits>>offset)&15u)!=0)
                             {
                                 ScanWord(word,ra,StateMask,observeTiny);ScanWord(word+1,rb,StateMask,observeTiny);
@@ -151,7 +151,7 @@ namespace FuckThisCulling
                     // Match UpdateGpuMask: a marked reason33 exit must evaluate
                     // tiny history even when its raw state bits did not change.
                     ref var metadata=ref wordMetadata[word];uint raw=packed[packetOffset+lane];
-                    uint current=raw&(word==previousWords.Length-1?lastWordMask:StateMask);
+                    uint current=Fold(raw)&Wide(word==previousWords.Length-1?lastWordMask:StateMask);
                     uint forced=hasForced?metadata.Forced:0u;if(forced!=0)ConsumeForce(word);
                     if(current!=previousWords[word]||forced!=0||tinyHoleFiltering)ProcessWord(word,current,forced,raw);
                 }

@@ -33,7 +33,7 @@ namespace FuckThisCulling
                     uint low=bits&unchecked(0u-bits);int lane=BitIndex[(low*0x077CB531u)>>27];bits&=bits-1;
                     int word=group*32+lane;ScannedWords++;
                     ref var metadata=ref wordMetadata[word];
-                    uint current=packed[offset+word]&(word==words-1?lastWordMask:StateMask);
+                    uint current=Fold(packed[offset+word])&Wide(word==words-1?lastWordMask:StateMask);
                     uint forced=metadata.Forced;if(forced!=0)ConsumeForce(word);
                     // Reason-only transitions out of tiny-hole occlusion can clear
                     // a canonical held-visible decision; the GPU marks those too.

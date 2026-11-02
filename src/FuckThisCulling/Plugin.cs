@@ -20,7 +20,7 @@ namespace FuckThisCulling
         internal ConfigEntry<bool> IncludePanes,KeepShadows,GpuTimers,OpticDepthProbe,CoverJitterCycle,FlipDepthY,OrientedBounds;
         internal ConfigEntry<float> BoundsScale,BoundsPadding,StaticBoundsPadding,PreservedShadowMinDiameter,MotionDistance,MotionAngle,DepthBias,DepthBiasMaxMetres;
         internal ConfigEntry<int> MaxAge,StableQueries;
-        internal ConfigEntry<int> HideBudget,StartupMaxNewHidesPerFrame,DisabledCheckBudget;
+        internal ConfigEntry<int> HideBudget,HideQueueVisitBudget,StartupMaxNewHidesPerFrame,DisabledCheckBudget;
         internal ConfigEntry<float> StartupHideWarmupSeconds;
         internal ConfigEntry<bool> CullLoot,CullMovables,CullWindows,SmallObjectDistanceCull;
         internal ConfigEntry<int> DynamicReserve,DynamicRefreshBudget;
@@ -33,10 +33,13 @@ namespace FuckThisCulling
         internal ConfigEntry<float> DecalVisibleSharePercent,DecalMinimumDistanceMetres;
         internal ConfigEntry<float> NearZoneDistance,NearZoneSidePadding,NearZoneBandBelow,NearZoneBandAbove;
         internal ConfigEntry<float> NearIgnoreDepth,NearIgnoreWidth,NearIgnoreHeight;
+        internal ConfigEntry<bool> IgnoreActors;
         internal ConfigEntry<bool> StabilizeTinyHoles;
         internal ConfigEntry<ChangeDetectionMode> ChangeDetection;
         internal ConfigEntry<QueryCadence> Cadence;
-        internal ConfigEntry<bool> DisableHiddenLodGroups;
+        internal ConfigEntry<bool> DisableHiddenLodGroups,OffscreenBehindHides;
+        internal ConfigEntry<int> OffscreenBehindHidesPerFrame;
+        internal ConfigEntry<float> OffscreenBehindMinDistanceMetres;
         ConfigEntry<bool> overlaySetting;
         internal TestMode Mode { get; private set; }
         internal bool DebugVisible=>debugSetting.Value;
@@ -148,9 +151,27 @@ namespace FuckThisCulling
             if(shader==null)throw new InvalidOperationException("Compute shader absent from runtime bundle");
             return shader;
         }
+        // Optional: a missing or unsupported actor mask shader only disables the IgnoreActors feature (fail-open to today's behaviour); logged once.
+        internal Shader ActorMaskShader
+        {
+            get
+            {
+                if(actorMaskShaderResolved)return actorMaskShader;
+                actorMaskShaderResolved=true;
+                try
+                {
+                    PrepareShader();
+                    actorMaskShader=bundle.LoadAsset<Shader>("Assets/Editor/FuckThisCullingBuild/ActorMask.shader");
+                    if(actorMaskShader==null)Logger.LogWarning("Actor mask shader absent from the runtime bundle; IgnoreActors has no effect. Rebuild assets.");
+                    else if(!actorMaskShader.isSupported){Logger.LogWarning("Actor mask shader unsupported on this device; IgnoreActors has no effect.");actorMaskShader=null;}
+                }
+                catch(Exception error){Logger.LogWarning("Actor mask shader unavailable; IgnoreActors has no effect: "+error.Message);actorMaskShader=null;}
+                return actorMaskShader;
+            }
+        }
         internal string Directory { get; private set; }
         readonly PcGeometryGate gate=new PcGeometryGate();
-        VisibilityEngine engine; GameWorld world; Camera camera; AssetBundle bundle; ComputeShader shader;
+        VisibilityEngine engine; GameWorld world; Camera camera; AssetBundle bundle; ComputeShader shader; Shader actorMaskShader; bool actorMaskShaderResolved;
         string notice="Hi-Z culling off; enable it in the BepInEx Controls menu"; float nextOverlay;
         bool shuttingDown; Benchmark benchmark;
         double startupWorldSeen=double.NaN,startupRunning=double.NaN,startupPrepStart=double.NaN;

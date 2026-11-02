@@ -32,7 +32,6 @@ namespace FuckThisCulling
         private bool lightStopped;
         private string lightFailure;
         private double lightNotReadySince=double.NaN;
-        private Vector3 lightObserverPosition;
         private const int LightStepsPerFrame=512;
         private const double LightReadinessTimeout=5d;
         private string LightStatus=>$"; lights followed {lightFollowed}, light passes={lightRefreshPasses}, enables={lightEnables}, disables={lightDisables}, relinquished={lightRelinquished}, light fail-open={lightFailure??"none"}";
@@ -158,7 +157,7 @@ namespace FuckThisCulling
                     // A worker may complete a replacement decode between membership reads.
                     if(gate.decodeCamera!=null)
                     {
-                        bool ready=PcDynamicGridPassthrough.DesiredReady(gate.lightObserverPosition,out long current,out _,out _);
+                        bool ready=PcDynamicGridPassthrough.DesiredReady(out long current,out _,out _);
                         if(!ready||current!=readGeneration){Abort();return false;}
                     }
                     gate.ApplyLightEligibility(light,visible);
@@ -180,8 +179,7 @@ namespace FuckThisCulling
             {
                 if(decodeCamera==null){FailOpenLights("gameplay camera lost");return;}
                 if(!TopologyValid){FailOpenLights("PC topology changed");return;}
-                lightObserverPosition=decodeCamera.transform.position;
-                if(!PcDynamicGridPassthrough.DesiredReady(lightObserverPosition,out long generation,out _,out string reason))
+                if(!PcDynamicGridPassthrough.DesiredReady(out long generation,out _,out string reason))
                 {lightRefresh?.Abort();LightReadinessLost(now,reason);return;}
                 if(lightRefresh==null)return;
                 if(!lightRefresh.Running)
@@ -196,7 +194,7 @@ namespace FuckThisCulling
                     {
                         if(lightRefresh.Interrupted)
                         {
-                            PcDynamicGridPassthrough.DesiredReady(lightObserverPosition,out _,out _,out string interruptedReason);
+                            PcDynamicGridPassthrough.DesiredReady(out _,out _,out string interruptedReason);
                             LightReadinessLost(now,interruptedReason);return;
                         }
                         lightRefreshPasses++;break;

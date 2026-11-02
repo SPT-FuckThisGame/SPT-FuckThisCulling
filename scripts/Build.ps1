@@ -24,7 +24,7 @@ $bundle=Join-Path $root ('assets/'+$bundleName)
 $bundleReceipt=Join-Path $root 'assets/bundle-receipt.json'
 if(-not(Test-Path -LiteralPath $bundleReceipt)){throw 'Build and verify the Unity asset bundle first; bundle-receipt.json is missing.'}
 $asset=Get-Content -LiteralPath $bundleReceipt -Raw|ConvertFrom-Json
-if($asset.computeSha256 -ne (Get-FileHash -LiteralPath (Join-Path $root 'assets/Visibility.compute')).Hash -or $asset.bundleSha256 -ne (Get-FileHash -LiteralPath $bundle).Hash){throw 'Compute/bundle hash receipt mismatch. Rebuild assets.'}
+if($asset.computeSha256 -ne (Get-FileHash -LiteralPath (Join-Path $root 'assets/Visibility.compute')).Hash -or $asset.actorMaskSha256 -ne (Get-FileHash -LiteralPath (Join-Path $root 'assets/ActorMask.shader')).Hash -or $asset.bundleSha256 -ne (Get-FileHash -LiteralPath $bundle).Hash){throw 'Compute/actor-mask/bundle hash receipt mismatch. Rebuild assets.'}
 $output=Join-Path $root 'src/FuckThisCulling/bin/Release/netstandard2.1'
 $sourceFiles=@(Get-ChildItem -LiteralPath (Join-Path $root 'src/FuckThisCulling'),(Join-Path $root 'native') -File)
 $sourceFiles+=@(Get-ChildItem -LiteralPath $root -File|Where-Object {$_.Name -like 'Directory.Build.*props' -or $_.Name -like 'Directory.Build.*targets'})
@@ -83,7 +83,7 @@ $files[$nativeName]=Join-Path $output $nativeName
 $files[$bundleName]=$bundle
 $files['LICENSE']=Join-Path $root 'LICENSE'
 $hashes=@($files.Keys|ForEach-Object{[pscustomobject]@{file=$_;sha256=(Get-FileHash -LiteralPath $files[$_]).Hash;bytes=(Get-Item -LiteralPath $files[$_]).Length}})
-$receipt=[ordered]@{plugin=$properties.FtcPluginGuid;version=$version;mvid=$mvid;unity=$asset.unity;assemblyCSharpSha256=(Get-FileHash -LiteralPath (Join-Path $SptInstallPath 'EscapeFromTarkov_Data/Managed/Assembly-CSharp.dll')).Hash;postprocessingSha256=(Get-FileHash -LiteralPath (Join-Path $SptInstallPath 'EscapeFromTarkov_Data/Managed/Unity.Postprocessing.Runtime.dll')).Hash;computeSha256=$asset.computeSha256;files=$hashes;source=$sourceHashes;defaultMode='A';liveClientValidated=$false}
+$receipt=[ordered]@{plugin=$properties.FtcPluginGuid;version=$version;mvid=$mvid;unity=$asset.unity;assemblyCSharpSha256=(Get-FileHash -LiteralPath (Join-Path $SptInstallPath 'EscapeFromTarkov_Data/Managed/Assembly-CSharp.dll')).Hash;postprocessingSha256=(Get-FileHash -LiteralPath (Join-Path $SptInstallPath 'EscapeFromTarkov_Data/Managed/Unity.Postprocessing.Runtime.dll')).Hash;computeSha256=$asset.computeSha256;actorMaskSha256=$asset.actorMaskSha256;files=$hashes;source=$sourceHashes;defaultMode='A';liveClientValidated=$false}
 $receiptFile=Join-Path $root 'artifacts/build-receipt.json'
 $receipt|ConvertTo-Json -Depth 8|Set-Content -LiteralPath $receiptFile -Encoding utf8
 $files['build-receipt.json']=$receiptFile

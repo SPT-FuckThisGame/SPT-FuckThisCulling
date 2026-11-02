@@ -441,8 +441,8 @@ namespace FuckThisCulling
         {
             // All membership/count changes precede this write cursor, including
             // dirty-owner reconciliation after a mutation during an earlier cursor.
-            shadowTopologyPreparing=false;
-            if(preparedShadowStates==null){RequeueDisabledLods();yield break;}
+            shadowTopologyPreparing=false;shadowFinalizing=true;
+            if(preparedShadowStates==null){RequeueDisabledLods();shadowFinalizing=false;StartDisabledLodCatchup();yield break;}
             foreach(var state in preparedShadowStates)
             {
                 // A sibling we disabled is known-eligible; never classify our own enabled=false as an external hide.
@@ -456,6 +456,7 @@ namespace FuckThisCulling
                 yield return null;
             }
             RequeueDisabledLods();
+            shadowFinalizing=false;StartDisabledLodCatchup();
         }
     }
 }

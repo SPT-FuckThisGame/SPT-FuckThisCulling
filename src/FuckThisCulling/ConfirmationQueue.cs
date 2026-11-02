@@ -43,7 +43,7 @@ namespace FuckThisCulling
         void BeginSuppressionBudget()
         {
             if(budgetFrame==Time.frameCount)return;
-            budgetFrame=Time.frameCount;hideAttempts=statusChecks=confirmationAdmissions=0;
+            budgetFrame=Time.frameCount;hideAttempts=queueVisits=statusChecks=confirmationAdmissions=0;behindFrameApplied=behindFrameVisits=0;
         }
         void DrainConfirmations()
         {

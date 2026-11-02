@@ -46,7 +46,7 @@ namespace FuckThisCulling
             frame=ready?N(s.FrameMs,"0.0")+" ms avg   "+(s.FrameMs>0?N(1000/s.FrameMs,"0"):"--")+" FPS   "+N(s.FramePeak,"0.0")+" peak":"Collecting frame history...";
             cpu=ready?N(s.CpuMs,"0.000")+" ms avg   "+N(s.CpuPeak,"0.000")+" peak":"Collecting cost history...";
             writes=ready?N(s.Writes,"0")+" writes":"-- writes";hides=ready?N(s.Hides,"0")+" hide":"-- hide";reveals=ready?N(s.Reveals,"0")+" reveal":"-- reveal";
-            hidden=s.Active&&s.Eligible>0?Count(s.Hidden)+" / "+Count(s.Eligible)+"   "+N(100.0*s.Hidden/s.Eligible,"0.0")+"%":"No Hi-Z registry";
+            hidden=s.Active&&s.Eligible>0?Count(s.Hidden)+" / "+Count(s.Eligible)+"   "+N(100.0*s.Hidden/s.Eligible,"0.0")+"%"+(s.PcHidden>0?"  (PC "+Count(s.PcHidden)+")":""):"No Hi-Z registry";
             string gpu=!s.Active?"Hi-Z inactive":!s.GpuEnabled?"GPU timing off":s.GpuSamples==0?"GPU timing waiting":"GPU "+N(s.GpuPerQuery,"0.000")+" ms/query";
             health=frozen?gpu+"   |   Frozen visibility; queries stopped":gpu+(s.HasAge?"   |   Age "+N(s.Age,"0.0")+"f":"   |   Awaiting results")+"   Pose-held "+N(s.HeldPercent,"0")+"%   Busy "+N(s.BusyPercent,"0")+"%";
             if(s.Errors>0)warning="Readback errors in history: "+s.Errors;

@@ -264,7 +264,7 @@ try
         writer.GetStringBuilder().Clear();
         var benchmarkType=assembly.GetType("FuckThisCulling.Benchmark",true);
         benchmarkType.GetMethod("WriteTailHeader",staticFlags).Invoke(null,new object[]{writer});
-        Check(writer.ToString()==",armLabel,armWarmup,mainThreadKcycles,renderThreadKcycles,jobWorkerKcycles,processKcycles,uiOpen","CSV appends exact cycle sequence after existing arm columns, followed by uiOpen");
+        Check(writer.ToString()==",armLabel,armWarmup,mainThreadKcycles,renderThreadKcycles,jobWorkerKcycles,processKcycles,uiOpen,behindHidden,behindQueued,behindApplied,behindRevealed,pcGateHidden","CSV appends exact cycle sequence after existing arm columns, followed by uiOpen, the off-screen behind counters and the PC-gate-held detail count");
     }
 
     var progressType=assembly.GetType("FuckThisCulling.BenchmarkProgress",true);

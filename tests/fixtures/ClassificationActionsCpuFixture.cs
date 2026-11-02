@@ -24,14 +24,15 @@ object Engine(int capacity)
     var engine=Empty(et);Set(engine,"host",h);Set(engine,"pc",Activator.CreateInstance(a.GetType("FuckThisCulling.PcGeometryGate"),true));Set(engine,"mask",-1);Set(engine,"registryReady",true);Set(engine,"generation",1);Set(engine,"pendingHead",-1);Set(engine,"pendingTail",-1);Set(engine,"budgetFrame",-1);Set(engine,"coverageFrame",-1);
     foreach(string n in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline"}){var f=et.GetField(n,flags);f.SetValue(engine,Activator.CreateInstance(f.FieldType));}
     foreach(string n in new[]{"Eligible","InFrustum","Suppressed","AlreadyDisabled"})Set(engine,n,new int[3]);
-    Set(engine,"heldBits",new uint[(capacity+31)/32]);Set(engine,"heldDirtyMin",int.MaxValue);Set(engine,"heldDirtyMax",-1);
+    Set(engine,"heldBits",new uint[(capacity+15)/16]);Set(engine,"heldDirtyMin",int.MaxValue);Set(engine,"heldDirtyMax",-1);
     Set(engine,"boxes",Array.CreateInstance(boxType,capacity));Set(engine,"applyQueue",new int[capacity]);Set(engine,"slots",Array.CreateInstance(slotType,3));Set(engine,"deltaCache",Activator.CreateInstance(a.GetType("FuckThisCulling.VisibilityDeltaCache"),flags,null,new object[]{capacity},null));return engine;
 }
+// Two bits per lane: bit 2*(index&15) of word index>>4 is the held bit (bit +1 is the hidden bit).
 void Held(object target,int index,bool expected,string label,bool dirty=false)
 {
-    uint word=((uint[])Get(target,"heldBits"))[index>>5];bool observed=(word&(1u<<(index&31)))!=0;
+    uint word=((uint[])Get(target,"heldBits"))[index>>4];bool observed=(word&(1u<<((index&15)*2)))!=0;
     Check(observed==expected,label+" held bit expected "+expected+" observed "+observed+" word="+word);
-    if(dirty)Check((int)Get(target,"heldDirtyMin")<=index/32&&(int)Get(target,"heldDirtyMax")>=index/32,label+" dirty word "+(index/32)+" observed "+Get(target,"heldDirtyMin")+".."+Get(target,"heldDirtyMax"));
+    if(dirty)Check((int)Get(target,"heldDirtyMin")<=index/16&&(int)Get(target,"heldDirtyMax")>=index/16,label+" dirty word "+(index/16)+" observed "+Get(target,"heldDirtyMin")+".."+Get(target,"heldDirtyMax"));
 }
 var engine=Engine(8);var host=Get(engine,"host");Set(host,"StableQueries",Config(3));
 var go=Cube("HiZ startup action reapplication");var r=go.GetComponent<MeshRenderer>();Call(engine,"AddCandidate",r,go.GetComponent<MeshFilter>(),r.sharedMaterials);

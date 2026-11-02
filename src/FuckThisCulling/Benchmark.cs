@@ -40,6 +40,7 @@ namespace FuckThisCulling
             internal bool armWarmup;
             internal long mainThreadKcycles,renderThreadKcycles,jobWorkerKcycles,processKcycles;
             internal bool uiOpen;
+            internal int behindHidden,pcGateHidden;internal long behindQueued,behindApplied,behindRevealed;
         }
         readonly Plugin host; readonly Row[] rows=new Row[72000]; readonly FrameTiming[] timing=new FrameTiming[1];
         int count,lastMode=-1,modeStart; ProfilerRecorder draws,batches; string start;
@@ -202,6 +203,7 @@ namespace FuckThisCulling
             value.shadowExperiment=host.ShadowExperimentState;shadows.Sample(count);
             render.Sample(count);value.armLabel=matched?.Label??"";value.armWarmup=matched?.Warmup(now)??false;
             value.mainThreadKcycles=mainThreadKcycles;value.renderThreadKcycles=renderThreadKcycles;value.jobWorkerKcycles=jobWorkerKcycles;value.processKcycles=processKcycles;value.uiOpen=captureClock.UiOpen;
+            value.behindHidden=engine?.BehindHiddenCount??0;value.behindQueued=engine?.BehindQueuedTotal??0;value.behindApplied=engine?.BehindAppliedTotal??0;value.behindRevealed=engine?.BehindRevealedTotal??0;value.pcGateHidden=engine?.PcGateHidden??0;
             value.metricRow=Plugin.SampleRuntimeMeasurement(Time.frameCount,(int)mode,engine);
             rows[count++]=value;
         }
@@ -237,7 +239,8 @@ namespace FuckThisCulling
                 {
                     var r=rows[i];writer.Write(string.Join(",",r.frame,((TestMode)r.mode).ToString(),r.modeAge,N(r.dt),N(r.cpuMain),N(r.cpuRender),N(r.gpuFrame),r.draws,r.batches,N(r.prep),N(r.consume),N(r.callback),N(r.hiz),N(r.query),r.age,r.trees,r.meshes,r.panes,r.accepted,r.rejected,r.busy,r.errors,r.debug?1:0,r.overlay?1:0,N(r.decode),N(r.apply),r.applyOperations,r.writes,r.gameplayCallbacks,r.otherCallbacks,r.otherRestorations,r.otherRestoredRenderers,N(r.lastOtherRestore),r.frozen?1:0,r.newHides,r.newRestores,r.hideTransitions,r.restoreTransitions,r.changedRenderers,r.decodedWords,r.externalRetries,r.pendingAdmissions,r.nativeJitterCycle,r.effectiveConfirmation,r.flipY?1:0,r.pendingHides,r.disabledChecks,r.dynamicRenderers,N(r.coverageMs),r.coverageInvalidations,r.capacityDrops,r.coverageRestorations,r.coverageAuditChecks,r.detailPolicy,N(r.detailDistance),N(r.detailDiameter),N(r.detailVisibleArea),r.detailDisplayWidth,r.detailDisplayHeight,r.rejection,N(r.sourceTranslation),N(r.sourceRotation),N(r.sourceProjectionDelta),r.classificationResets,r.incrementalPoseResults,r.staleExpiryRestores,r.confirmationVisits,r.startupSuppressed,N(r.decodeSetup),N(r.packedScan),N(r.classification),N(r.confirmation),N(r.diagnosticDecode),N(r.restore),N(r.hideApply),r.actionableRenderers,r.scannedWords,r.scanPath,r.scanForcedWords,r.queryInterval,r.sourceJitterPhase,r.sourceJitterPhases,r.cadenceSkipped,r.gpuMaskQueries,r.gpuMaskFallbacks,r.phaseCoverageHolds,r.querySubmitted?1:0,r.phaseCoverageReady?1:0,r.changeDetectionMode,r.scanRepairWords,r.tinyHoleHeldVisible,r.tinyHoleViewResets)+","+metrics.CsvRow(r.metricRow)+","+string.Join(",",r.stagedSnapshotPath?1:0,r.snapshotSourceToken,r.snapshotSliceIndex,r.snapshotSliceCount,r.snapshotDepthBytes,r.stagedHideBudget));
                     writer.Write(',');writer.Write(r.shadowExperiment);shadows.WriteRow(writer,i);render.WriteRow(writer,i);writer.Write(',');writer.Write(r.armLabel);writer.Write(',');writer.Write(r.armWarmup?1:0);
-                    ThreadCpuRecorders.WriteRow(writer,r.mainThreadKcycles,r.renderThreadKcycles,r.jobWorkerKcycles,r.processKcycles);writer.Write(',');writer.WriteLine(r.uiOpen?1:0);
+                    ThreadCpuRecorders.WriteRow(writer,r.mainThreadKcycles,r.renderThreadKcycles,r.jobWorkerKcycles,r.processKcycles);writer.Write(',');writer.Write(r.uiOpen?1:0);
+                    writer.Write(',');writer.Write(r.behindHidden);writer.Write(',');writer.Write(r.behindQueued);writer.Write(',');writer.Write(r.behindApplied);writer.Write(',');writer.Write(r.behindRevealed);writer.Write(',');writer.WriteLine(r.pcGateHidden);
                 }
             }
             }
@@ -251,7 +254,7 @@ namespace FuckThisCulling
             host.ReportBenchmarkProgress(progressText,true);
         }
         internal static void WriteTailHeader(TextWriter writer)
-        {writer.Write(",armLabel,armWarmup");ThreadCpuRecorders.WriteHeader(writer);writer.Write(",uiOpen");}
+        {writer.Write(",armLabel,armWarmup");ThreadCpuRecorders.WriteHeader(writer);writer.Write(",uiOpen,behindHidden,behindQueued,behindApplied,behindRevealed,pcGateHidden");}
         void UpdateProgress(double now,bool force)
         {
             string phase=!captureClock.Ready?(captureClock.CountdownSeconds>0?"countdown":"menu"):captureClock.Paused?"paused":matched==null?"plain":!matched.Running?"waiting":matched.Warmup(now)?"warmup":"arm";

@@ -35,7 +35,8 @@ void Finish()
             for(int phase=0;phase<3;phase++)
             {
                 bool active=phase==1&&tolerate;var full=samples[Id(test,phase,0)];
-                uint wantState=active?1u:strict[0],wantReason=active?39u:strict[3];
+                // Phase 1 runs the decal scan on a refinable box: a visible share above the threshold now reports 28 (decal share exceeded) instead of the strict 23/24/25.
+                uint wantState=active?1u:strict[0],wantReason=active?39u:phase==1&&refine?28u:strict[3];
                 Check(full[0]==wantState&&full[3]==wantReason,label+" phase="+phase+" state/reason="+full[0]+"/"+full[3]+" expected="+wantState+"/"+wantReason);
                 Check(full.Skip(4).Take(5).SequenceEqual(strict.Skip(4).Take(5)),label+" phase="+phase+" independent guarded rectangle/nearest unchanged");
                 for(int lane=1;lane<lanes;lane++)
@@ -50,7 +51,8 @@ void Finish()
             for(int lane=0;lane<lanes;lane++)Check(samples[Id(test,0,lane)].SequenceEqual(samples[Id(test,2,lane)]),label+" lane="+lane+" zero restored byte-identically after live toggle");
             for(int phase=0;phase<3;phase+=2)Check(samples[Id(test,phase,0)].SequenceEqual(strict),label+" phase="+phase+" zero full ABI matches independent strict CPU oracle");
             var enabled=samples[Id(test,1,0)];
-            Check(refine?(enabled[1]==0&&enabled[2]==117&&Value(enabled[10])==visibleCells[test]&&Value(enabled[11])==100):enabled.SequenceEqual(strict),label+" enabled complete 100-cell scan or byte-identical strict nondecal/ineligible/proven result");
+            // Decal scan mip is its own <=16-cell level (0 for the [46,65] rect); cells = coarse reads + exact-walk loads (both in the oracle's cells) + the 100 decal cells.
+            Check(refine?(enabled[1]==0&&enabled[2]==strict[2]+100&&Value(enabled[10])==visibleCells[test]&&Value(enabled[11])==100):enabled.SequenceEqual(strict),label+" enabled complete 100-cell scan (cells=oracle coarse+walk+100) or byte-identical strict nondecal/ineligible/proven result");
         }
     }
     catch(Exception error){Check(false,"completion exception "+error);}
@@ -98,17 +100,32 @@ uint[] Strict(float[] source,int reverse)
     {
         float z=pyramid[level][y*widths[level]+x];result[2]++;farthest=reverse==1?Math.Min(farthest,z):Math.Max(farthest,z);
     }
-    result[9]=Bits(farthest);result[0]=Occludes(farthest)?1u:0u;
+    result[9]=Bits(farthest);result[0]=Occludes(farthest)?1u:0u;if(result[0]==0)result[3]=23; // 23: coarse Hi-Z visible, no finer refinement concluded
     if(result[0]==0&&level>0)
     {
-        int exact=0;while(exact<level&&(65>>(exact+1))-(46>>(exact+1))+1>16)exact++;
-        if(exact<level)
+        // Independent recursive oracle of the pruned exact walk: occluding cells are accepted without descending, a nonoccluding level-0 cell proves
+        // visibility (24), more than 1024 cell loads is inconclusive (25), otherwise every path ended in an occluding cell (36, mip = coarse level).
+        // Loads are counted per present 2x2 sibling group in ascending quadrant order, descending depth-first into nonoccluding cells.
+        uint reads=0;bool visible=false,exhausted=false;
+        bool Group(int g,int baseX,int baseY)
         {
-            bool hidden=true;
-            for(int y=46>>(exact+1);y<=65>>(exact+1)&&hidden;y++)for(int x=46>>(exact+1);x<=65>>(exact+1)&&hidden;x++)
-            {result[2]++;hidden=Occludes(pyramid[exact][y*widths[exact]+x]);}
-            if(hidden){result[0]=1;result[1]=(uint)exact;result[3]=36;}
+            int low=46>>(g+1),high=65>>(g+1);var openX=new int[4];var openY=new int[4];int open=0,present=0;var cellX=new int[4];var cellY=new int[4];
+            for(int q=0;q<4;q++){int x=baseX+(q&1),y=baseY+(q>>1);if(x>=low&&x<=high&&y>=low&&y<=high){cellX[present]=x;cellY[present]=y;present++;}}
+            reads+=(uint)present;if(reads>1024){exhausted=true;return false;}
+            for(int i=0;i<present;i++)if(!Occludes(pyramid[g][cellY[i]*widths[g]+cellX[i]])){openX[open]=cellX[i];openY[open]=cellY[i];open++;}
+            if(g==0)return open>0;
+            for(int i=0;i<open;i++){if(Group(g-1,openX[i]*2,openY[i]*2))return true;if(exhausted)return false;}
+            return false;
         }
+        for(int y=46>>(level+1);y<=65>>(level+1)&&!visible&&!exhausted;y++)for(int x=46>>(level+1);x<=65>>(level+1)&&!visible&&!exhausted;x++)
+        {
+            reads++;if(reads>1024){exhausted=true;break;}
+            if(!Occludes(pyramid[level][y*widths[level]+x])&&Group(level-1,x*2,y*2))visible=true;
+        }
+        result[2]+=reads;
+        if(visible)result[3]=24; // the walk reached a nonoccluding H0 cell
+        else if(exhausted)result[3]=25; // walk read budget exhausted
+        else{result[0]=1;result[3]=36;}
     }
     return result;
 }
@@ -137,6 +154,7 @@ List<RenderTexture> Pyramid(Texture source,ComputeBuffer info,int reverse,int to
     {
         int next=width/2;var target=new RenderTexture(next,next,0,RenderTextureFormat.RFloat,RenderTextureReadWrite.Linear){enableRandomWrite=true};target.Create();targets.Add(target);
         int kernel=shader.FindKernel(pyramid.Count==0?"CopyDepth":"ReduceDepth");cb.SetComputeIntParams(shader,"SourceSize",width,width);cb.SetComputeIntParams(shader,"DestinationSize",next,next);cb.SetComputeIntParam(shader,"RecordSource",pyramid.Count==0?1:0);
+        cb.SetComputeTextureParam(shader,kernel,"ActorMask",Texture2D.blackTexture);
         cb.SetComputeBufferParam(shader,kernel,"DepthInfo",info);cb.SetComputeTextureParam(shader,kernel,"Source",pyramid.Count==0?source:(Texture)pyramid[pyramid.Count-1]);cb.SetComputeTextureParam(shader,kernel,"Destination",target);cb.DispatchCompute(shader,kernel,(next+7)/8,(next+7)/8,1);pyramid.Add(target);width=next;
     }while(width>1);
     return pyramid;
@@ -154,6 +172,7 @@ void Bind(int kernel,ComputeBuffer boxes,ComputeBuffer info,Texture source,List<
     cb.SetComputeIntParam(shader,"Reversed",reverse);cb.SetComputeIntParam(shader,"SourceToken",token);cb.SetComputeIntParam(shader,"RangeFirstWord",0);cb.SetComputeIntParam(shader,"RangeWordCount",1);cb.SetComputeIntParam(shader,"RangeGroupStride",1);
     cb.SetComputeFloatParam(shader,"DecalVisibleSharePercent",0);cb.SetComputeFloatParam(shader,"DecalMinimumDistanceMetres",50);
     cb.SetComputeBufferParam(shader,kernel,"Boxes",boxes);cb.SetComputeBufferParam(shader,kernel,"BoxAxes",axes);if(info!=null)cb.SetComputeBufferParam(shader,kernel,"DepthInfo",info);cb.SetComputeTextureParam(shader,kernel,"FullDepth",source);
+    cb.SetComputeTextureParam(shader,kernel,"ActorMask",Texture2D.blackTexture);
     for(int level=0;level<13;level++)cb.SetComputeTextureParam(shader,kernel,"H"+level,pyramid[Math.Min(level,pyramid.Count-1)]);
 }
 for(int reverse=0;reverse<2;reverse++)for(int scenario=0;scenario<scenarioCount;scenario++)
@@ -240,14 +259,17 @@ for(int reverse=0;reverse<2;reverse++)for(int control=0;control<controlCount;con
             {
                 string label="control="+capturedControl+" phase="+capturedPhase+" lane="+capturedLane+" z="+capturedReverse;Check(!request.hasError,label+" readback");var data=request.hasError?new uint[0]:request.GetData<uint>().ToArray();Check(data.Length==(capturedLane==0?12:5),label+" ABI");
                 uint wantState=capturedLane>=3?0u:capturedControl==5?(capturedPhase==0?0u:2u):capturedControl>=2?(capturedPhase==0?0u:1u):(capturedPhase==0?1u:0u);
-                uint wantReason=capturedLane>=3?0u:capturedControl==5?(capturedPhase==0?0u:6u):capturedControl>=2?(capturedPhase==0?0u:39u):(capturedPhase==0?(capturedControl==0?37u:33u):0u);
+                // State 0 reasons: 24 exact walk reached a nonoccluding H0 cell, 28 decal share exceeded, 39 tolerated. The optic's lean evaluation shares the walk, so every optic lane keeps 24.
+                uint opticReason=24u;
+                uint wantReason=capturedLane>=3?opticReason:capturedControl==5?(capturedPhase==0?24u:6u):capturedControl>=2?(capturedPhase==0?(capturedControl==3?28u:24u):39u):(capturedPhase==0?(capturedControl==0?37u:33u):28u);
                 uint packed=(wantState&3u)|((wantReason&63u)<<2);
                 bool diagnostics=true;
                 if(capturedLane==0&&data.Length==12)
                 {
-                    if(capturedControl==3)diagnostics=data[1]==1&&data[2]==117&&Value(data[10])==5&&Value(data[11])==100;
-                    if(capturedControl==4&&capturedPhase==1)diagnostics=data[1]==0&&data[2]==53&&Value(data[10])==1&&Value(data[11])==36;
-                    if(capturedControl==5&&capturedPhase==1)diagnostics=data[1]==0&&data[2]==117&&Value(data[10])==7&&Value(data[11])==100;
+                    // data[2] = coarse reads (16) + exact-walk reads (top cell, one batch per level down to H0) + decal cells.
+                    if(capturedControl==3)diagnostics=data[1]==1&&data[2]==123&&Value(data[10])==5&&Value(data[11])==100; // walk 1+1+1+4 = 7, decal 100
+                    if(capturedControl==4&&capturedPhase==1)diagnostics=data[1]==0&&data[2]==54&&Value(data[10])==1&&Value(data[11])==36; // walk 1+1 = 2, decal 36
+                    if(capturedControl==5&&capturedPhase==1)diagnostics=data[1]==0&&data[2]==119&&Value(data[10])==7&&Value(data[11])==100; // walk 1+1+1 = 3, decal 100
                 }
                 Check(capturedLane==0?data.Length==12&&data[0]==wantState&&data[3]==wantReason&&diagnostics:data.SequenceEqual(new uint[]{size,size,0,(uint)token,packed}),label+" live uniform/safety control expected "+wantState+"/"+wantReason);
             }

@@ -20,6 +20,9 @@ namespace FuckThisCulling.UnitTests
             {
                 Group(DeltaCacheTests.Randomized);
                 Group(DeltaCacheTests.TinyHoles);
+                Group(DeltaCacheTests.OwnedOutsideFlips);
+                Group(DeltaCacheTests.BehindLanes);
+                Group(DeltaCacheTests.VisibleReasons);
                 Group(DeltaCacheTests.Bounds);
                 Group(StepCostHistogramTests.Run);
                 Group(ProfileAggregationTests.Run);

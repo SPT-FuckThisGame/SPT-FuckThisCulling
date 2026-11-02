@@ -51,12 +51,14 @@ for(int reverse=0;reverse<2;reverse++)foreach(int special in new[]{0,1,2})foreac
     {
         int dw=(sw+1)/2,dh=(sh+1)/2;var level=Target(dw,dh);int k=shader.FindKernel(pyramid.Count==0?"CopyDepthSnapshot":"ReduceDepth");
         cb.SetComputeIntParams(shader,"SourceSize",sw,sh);cb.SetComputeIntParams(shader,"DestinationSize",dw,dh);cb.SetComputeIntParam(shader,"RecordSource",pyramid.Count==0?1:0);
+        cb.SetComputeTextureParam(shader,k,"ActorMask",Texture2D.blackTexture);
         cb.SetComputeTextureParam(shader,k,"Source",pyramid.Count==0?(Texture)source:pyramid[pyramid.Count-1]);cb.SetComputeTextureParam(shader,k,"Destination",level);cb.SetComputeBufferParam(shader,k,"DepthInfo",info);
         if(pyramid.Count==0)cb.SetComputeTextureParam(shader,k,"SnapshotDepth",snapshot);
         cb.DispatchCompute(shader,k,(dw+7)/8,(dh+7)/8,1);
         // Independently build the legitimate old N=1 pyramid. In particular its
         // CopyDepth kernel receives no SnapshotDepth UAV binding.
         var oldLevel=Target(dw,dh);int oldKernel=shader.FindKernel(oldPyramid.Count==0?"CopyDepth":"ReduceDepth");
+        cb.SetComputeTextureParam(shader,oldKernel,"ActorMask",Texture2D.blackTexture);
         cb.SetComputeTextureParam(shader,oldKernel,"Source",oldPyramid.Count==0?(Texture)source:oldPyramid[oldPyramid.Count-1]);cb.SetComputeTextureParam(shader,oldKernel,"Destination",oldLevel);cb.SetComputeBufferParam(shader,oldKernel,"DepthInfo",info);cb.DispatchCompute(shader,oldKernel,(dw+7)/8,(dh+7)/8,1);
         pyramid.Add(level);oldPyramid.Add(oldLevel);sw=dw;sh=dh;
     }while(sw>1||sh>1);
@@ -81,6 +83,7 @@ for(int reverse=0;reverse<2;reverse++)foreach(int special in new[]{0,1,2})foreac
         cb.SetComputeBufferParam(shader,kernel,"BoxAxes",boxAxes);cb.SetComputeIntParam(shader,"OrientedBoxes",0);
         cb.SetComputeFloatParam(shader,"DecalVisibleSharePercent",0);cb.SetComputeFloatParam(shader,"DecalMinimumDistanceMetres",50);
         cb.SetComputeBufferParam(shader,kernel,"Boxes",input);cb.SetComputeBufferParam(shader,kernel,"DepthInfo",info);cb.SetComputeBufferParam(shader,kernel,"Compact",compact);cb.SetComputeTextureParam(shader,kernel,"FullDepth",full);
+        cb.SetComputeTextureParam(shader,kernel,"ActorMask",Texture2D.blackTexture);
         var levels=original?oldPyramid:pyramid;for(int level=0;level<13;level++)cb.SetComputeTextureParam(shader,kernel,"H"+level,levels[Math.Min(level,levels.Count-1)]);
     }
     var baseline=Buffer(4+words,4);baseline.SetData(new uint[4+words]);int fullKernel=shader.FindKernel("TestCompact");Query(fullKernel,baseline,source,true);cb.DispatchCompute(shader,fullKernel,(words*4+63)/64,1,1);
@@ -93,7 +96,7 @@ for(int reverse=0;reverse<2;reverse++)foreach(int special in new[]{0,1,2})foreac
     {
         Check(frozen!=null&&liveData!=null,label+" baseline/control available");if(frozen==null||liveData==null)return;
         Check(frozen[0]==w&&frozen[1]==h&&frozen[2]==(kind==2?1u:0u)&&frozen[3]==(uint)sourceToken,label+" source header");
-        if(kind==0){Check((frozen[4]&255u)==133u,label+" explicit reason33");Check((liveData[4]&255u)==0u,label+" mutated live tiny-hole control differs");}
+        if(kind==0){Check((frozen[4]&255u)==133u,label+" explicit reason33");Check((liveData[4]&255u)==116u,label+" mutated live tiny-hole control differs (state 0, reason 29 tiny-hole visible)");}
         if(kind==1)Check((frozen[4]&255u)==26u,label+" invalid full-depth remains uncertain reason6");
         if(kind==2)Check((frozen[4]&255u)==122u,label+" wrong dimensions uncertain reason30");
     });

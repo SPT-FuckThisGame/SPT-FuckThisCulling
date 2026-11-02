@@ -74,6 +74,12 @@ namespace FuckThisCulling
             var names=new List<string>();for(;t!=null;t=t.parent)names.Add(t.name);names.Reverse();return string.Join("/",names);
         }
         static string CensusMatrix(Matrix4x4 m)=>Csv(string.Join(";",Enumerable.Range(0,16).Select(i=>F(m[i]))));
+        static string VisibleReasonSummary(int reasonZero,int[] counts)
+        {
+            var text=new StringBuilder("0:"+reasonZero);
+            for(int slot=0;slot<counts.Length;slot++)text.Append(' ').Append(VisibleReason.Names[slot]).Append('(').Append(VisibleReason.Reason(slot)).Append("):").Append(counts[slot]);
+            return text.ToString();
+        }
         sealed partial class Slot
         {
             internal Matrix4x4 censusQueryVP;
@@ -237,13 +243,16 @@ namespace FuckThisCulling
                 var drawnInstanceMembers=new HashSet<int>();
                 var memberships=new Dictionary<Renderer,Tuple<LODGroup,int>>();
                 var cellVisibility=new Dictionary<LODGroup,bool>();
+                var groupDraws=new Dictionary<LODGroup,bool>();var lodGroupBlocks=new Dictionary<LODGroup,string>();
                 string staticCells=PcGeometryGate.CensusStaticCells(cellVisibility);
                 var planes=CensusPlanes(query.censusQueryVP);
                 var lodStates=CensusLodStates(query,memberships);
-                int total=0,rawAvailable=0,orientedCount=0,fallbackCount=0,decalCount=0,decalVisibleShareToleranceCount=0,nearZoneCount=0;long estimatedDraws=0;
+                int behindFarCount=0,behindNearCount=0;
+                int total=0,rawAvailable=0,orientedCount=0,fallbackCount=0,decalCount=0,decalVisibleShareToleranceCount=0,nearZoneCount=0,visibleReason0Count=0;long estimatedDraws=0;
+                var visibleReasonCounts=new int[VisibleReason.Count];
                 using(var writer=new StreamWriter(Path.Combine(directory,"renderers.csv"),false,Encoding.UTF8))
                 {
-                    writer.WriteLine("renderer_id,scene,path,type,layer,layer_name,active_self,active_in_hierarchy,enabled,force_rendering_off,shadow_casting_mode,is_visible,center_x,center_y,center_z,extent_x,extent_y,extent_z,unpadded_diameter_m,distance_to_query_camera_m,in_query_frustum,pc_role,entry_index,kind,dynamic,unregistered_or_ineligible_reason,raw,state,reason,desired,waiting,admitted,pending,owned,applied_shadow,tiny_hole_held,drawn_colour_state,casts_shadow_state,category,material_slots,static_batched,lod_state,live_particles,estimated_query_colour_draws,mode,shader_bucket,shaders,material_instancing,render_queue_min,lod_group_id,lod_index,lod_group_enabled,pc_cell_visible,padded_extent_x,padded_extent_y,padded_extent_z,padded_diameter_m,box_valid,box_tag,handoff_seed,proof_remaining_snapshots,proof_age_frames,oriented_box,decal");
+                    writer.WriteLine("renderer_id,scene,path,type,layer,layer_name,active_self,active_in_hierarchy,enabled,force_rendering_off,shadow_casting_mode,is_visible,center_x,center_y,center_z,extent_x,extent_y,extent_z,unpadded_diameter_m,distance_to_query_camera_m,in_query_frustum,pc_role,entry_index,kind,dynamic,unregistered_or_ineligible_reason,raw,state,reason,desired,waiting,admitted,pending,owned,applied_shadow,tiny_hole_held,drawn_colour_state,casts_shadow_state,category,material_slots,static_batched,lod_state,live_particles,estimated_query_colour_draws,mode,shader_bucket,shaders,material_instancing,render_queue_min,lod_group_id,lod_index,lod_group_enabled,pc_cell_visible,padded_extent_x,padded_extent_y,padded_extent_z,padded_diameter_m,box_valid,box_tag,handoff_seed,proof_remaining_snapshots,proof_age_frames,oriented_box,decal,lod_member_block,lod_group_block");
                     foreach(var renderer in Resources.FindObjectsOfTypeAll<Renderer>())
                     {
                         if(!PcGeometryGate.SceneObject(renderer))continue;
@@ -266,6 +275,13 @@ namespace FuckThisCulling
                         if(raw>=0)rawAvailable++;
                         if(reason==39)decalVisibleShareToleranceCount++;
                         if(reason==40)nearZoneCount++;
+                        if(reason>=48&&reason<=55)behindFarCount++;
+                        if(reason==56)behindNearCount++;
+                        if(state==0)
+                        {
+                            if(reason==0)visibleReason0Count++;
+                            else{int visibleSlot=VisibleReason.Slot(reason);if(visibleSlot>=0)visibleReasonCounts[visibleSlot]++;}
+                        }
                         bool active=renderer.gameObject.activeInHierarchy&&renderer.enabled&&!renderer.forceRenderingOff;
                         bool colour=active&&renderer.shadowCastingMode!=ShadowCastingMode.ShadowsOnly;
                         bool shadow=active&&renderer.shadowCastingMode!=ShadowCastingMode.Off;
@@ -313,7 +329,17 @@ namespace FuckThisCulling
                         memberships.TryGetValue(renderer,out var membership);
                         var lodGroup=membership?.Item1;
                         int cellVisible=lodGroup!=null&&cellVisibility.TryGetValue(lodGroup,out bool visible)?visible?1:0:-1;
-                        writer.WriteLine(string.Join(",",renderer.GetInstanceID(),Csv(renderer.gameObject.scene.path.Length>0?renderer.gameObject.scene.path:renderer.gameObject.scene.name),Csv(CensusHierarchyPath(renderer.transform)),Csv(renderer.GetType().FullName),renderer.gameObject.layer,Csv(LayerMask.LayerToName(renderer.gameObject.layer)),renderer.gameObject.activeSelf?1:0,renderer.gameObject.activeInHierarchy?1:0,renderer.enabled?1:0,renderer.forceRenderingOff?1:0,Csv(renderer.shadowCastingMode.ToString()),renderer.isVisible?1:0,F(b.center.x),F(b.center.y),F(b.center.z),F(b.extents.x),F(b.extents.y),F(b.extents.z),F(b.extents.magnitude*2),F(Vector3.Distance(query.position,b.center)),Csv(frustum),Csv(role),index,e==null?-1:e.kind,e==null?-1:e.dynamic?1:0,Csv(eligibility),raw,state,reason,registered?(e.desired?1:0):-1,registered?(e.waiting?1:0):-1,registered?(e.admitted?1:0):-1,registered?(e.pending?1:0):-1,registered?(e.owned?1:0):-1,Csv(registered?e.appliedShadow.ToString():hasEngine?"unavailable":"-1"),registered&&engine.deltaCache!=null?(engine.deltaCache.CensusTinyHoleHeld(index)?1:0):-1,colour?1:0,shadow?1:0,Csv(category),materialSlots,renderer.isPartOfStaticBatch?1:0,Csv(lod),liveParticles,draws,mode,Csv(shaderBucket),Csv(shaders),instanced?1:0,renderQueue,lodGroup==null?-1:lodGroup.GetInstanceID(),membership==null?-1:membership.Item2,lodGroup==null?-1:lodGroup.enabled?1:0,cellVisible,hasBox?F(box.extent.x):"-1",hasBox?F(box.extent.y):"-1",hasBox?F(box.extent.z):"-1",hasBox?F(box.extent.magnitude*2):"-1",hasBox?(long)box.valid:-1,hasBox?(long)box.tag:-1,Csv(pc.CensusHandoffOutcome(renderer)),registered&&e.waiting?e.confirmationDeadline-engine.confirmationClock:-1,registered&&(e.waiting||e.admitted||e.pending)&&e.censusProofStartFrame>=0?Time.frameCount-e.censusProofStartFrame:-1,oriented,decal));
+                        string lodMemberBlock="-1",lodGroupBlock="-1";
+                        if(lodGroup!=null)
+                        {
+                            groupDraws.TryGetValue(lodGroup,out bool groupDrawn);groupDraws[lodGroup]=groupDrawn||colour||shadow;
+                            if(hasEngine)
+                            {
+                                lodMemberBlock=engine.CensusLodMember(renderer);
+                                if(!lodGroupBlocks.TryGetValue(lodGroup,out lodGroupBlock))lodGroupBlocks[lodGroup]=lodGroupBlock=engine.CensusLodGroup(lodGroup);
+                            }
+                        }
+                        writer.WriteLine(string.Join(",",renderer.GetInstanceID(),Csv(renderer.gameObject.scene.path.Length>0?renderer.gameObject.scene.path:renderer.gameObject.scene.name),Csv(CensusHierarchyPath(renderer.transform)),Csv(renderer.GetType().FullName),renderer.gameObject.layer,Csv(LayerMask.LayerToName(renderer.gameObject.layer)),renderer.gameObject.activeSelf?1:0,renderer.gameObject.activeInHierarchy?1:0,renderer.enabled?1:0,renderer.forceRenderingOff?1:0,Csv(renderer.shadowCastingMode.ToString()),renderer.isVisible?1:0,F(b.center.x),F(b.center.y),F(b.center.z),F(b.extents.x),F(b.extents.y),F(b.extents.z),F(b.extents.magnitude*2),F(Vector3.Distance(query.position,b.center)),Csv(frustum),Csv(role),index,e==null?-1:e.kind,e==null?-1:e.dynamic?1:0,Csv(eligibility),raw,state,reason,registered?(e.desired?1:0):-1,registered?(e.waiting?1:0):-1,registered?(e.admitted?1:0):-1,registered?(e.pending?1:0):-1,registered?(e.owned?1:0):-1,Csv(registered?e.appliedShadow.ToString():hasEngine?"unavailable":"-1"),registered&&engine.deltaCache!=null?(engine.deltaCache.CensusTinyHoleHeld(index)?1:0):-1,colour?1:0,shadow?1:0,Csv(category),materialSlots,renderer.isPartOfStaticBatch?1:0,Csv(lod),liveParticles,draws,mode,Csv(shaderBucket),Csv(shaders),instanced?1:0,renderQueue,lodGroup==null?-1:lodGroup.GetInstanceID(),membership==null?-1:membership.Item2,lodGroup==null?-1:lodGroup.enabled?1:0,cellVisible,hasBox?F(box.extent.x):"-1",hasBox?F(box.extent.y):"-1",hasBox?F(box.extent.z):"-1",hasBox?F(box.extent.magnitude*2):"-1",hasBox?(long)box.valid:-1,hasBox?(long)box.tag:-1,Csv(pc.CensusHandoffOutcome(renderer)),registered&&e.waiting?e.confirmationDeadline-engine.confirmationClock:-1,registered&&(e.waiting||e.admitted||e.pending)&&e.censusProofStartFrame>=0?Time.frameCount-e.censusProofStartFrame:-1,oriented,decal,Csv(lodMemberBlock),Csv(lodGroupBlock)));
                     }
                 }
                 using(var writer=new StreamWriter(Path.Combine(directory,"shader_summary.csv"),false,Encoding.UTF8))
@@ -343,6 +369,8 @@ namespace FuckThisCulling
                 summary.AppendLine("RawClassificationAvailable="+rawAvailable+"; raw values require matching source version and packet coverage. Staged N>1 packets cover one interleaved slice; other raw states are unavailable (-1), not visible. Native renderer-state census remains complete; use EveryFrame for a full raw-query census.");
                 summary.AppendLine("DecalVisibleShareToleranceReason39="+decalVisibleShareToleranceCount+"; decal visible-share tolerance; matching consumed raw reason=39.");
                 summary.AppendLine("NearZoneReason40="+nearZoneCount+"; near zone; matching consumed raw reason=40.");
+                summary.AppendLine("VisibleReasons(state 0): "+VisibleReasonSummary(visibleReason0Count,visibleReasonCounts)+"; diagnostic why-visible reasons of the FPS evaluate path, matching consumed raw reason (state is unchanged; counts cover lanes with a matching raw packet only). 0 = state 0 without any diagnostic (EvaluateBox no longer emits it; unwritten/legacy packet bytes); 19 oriented projection rejected, fail-open before approximate refinements; 23 coarse Hi-Z test failed at level 0 and no refinement ran/concluded; 24 exact walk reached a nonoccluding level-0 cell (visibility proven at the finest source); 25 exact walk exhausted its 1024-cell read budget (inconclusive); 26 held-glimpse visible area beyond tolerance; 27 held-glimpse 1024-read cap (inconclusive); 28 decal visible share exceeded; 29 tiny-hole visible. The last stage that ran wins. Reason 40 (near zone, counted above) and optic ring reveal 34 are separate state-0 values.");
+                summary.AppendLine("BehindReasons48To55="+behindFarCount+" BehindReason56="+behindNearCount+" BehindHiddenEntries="+(engine?.BehindHiddenCount??-1)+" BehindQueued="+(engine?.BehindQueuedCount??-1)+"; off-screen behind classification (experiment): 48..55 far behind (bucket = 8*angle from directly behind/(180-cone half)), 56 behind within the keep-clear radius; matching consumed raw reason. Behind hides are renderer-state evidence of hiding WITHOUT occlusion proof.");
                 summary.AppendLine("SiblingShadowGroups="+(engine?.SiblingShadowGroups??-1)+" SiblingShadowProxies="+(engine?.SiblingShadowProxies??-1)+" SiblingShadowSuppressed="+(engine?.SiblingShadowSuppressed??-1));
                 summary.AppendLine("QueryPosition="+query.position.ToString("R",CultureInfo.InvariantCulture)+" QueryRotation="+query.rotation.ToString("R",CultureInfo.InvariantCulture));
                 summary.AppendLine("QueryVP="+CensusMatrix(query.censusQueryVP));
@@ -359,6 +387,21 @@ namespace FuckThisCulling
                 summary.AppendLine("EstimatedQueryColourDraws="+estimatedDraws+": material slots of colour-drawn renderers not outside the query frustum and not deselected by the estimated LOD level. An upper-bound renderer-side ESTIMATE for comparison with captured G-buffer draw counts, not a draw count: static batching merges, multi-pass/forward materials, cross-fade, per-camera layer culling and non-Renderer draws (GPU instancing, command buffers, decals, terrain) are not modelled.");
                 summary.AppendLine("category,renderer_type,lod_state,static_batched,renderers,estimated_query_colour_draws");
                 foreach(var sums in drawCounts)summary.AppendLine(sums.Key+","+sums.Value[0]+","+sums.Value[1]);
+                if(hasEngine)
+                {
+                    // Enabled LODGroups whose census members draw no colour and cast no shadow: the first reason DisabledLods does not disable them.
+                    var blockCounts=new SortedDictionary<string,int>(StringComparer.Ordinal);int nondrawing=0;
+                    foreach(var pair in groupDraws)
+                    {
+                        var group=pair.Key;if(pair.Value||group==null||!group.enabled)continue;
+                        nondrawing++;
+                        if(!lodGroupBlocks.TryGetValue(group,out string block))lodGroupBlocks[group]=block=engine.CensusLodGroup(group);
+                        blockCounts.TryGetValue(block,out int blocked);blockCounts[block]=blocked+1;
+                    }
+                    summary.AppendLine("lod_groups_enabled_nondrawing="+nondrawing+" disabled_lod_groups_engine="+engine.DisabledLodGroups+" tracked="+engine.LodGroupsTracked+" ineligible="+engine.LodGroupsIneligible+" pc_gate_held="+engine.PcGateHidden);
+                    summary.AppendLine("Enabled LODGroups whose census members draw no colour and cast no shadow, by FIRST blocking reason (lod_group_block column of renderers.csv; lod_member_block is the per-member view): reason,groups");
+                    foreach(var pair in blockCounts)summary.AppendLine("lod_block,"+Csv(pair.Key)+","+pair.Value);
+                }
                 File.WriteAllText(Path.Combine(directory,"summary.txt"),summary.ToString());
                 return "Saved culling census ("+total+" renderers; state evidence, not GPU draw counts): "+directory;
             }

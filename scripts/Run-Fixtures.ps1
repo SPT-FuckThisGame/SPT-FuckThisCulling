@@ -2,7 +2,7 @@
 .SYNOPSIS
 Runs the portable regression snippets strictly serially through an existing Editor bridge.
 .DESCRIPTION
-Default: all 49 safe fixtures in paused Edit mode (including the repaired
+Default: all 52 safe fixtures in paused Edit mode (including the repaired
 StagedRuntimeGpu identity guard and CPU-only optic camera regression). Use an exclusive Editor/GPU lane with
 D3D11, compute/async-readback support, no competing bundle/capture, and a current Release DLL.
 -Include safe,asset,playmode selects groups; the two Include*Fixtures switches add groups.
@@ -32,6 +32,7 @@ $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 # name | Editor-state group | exact success marker | asynchronous status companion
 $definitions = @'
+ActorMaskGpuFixture|safe|status=PASS|ActorMaskGpuStatus
 AuditPopulationFixture|safe|AUDIT_POPULATION_PASS|
 BoundedCoverageFixture|safe|BOUNDED_COVERAGE_PASS|
 BudgetQueueFixture|safe|BUDGET_QUEUE_FIXTURE_PASS|
@@ -61,6 +62,8 @@ NativeCullingManagerFixture|safe|NATIVE_CULLING_MANAGER_PASS|
 NativeTimingFixture|safe|NATIVE_TIMING_FIXTURE_PASS|
 NearIgnoreGpuFixture|safe|status=PASS|NearIgnoreGpuStatus
 NearZoneGpuFixture|safe|status=PASS|NearZoneGpuStatus
+OffscreenBehindCpuFixture|safe|OFFSCREEN_BEHIND_CPU_PASS|
+OffscreenBehindGpuFixture|safe|status=PASS|OffscreenBehindGpuStatus
 OpticCameraCpuFixture|safe|OPTIC_CAMERA_CPU_PASS|
 OpticDepthProbeGpuFixture|safe|status=PASS|OpticDepthProbeGpuStatus
 OrientedBoundsCpuFixture|safe|ORIENTED_BOUNDS_CPU_PASS|

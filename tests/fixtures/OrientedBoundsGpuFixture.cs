@@ -29,7 +29,8 @@ void Finish()
             {
                 bool oriented=phase==1;uint want=scenario==4?2u:scenario==0&&!oriented?0u:1u;
                 var full=samples[Id(test,phase,0)];uint reason=full[3];
-                Check(full[0]==want&&(want==2?reason==3:want==0?reason==0:reason==0||reason==36),label+" phase="+phase+" full state/reason="+full[0]+"/"+reason);
+                // Visible AABB (state 0) reports why: 23 coarse only, 24 exact walk reached a nonoccluding H0 cell, 25 exact walk budget exhausted.
+                Check(full[0]==want&&(want==2?reason==3:want==0?reason==23||reason==24||reason==25:reason==0||reason==36),label+" phase="+phase+" full state/reason="+full[0]+"/"+reason);
                 int projection=oriented&&scenario==0?1:0;var rect=expectedRects[test,projection];
                 Check(Math.Abs(Value(full[8])-expectedDepths[test,projection])<.000002f,label+" phase="+phase+" independently projected nearest");
                 Check(Value(full[4])==rect.x&&Value(full[5])==rect.y&&Value(full[6])==rect.z&&Value(full[7])==rect.w,label+" phase="+phase+" independently projected guarded rect");
@@ -121,6 +122,7 @@ for(int reverse=0;reverse<2;reverse++)for(int scenario=0;scenario<5;scenario++)
     {
         int w=(sw+1)/2,h=(sh+1)/2;var target=new RenderTexture(w,h,0,RenderTextureFormat.RFloat,RenderTextureReadWrite.Linear){enableRandomWrite=true};target.Create();targets.Add(target);
         int k=shader.FindKernel(pyramid.Count==0?"CopyDepth":"ReduceDepth");cb.SetComputeIntParams(shader,"SourceSize",sw,sh);cb.SetComputeIntParams(shader,"DestinationSize",w,h);cb.SetComputeIntParam(shader,"RecordSource",pyramid.Count==0?1:0);
+        cb.SetComputeTextureParam(shader,k,"ActorMask",Texture2D.blackTexture);
         cb.SetComputeBufferParam(shader,k,"DepthInfo",info);cb.SetComputeTextureParam(shader,k,"Source",pyramid.Count==0?source:(Texture)pyramid[pyramid.Count-1]);cb.SetComputeTextureParam(shader,k,"Destination",target);cb.DispatchCompute(shader,k,(w+7)/8,(h+7)/8,1);pyramid.Add(target);sw=w;sh=h;
     }while(sw>1||sh>1);
     cb.SetComputeMatrixParam(shader,"VP",projection);cb.SetComputeMatrixParam(shader,"RasterVP",projection);cb.SetComputeMatrixParam(shader,"OpticMarginVP",projection);
@@ -137,6 +139,7 @@ for(int reverse=0;reverse<2;reverse++)for(int scenario=0;scenario<5;scenario++)
             int capturedPhase=phase,capturedLane=lane;bool full=lane==0,merge=lane>=3;int kernel=shader.FindKernel(new[]{"TestBounds","TestCompact","TestCompactRange","MergeOptic","MergeOpticRange"}[lane]);
             var output=Buffer(full?1:5,full?48:4);if(merge)output.SetData(new uint[]{size,size,0,(uint)token,3u|(12u<<2)});
             cb.SetComputeBufferParam(shader,kernel,"Boxes",boxes);cb.SetComputeBufferParam(shader,kernel,"BoxAxes",axes);cb.SetComputeBufferParam(shader,kernel,"HeldMask",held);cb.SetComputeTextureParam(shader,kernel,"FullDepth",source);
+            cb.SetComputeTextureParam(shader,kernel,"ActorMask",Texture2D.blackTexture);
             for(int level=0;level<13;level++)cb.SetComputeTextureParam(shader,kernel,"H"+level,pyramid[Math.Min(level,pyramid.Count-1)]);
             cb.SetComputeBufferParam(shader,kernel,full?"Results":"Compact",output);if(!full)cb.SetComputeBufferParam(shader,kernel,"DepthInfo",info);cb.DispatchCompute(shader,kernel,1,1,1);
             cb.RequestAsyncReadback(output,request=>

@@ -84,7 +84,8 @@ try
     Vector3 Point(float u,float v)=>inverse.MultiplyPoint(new Vector3(u*2-1,v*2-1,boxDepth));
     var extent=new Vector3(2f*3/(width*Mathf.Abs(originalVP.m00)),2f*3/(height*Mathf.Abs(originalVP.m11)),.001f);
     int holeX=width/3,holeY=height/4;var boxes=Array.CreateInstance(bt,count);
-    byte[] canonical={133,1,0,6,18,51,0,90};
+    // Visible lanes now carry why-visible reasons: lane 2 (sky) = 29 tiny-hole visible (116), lane 6 (tree tag skips the detail-hole scan; level-0 coarse, no exact refinement) = 23 coarse only (92).
+    byte[] canonical={133,1,116,6,18,51,92,90};
     for(int i=0;i<count;i++)
     {
         var box=Activator.CreateInstance(bt);var center=Point((holeX+.5f)/width,(holeY+.5f)/height);uint valid=1,tag=0;
@@ -131,6 +132,7 @@ try
         c.SetComputeBufferParam(shader,k,"BoxAxes",(ComputeBuffer)Get(e,"axesBounds"));c.SetComputeIntParam(shader,"OrientedBoxes",0);
         c.SetComputeFloatParam(shader,"DecalVisibleSharePercent",0);c.SetComputeFloatParam(shader,"DecalMinimumDistanceMetres",50);
         c.SetComputeBufferParam(shader,k,"Boxes",(ComputeBuffer)Get(e,"bounds"));c.SetComputeBufferParam(shader,k,"DepthInfo",(ComputeBuffer)Get(e,"info"));c.SetComputeBufferParam(shader,k,"Compact",output);c.SetComputeTextureParam(shader,k,"FullDepth",full);
+        c.SetComputeTextureParam(shader,k,"ActorMask",Texture2D.blackTexture);
         for(int i=0;i<13;i++)c.SetComputeTextureParam(shader,k,"H"+i,(RenderTexture)levels[Math.Min(i,levels.Count-1)]);
         c.DispatchCompute(shader,k,(packedWords*4+63)/64,1,1);var data=Capture(c,output,label);SaveWords(label,data);return data;
     }
@@ -190,7 +192,7 @@ try
                     // not a substitute texture. Later runtime cohorts must ignore both.
                     MutateSourceAndCamera();Set(Get(e,"host"),"DepthBias",Config(.1f));Set(Get(e,"host"),"DepthBiasMaxMetres",Config(9f));
                     var liveControl=Reference(e,captured,source,(Matrix4x4)Get(captured,"sourceQueryVP"),(Matrix4x4)Get(captured,"sourceRasterVP"),(Vector3)Get(captured,"position"),(float)Get(captured,"sourceNear"),(Vector4)Get(captured,"sourceDepthProjection"),prefix+"-mutated-FullDepth-control");
-                    Check((liveControl[4]&255u)==0u&&(baseline[4]&255u)==133u,"FullDepth mutation is classification-sensitive (reason33 -> visible)");
+                    Check((liveControl[4]&255u)==116u&&(baseline[4]&255u)==133u,"FullDepth mutation is classification-sensitive (reason33 -> visible, tiny-hole visible reason 29)");
                     var currentGpuProjection=GL.GetGPUProjectionMatrix(camera.projectionMatrix,false);var currentVP=currentGpuProjection*camera.worldToCameraMatrix;
                     var currentDepthProjection=new Vector4(-currentGpuProjection.m22,currentGpuProjection.m23,-currentGpuProjection.m32,currentGpuProjection.m33);
                     Check(currentDepthProjection!=originalDepthProjection,"native projection mutation changes depth coefficients");

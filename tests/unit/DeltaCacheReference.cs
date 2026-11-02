@@ -61,7 +61,7 @@ namespace FuckThisCulling.UnitTests
                     if(tinyFiltering&&lane.Eligible&&lane.Kind==0)
                     {
                         if(state==1&&reason==33){lane.Tiny|=1;if(lane.Tiny>=2)effective=0;}
-                        else if(state==0&&reason==0&&lane.Tiny!=0)lane.Tiny=2;
+                        else if(state==0&&(reason==0||reason==19||reason>=23&&reason<=29)&&lane.Tiny!=0)lane.Tiny=2;
                         else lane.Tiny=0;
                     }
                     bool action=effective==1||(effective==3&&lane.Owned);

@@ -23,7 +23,19 @@ int SourceToken;
 // Bound on every FPS/optic dispatch; NearIgnoreEnabled==0 leaves every sample untouched.
 int NearIgnoreEnabled;float NearIgnoreRawDepth;int4 NearIgnoreRect;
 
+// Actor mask (R8, 1 = EFT character/hands stencil, from the engine's actor pass or FuckTheseFX): a masked full-resolution sample reads as far, exactly like the near ignore.
+// IgnoreActors==0 (the dummy mask is bound then) leaves every sample untouched. Loads outside the mask return 0, so a size mismatch is simply unmasked.
+Texture2D<float> ActorMask;int IgnoreActors;
+// Hidden-only actor hold. With ActorChain!=0 an actor pixel is stored as the NEAR depth with the float sign bit set (the "actor flag") in level 0 and in the retained SnapshotDepth,
+// and every reduced cell stores the farthest depth of its pixels with actor pixels counted as near, plus the OR of its children's flags. Two readings of one stored cell follow:
+// a normal lane sees a flagged cell as far (exactly the former "actor pixel reads as far" pyramid: far is the farthest value, so it wins the reduction) and a lane the engine
+// currently holds hidden (gHoldLane, HeldMask bit 1) sees the stored depth, so actor pixels can never reveal it. ActorChain==0 stores and reads plain depths (bit-identical to before).
+// It is bound 1 only for queries whose pyramid/snapshot was built with the mask (also for later staged slices that bind no mask) and 0 for every other dispatch, including the optic.
+int ActorChain;
+static bool gHoldLane=false;
+
 float FarDepth() { return Reversed != 0 ? 0.0 : 1.0; }
+float NearDepth() { return Reversed != 0 ? 1.0 : 0.0; }
 float Farthest(float a, float b) { return Reversed != 0 ? min(a,b) : max(a,b); }
 float IgnoreNearDepth(float s,int2 p)
 {
@@ -31,23 +43,49 @@ float IgnoreNearDepth(float s,int2 p)
     // Comparisons are false for NaN, so invalid samples keep their raw value (and their invalid handling).
     return s>=0&&s<=1&&(Reversed!=0?s>NearIgnoreRawDepth:s<NearIgnoreRawDepth)?FarDepth():s;
 }
+float WithActorFlag(float depth){return asfloat(asuint(depth)|0x80000000u);}
+float SplitActor(float v,out bool actor)
+{
+    actor=false;
+    [branch]if(ActorChain==0)return v;
+    uint bits=asuint(v);float magnitude=asfloat(bits&0x7fffffffu);
+    // A flagged value is a VALID depth with the sign bit set; any other negative or NaN value keeps its raw invalid handling.
+    actor=(bits&0x80000000u)!=0&&magnitude>=0&&magnitude<=1;
+    return actor?magnitude:v;
+}
+// One stored chain value as the current lane reads it (see ActorChain).
+float ChainDepth(float v){bool actor;float d=SplitActor(v,actor);return actor&&!gHoldLane?FarDepth():d;}
+// Raw sample -> occluder depth. actor is true when ActorChain!=0 and an actor pixel was replaced by the flagged NEAR depth; without ActorChain an actor pixel reads as far.
+float IgnoreOccluders(float s,int2 p,out bool actor)
+{
+    actor=false;
+    s=IgnoreNearDepth(s,p);
+    [branch]if(IgnoreActors!=0&&ActorMask.Load(int3(p,0))>=.5)
+    {
+        [branch]if(ActorChain!=0){actor=true;return NearDepth();}
+        return FarDepth();
+    }
+    return s;
+}
 
-// Separate ceil-sized levels preserve NPOT edges. Invalid depth fails open. Only level 0 (full-resolution source pixels) applies the near ignore; later levels inherit it.
+// Separate ceil-sized levels preserve NPOT edges. Invalid depth fails open. Only level 0 (full-resolution source pixels) applies the near ignore and actor mask; later levels inherit them (and the actor flag).
 float ReduceAt(uint2 t,bool level0)
 {
     uint sw,sh;Source.GetDimensions(sw,sh);
     if(RecordSource!=0 && all(t==0)){DepthInfo[0]=sw;DepthInfo[1]=sh;DepthInfo[2]=any(uint2(sw,sh)!=(uint2)SourceSize)?1:0;DepthInfo[3]=(uint)SourceToken;}
     if(any(uint2(sw,sh)!=(uint2)SourceSize))return FarDepth();
-    float z = Reversed != 0 ? 1.0 : 0.0;
+    float z = Reversed != 0 ? 1.0 : 0.0;bool anyActor=false;
     [unroll] for(uint y=0;y<2;y++) [unroll] for(uint x=0;x<2;x++) {
         uint2 p=t*2+uint2(x,y);
         float s=any(p >= (uint2)SourceSize) ? FarDepth() : Source.Load(int3(p,0));
-        if(level0) s=IgnoreNearDepth(s,(int2)p);
+        bool actor=false;
+        if(level0) s=IgnoreOccluders(s,(int2)p,actor); else s=SplitActor(s,actor);
         if(!isfinite(s) || s<0 || s>1) s=FarDepth();
-        z=Farthest(z,s);
+        z=Farthest(z,s);anyActor=anyActor||actor;
     }
-    return z;
+    return anyActor?WithActorFlag(z):z;
 }
+
 [numthreads(8,8,1)]
 void CopyDepth(uint3 t:SV_DispatchThreadID) { if(all(t.xy < (uint2)DestinationSize)) Destination[t.xy]=ReduceAt(t.xy,true); }
 [numthreads(8,8,1)]
@@ -66,18 +104,19 @@ void CopyDepthSnapshot(uint3 t:SV_DispatchThreadID)
     {
         DepthInfo[0]=sw;DepthInfo[1]=sh;DepthInfo[2]=!sourceValid||any(uint2(dw,dh)!=(uint2)SourceSize)?1u:0u;DepthInfo[3]=(uint)SourceToken;
     }
-    float z=Reversed!=0?1.0:0.0;
+    float z=Reversed!=0?1.0:0.0;bool anyActor=false;
     [unroll]for(uint y=0;y<2;y++)[unroll]for(uint x=0;x<2;x++)
     {
         uint2 p=t.xy*2+uint2(x,y);
-        float raw=sourceValid&&all(p<(uint2)SourceSize)?IgnoreNearDepth(Source.Load(int3(p,0)),(int2)p):FarDepth();
+        bool actor=false;
+        float raw=sourceValid&&all(p<(uint2)SourceSize)?IgnoreOccluders(Source.Load(int3(p,0)),(int2)p,actor):FarDepth();
         // Preserve raw invalid values for full-resolution refinement, while
-        // sharing this load with the conservative first-level reduction.
-        if(all(p<(uint2)SourceSize)&&all(p<uint2(dw,dh)))SnapshotDepth[p]=raw;
+        // sharing this load with the conservative first-level reduction. An actor pixel is stored flagged (ActorChain).
+        if(all(p<(uint2)SourceSize)&&all(p<uint2(dw,dh)))SnapshotDepth[p]=actor?WithActorFlag(raw):raw;
         float reduced=raw;if(!isfinite(reduced)||reduced<0||reduced>1)reduced=FarDepth();
-        z=Farthest(z,reduced);
+        z=Farthest(z,reduced);anyActor=anyActor||actor;
     }
-    Destination[t.xy]=sourceValid?z:FarDepth();
+    Destination[t.xy]=sourceValid?(anyActor?WithActorFlag(z):z):FarDepth();
 }
 
 // Explicit diagnostic only. Read both row mappings from the same bound source
@@ -171,13 +210,24 @@ float DetailMinDistance,DetailMaxDiameter,DetailMaxVisibleArea;
 float DetailBoundsScale,DetailBoundsPadding,DetailStaticBoundsPadding;
 StructuredBuffer<uint> HeldMask;
 int HeldMaskValid;
+// HeldMask packs two bits per lane at word i>>4, shift 2*(i&15). Bit 0 "held": previously proven hide or desired (held-glimpse, tiny-hole and decal policies).
+// Bit 1 "hidden": the engine currently owns the hide, behind hides included; with ActorChain such a lane never reads an actor pixel as non-occluding.
+bool LaneHeld(uint i){return HeldMaskValid!=0&&((HeldMask[i>>4]>>((i&15u)*2u))&1u)!=0;}
+bool LaneHidden(uint i){return HeldMaskValid!=0&&((HeldMask[i>>4]>>((i&15u)*2u+1u))&1u)!=0;}
 float HeldGlimpseMaxArea;
 float DecalVisibleSharePercent;
 float DecalMinimumDistanceMetres;
 float4x4 RasterVP;
 Texture2D<float> FullDepth;
-// Every full-resolution read applies the same near ignore as level 0, so refinement agrees with the pyramid.
-float LoadFullDepth(int2 pixel){return IgnoreNearDepth(FullDepth.Load(int3(pixel,0)),pixel);}
+// Every full-resolution read applies the same near ignore and actor mask as level 0, so refinement agrees with the pyramid. A retained staged snapshot already stores actor pixels
+// flagged (ActorChain); a hidden lane reads them as near (never non-occluding), every other lane as far.
+float LoadFullDepth(int2 pixel)
+{
+    bool actor;float s=SplitActor(FullDepth.Load(int3(pixel,0)),actor);
+    if(actor)return gHoldLane?NearDepth():FarDepth();
+    bool live;s=IgnoreOccluders(s,pixel,live);
+    return live&&!gHoldLane?FarDepth():s;
+}
 
 // Tag bits: 256 small-object distance cull, 512 explicit static padding,
 // 1024 all-materials-Decal classification. Inherited padding keeps the old path.
@@ -261,6 +311,18 @@ void CountVisibleCellPixels(int2 cell,int2 p0,int2 p1,float nearest,float bias,u
         }
     }
 }
+// State-0 (not proven occluded) diagnostic reasons of the EvaluateBox path; the state is unchanged, only the reason says WHY the box ended visible.
+// The last stage that ran and kept the box visible wins (A, then exact B, then oriented-invalid G / decal E / held C-D / tiny-hole F).
+// All values are below 32 on purpose: the CPU tiny-hole/reason-33 shortlists test packet bit 7 (reason >= 32), and MarkChangedWords
+// only distinguishes reason 33 and the behind classes 48..56, so these never add changed lanes or GPU dirty words (see VisibleReason.cs).
+#define VR_ORIENTED_INVALID 19u // oriented projection rejected: fail-open before the approximate refinements
+#define VR_COARSE 23u           // coarse Hi-Z test failed at level 0 (no finer level for the exact walk) and no later stage ran/concluded
+#define VR_EXACT_FINEST 24u     // exact walk reached a nonoccluding level-0 (H0) cell: visibility proven at the finest source
+#define VR_EXACT_BUDGET 25u     // exact walk abandoned at EXACT_WALK_READ_BUDGET cell reads (inconclusive; kept visible)
+#define VR_HELD_VISIBLE 26u     // held-glimpse walk ran: visible area beyond the held tolerance
+#define VR_HELD_READ_CAP 27u    // held-glimpse walk abandoned at the 1024-read cap (inconclusive)
+#define VR_DECAL_SHARE 28u      // decal visible-share ran and the visible cell share exceeded the threshold
+#define VR_TINY_HOLE 29u        // detail-hole refinement ran: visible pixels beyond the (held) budget
 Result RefineDetailHoles(uint i,Box box,Result r,float bias)
 {
     if(DetailMode<2||(box.tag&3u)!=0||!isfinite(DetailMaxVisibleArea)||DetailMaxVisibleArea<0)return r;
@@ -304,13 +366,13 @@ Result RefineDetailHoles(uint i,Box box,Result r,float bias)
     // pixels against the wider held-glimpse budget: hiding needs <= budget, staying
     // held tolerates <= heldBudget, giving tiny details a real hysteresis band.
     uint heldBudget=budget;
-    if(HeldMaskValid!=0&&isfinite(HeldGlimpseMaxArea)&&HeldGlimpseMaxArea>DetailMaxVisibleArea&&((HeldMask[i>>5]>>(i&31))&1u)!=0)
+    if(HeldMaskValid!=0&&isfinite(HeldGlimpseMaxArea)&&HeldGlimpseMaxArea>DetailMaxVisibleArea&&LaneHeld(i))
     {float heldArea=HeldGlimpseMaxArea*sourceArea/(DetailOutputSize.x*DetailOutputSize.y);if(isfinite(heldArea))heldBudget=max(budget,(uint)min(sourceArea,floor(heldArea)));}
     bool invalidDepth=false;
     [loop]for(int y=c0.y;y<=c1.y&&possible<=heldBudget&&!invalidDepth;y++)
     [loop]for(int x=c0.x;x<=c1.x&&possible<=heldBudget&&!invalidDepth;x++)
     {
-        float z=H0.Load(int3(x,y,0));cells++;r.cells++;
+        float z=ChainDepth(H0.Load(int3(x,y,0)));cells++;r.cells++;
         invalidDepth=!isfinite(z)||z<0||z>1;
         bool occludes=!invalidDepth&&DepthOccludes(nearest,z,bias);
         if(!occludes&&!invalidDepth)CountVisibleCellPixels(int2(x,y),p0,p1,nearest,bias,heldBudget,possible,invalidDepth);
@@ -319,29 +381,32 @@ Result RefineDetailHoles(uint i,Box box,Result r,float bias)
     // partially modified Result from inside nested/unrolled pixel iterations.
     r.pad=float2(possible,cells);
     if(invalidDepth){r.state=2;r.reason=6;return r;}
-    if(possible>heldBudget){r.state=0;r.reason=0;return r;}
+    if(possible>heldBudget){r.state=0;r.reason=VR_TINY_HOLE;return r;}
     if(possible>budget){r.state=1;r.reason=37;return r;}
     r.state=1;r.reason=33;return r;
 }
 
 float ReadLevel(int level,int2 p)
 {
+    float v;
     switch(level) {
-    case 0:return H0.Load(int3(p,0)); case 1:return H1.Load(int3(p,0));
-    case 2:return H2.Load(int3(p,0)); case 3:return H3.Load(int3(p,0));
-    case 4:return H4.Load(int3(p,0)); case 5:return H5.Load(int3(p,0));
-    case 6:return H6.Load(int3(p,0)); case 7:return H7.Load(int3(p,0));
-    case 8:return H8.Load(int3(p,0)); case 9:return H9.Load(int3(p,0));
-    case 10:return H10.Load(int3(p,0));case 11:return H11.Load(int3(p,0));
-    default:return H12.Load(int3(p,0));
+    case 0:v=H0.Load(int3(p,0));break; case 1:v=H1.Load(int3(p,0));break;
+    case 2:v=H2.Load(int3(p,0));break; case 3:v=H3.Load(int3(p,0));break;
+    case 4:v=H4.Load(int3(p,0));break; case 5:v=H5.Load(int3(p,0));break;
+    case 6:v=H6.Load(int3(p,0));break; case 7:v=H7.Load(int3(p,0));break;
+    case 8:v=H8.Load(int3(p,0));break; case 9:v=H9.Load(int3(p,0));break;
+    case 10:v=H10.Load(int3(p,0));break;case 11:v=H11.Load(int3(p,0));break;
+    default:v=H12.Load(int3(p,0));break;
     }
+    return ChainDepth(v);
 }
 
 // Four same-level reads back to back (one level dispatch, independent loads).
 // Callers clamp every coordinate into the level, so unused lanes stay in range.
-#define READ_LEVEL4(H) return float4(H.Load(int3(a,0)),H.Load(int3(b,0)),H.Load(int3(c,0)),H.Load(int3(d,0)))
+#define READ_LEVEL4(H) v=float4(H.Load(int3(a,0)),H.Load(int3(b,0)),H.Load(int3(c,0)),H.Load(int3(d,0)));break
 float4 ReadLevel4(int level,int2 a,int2 b,int2 c,int2 d)
 {
+    float4 v;
     switch(level) {
     case 0:READ_LEVEL4(H0); case 1:READ_LEVEL4(H1);
     case 2:READ_LEVEL4(H2); case 3:READ_LEVEL4(H3);
@@ -351,6 +416,7 @@ float4 ReadLevel4(int level,int2 a,int2 b,int2 c,int2 d)
     case 10:READ_LEVEL4(H10);case 11:READ_LEVEL4(H11);
     default:READ_LEVEL4(H12);
     }
+    return float4(ChainDepth(v.x),ChainDepth(v.y),ChainDepth(v.z),ChainDepth(v.w));
 }
 #undef READ_LEVEL4
 
@@ -446,23 +512,80 @@ void WalkHeldVisible(int2 p0,int2 p1,int top,int exactLevel,float nearest,float 
     }
 }
 
+// Cell-size cap shared by the decal visible-share count and the held-glimpse cost model: the finest level fitting
+// <=16 cells per axis. The exact occlusion refinement no longer uses it.
 #define EXACT_REFINE_SPAN 16
+// Exact-occlusion walk read budget (cell loads, same cap style as HELD_GLIMPSE_READ_CAP). Exceeding it keeps the box visible, reason 25.
+#define EXACT_WALK_READ_BUDGET 1024
+// Pruned hierarchical exact refinement of the guarded rect p0..p1. Visits the cells of the coarse test's level
+// `coarseLevel`; a cell whose farthest depth occludes is accepted without descending (the pyramid keeps the farthest
+// depth, so every descendant occludes too). A nonoccluding cell descends into its (up to 4) children intersecting the
+// rect, in 2x2 sibling batches (one ReadLevel4 per group, the stackless depth-first walk of WalkHeldVisible with the
+// remaining siblings of each level parked in pendLo/pendHi). A nonoccluding cell at level 0 (H0, the finest source
+// exact refinement has always used) proves a visible pixel: stop, keep visible (reason 24). Budget exhaustion keeps
+// visible too (reason 25). Success emits state 1 / reason 36 with mip = start level; cells = actual loads.
 Result RefineExactOcclusion(int2 p0,int2 p1,float nearest,int coarseLevel,Result r,float bias)
 {
-    int level=0;
-    [loop]while(level<coarseLevel&&any((p1>>(level+1))-(p0>>(level+1))+1>EXACT_REFINE_SPAN))level++;
-    if(level>=coarseLevel)return r;
-    int2 q0=p0>>(level+1),q1=p1>>(level+1);
-    bool occludes=true,invalidDepth=false;
-    [loop]for(int y=q0.y;y<=q1.y&&occludes&&!invalidDepth;y++)
-    [loop]for(int x=q0.x;x<=q1.x&&occludes&&!invalidDepth;x++)
+    // Level 0 is already the finest source: the coarse test was the exact test.
+    if(coarseLevel<=0)return r;
+    int top=coarseLevel;
+    int2 t0=p0>>(top+1),t1=p1>>(top+1);
+    uint reads=0;
+    bool visible=false,invalidDepth=false,exhausted=false;
+    [loop]for(int ty=t0.y;ty<=t1.y&&!visible&&!invalidDepth&&!exhausted;ty++)
+    [loop]for(int tx=t0.x;tx<=t1.x&&!visible&&!invalidDepth&&!exhausted;tx++)
     {
-        float z=ReadLevel(level,int2(x,y));r.cells++;
-        invalidDepth=!isfinite(z)||z<0||z>1;
-        occludes=!invalidDepth&&DepthOccludes(nearest,z,bias);
+        reads++;exhausted=reads>EXACT_WALK_READ_BUDGET;
+        if(exhausted)continue;
+        float tz=ReadLevel(top,int2(tx,ty));
+        invalidDepth=!isfinite(tz)||tz<0||tz>1;
+        if(invalidDepth||DepthOccludes(nearest,tz,bias))continue;
+        // g is the level of the current 2x2 group, gb its even base cell; m holds its nonoccluding
+        // in-rect siblings still to descend into (see WalkHeldVisible for the parked-mask scheme).
+        int g=top-1;int2 gb=int2(tx,ty)*2;
+        uint m=0,pendLo=0,pendHi=0;bool fresh=true;
+        [loop]while(g<top&&!visible&&!invalidDepth&&!exhausted)
+        {
+            if(fresh)
+            {
+                fresh=false;m=0;
+                int2 lo=p0>>(g+1),hi=p1>>(g+1);
+                int2 b=gb+int2(1,0),c=gb+int2(0,1),d=gb+int2(1,1);
+                uint present=(InCellRange(gb,lo,hi)?1u:0u)|(InCellRange(b,lo,hi)?2u:0u)|(InCellRange(c,lo,hi)?4u:0u)|(InCellRange(d,lo,hi)?8u:0u);
+                reads+=countbits(present);
+                exhausted=reads>EXACT_WALK_READ_BUDGET;
+                if(!exhausted)
+                {
+                    float4 v=ReadLevel4(g,clamp(gb,lo,hi),clamp(b,lo,hi),clamp(c,lo,hi),clamp(d,lo,hi));
+                    [unroll]for(int q=0;q<4;q++)
+                    {
+                        bool inRect=((present>>q)&1u)!=0;
+                        bool bad=inRect&&(!isfinite(v[q])||v[q]<0||v[q]>1);
+                        invalidDepth=invalidDepth||bad;
+                        if(inRect&&!bad&&!DepthOccludes(nearest,v[q],bias))m|=1u<<q;
+                    }
+                    // A nonoccluding H0 cell is the visibility proof; an invalid sample in the batch outranks it.
+                    if(g==0&&m!=0&&!invalidDepth)visible=true;
+                }
+            }
+            else if(m==0)
+            {
+                if(g==top-1)g=top;
+                else{g++;gb=(gb>>2)<<1;m=PendingGet(pendLo,pendHi,g);}
+            }
+            else
+            {
+                int q=(int)firstbitlow(m);m&=m-1u;
+                int2 cell=gb+int2(q&1,q>>1);
+                PendingSet(pendLo,pendHi,g,m);g--;gb=cell*2;fresh=true;
+            }
+        }
     }
+    r.cells+=reads;
     if(invalidDepth){r.state=2;r.reason=6;return r;}
-    if(occludes){r.state=1;r.reason=36;r.mip=level;}
+    if(visible){r.reason=VR_EXACT_FINEST;return r;}
+    if(exhausted){r.reason=VR_EXACT_BUDGET;return r;}
+    r.state=1;r.reason=36;r.mip=top;
     return r;
 }
 
@@ -476,9 +599,9 @@ bool DecalVisibleShareEligible(Box box)
 }
 Result RefineDecalVisibleShare(uint i,int2 p0,int2 p1,float nearest,int coarseLevel,Result r,float bias,out bool held)
 {
-    held=HeldMaskValid!=0&&((HeldMask[i>>5]>>(i&31))&1u)!=0;
+    held=LaneHeld(i);
     float threshold=held?min(2*DecalVisibleSharePercent,DecalVisibleSharePercent+5):DecalVisibleSharePercent;
-    // Match exact refinement's finest <=16x16-cell level, including its coarse
+    // Finest <=16x16-cell level (EXACT_REFINE_SPAN), including the coarse
     // level when the initial test already fits. Count whole cells, never clipped
     // pixel fragments or a finer estimate inside a nonoccluding cell.
     int level=0;
@@ -499,13 +622,14 @@ Result RefineDecalVisibleShare(uint i,int2 p0,int2 p1,float nearest,int coarseLe
     // Cross-multiply visibleShare*100 <= threshold so exact inclusive cell
     // boundaries do not round upward during the intermediate division.
     if((float)visible*100<=threshold*(float)cells){r.state=1;r.reason=39;}
+    else r.reason=VR_DECAL_SHARE;
     return r;
 }
 
 Result RefineHeldGlimpse(uint i,Box box,int2 p0,int2 p1,float nearest,Result r,float bias)
 {
     if(DetailMode<2||HeldMaskValid==0||!isfinite(HeldGlimpseMaxArea)||HeldGlimpseMaxArea<=0)return r;
-    if(((HeldMask[i>>5]>>(i&31))&1u)==0)return r;
+    if(!LaneHeld(i))return r;
     if(!all(isfinite(DetailOutputSize))||any(DetailOutputSize<=0)||any(FullSize<=0)
         ||!isfinite(DetailMinDistance)||DetailMinDistance<0
         ||!(length(CameraPosition-box.center)-length(box.extent)>=DetailMinDistance))return r;
@@ -526,7 +650,8 @@ Result RefineHeldGlimpse(uint i,Box box,int2 p0,int2 p1,float nearest,Result r,f
     // Decide only after traversal; a budget/read-cap failure leaves the
     // original visible result available to the existing detail-hole policy.
     if(invalidDepth){r.state=2;r.reason=6;r.cells+=reads;return r;}
-    if(limited||visible>budget)return r;
+    if(visible>budget){r.reason=VR_HELD_VISIBLE;return r;}
+    if(limited){r.reason=VR_HELD_READ_CAP;return r;}
     r.state=1;r.reason=37;r.cells+=reads;r.pad=float2(visible,cells);return r;
 }
 
@@ -539,6 +664,11 @@ Result RefineHeldGlimpse(uint i,Box box,int2 p0,int2 p1,float nearest,Result r,f
 // 37 held glimpse (held box, visible area within HeldGlimpseMaxArea),
 // 39 decal visible-share tolerance (whole-cell visible share within configured budget),
 // 40 near zone (state 0 keep drawn: near, same-floor band, widened side frustum).
+// 19,23..29 state 0 visible diagnostics (VR_* above): 19 invalid oriented projection fail-open, 23 coarse only (level 0), 24/25 exact walk reached a
+// nonoccluding level-0 cell / exhausted its read budget, 26 held-glimpse visible beyond tolerance, 27 held-glimpse read cap,
+// 28 decal share exceeded, 29 tiny-hole visible. EvaluateBox state 0 never carries reason 0 (state 1 reason 0 = coarse occlusion).
+// 48..55 behind (outside the world-yaw cone; bucket = 8*angle-from-directly-behind/(180-half), state 3),
+// 56 behind within the minimum distance (state 3; holds an existing behind hide, never creates one).
 int OutsidePlane(float4 p, Box box)
 {
     float value=dot(p.xyz,box.center)+p.w;
@@ -571,17 +701,45 @@ bool InsideNearZone(Box box)
         &&!OutsidePlane(NearZoneVP[3]+NearZoneVP[1],box)&&!OutsidePlane(NearZoneVP[3]-NearZoneVP[1],box);
 }
 
+// Off-screen "behind" classification (FPS dispatch only; BehindEnabled==0 for the optic merge, outside mode D and for other fixtures).
+// Refines state 3 only: a box whose whole horizontal footprint lies outside the world-yaw cone (frustum yaw half-extent + 30 degrees,
+// pitch ignored) emits reason 48+bucket, bucket 0 = directly behind .. 7 = nearest the cone edge; behind boxes whose nearest padded
+// point is closer than BehindParams.y metres emit reason 56 (behind, hold only, never a new hide). Everything else keeps the Outside() reason.
+// The CPU disables the classification whenever the frustum can contain the vertical or the cone would reach 180 degrees.
+// Conservative test: angle(centre)-asin(footprintRadius/distance) > half <=> cos(angle) < cos(half+asin); no loops, one acos only for behind boxes.
+int BehindEnabled;
+float4 BehindCone;    // xy: unit world XZ cone axis (camera yaw), z: cos(half angle), w: sin(half angle)
+float2 BehindParams;  // x: bucket scale 8/(pi-half), y: minimum nearest-point distance (m) for a NEW behind hide
+uint BehindReason(Box box)
+{
+    [branch]if(BehindEnabled==0)return 0;
+    float2 c=box.center.xz-CameraPosition.xz;
+    float d=length(c),r=length(box.extent.xz);
+    if(!(d>r*1.001+0.01))return 0;
+    float sa=r/d,ca=sqrt(max(0,1-sa*sa));
+    float sinHA=BehindCone.w*ca+BehindCone.z*sa;
+    if(!(sinHA>0))return 0;
+    float cosHA=BehindCone.z*ca-BehindCone.w*sa,cosT=dot(c,BehindCone.xy)/d;
+    if(!(cosT<cosHA-0.0005))return 0;
+    if(length(max(abs(CameraPosition-box.center)-box.extent,0))<BehindParams.y)return 56;
+    return 48+min(7u,(uint)(acos(clamp(-cosT,-1,1))*BehindParams.x));
+}
+// 0 not behind, 2 behind far (reasons 48..55), 1 behind within the radius (reason 56): any change between them must reach the CPU.
+uint BehindClass(uint lane){uint reason=lane>>2;return reason>=48u&&reason<=55u?2u:(reason==56u?1u:0u);}
+
 bool VPFinite(){return all(isfinite(VP[0]))&&all(isfinite(VP[1]))&&all(isfinite(VP[2]))&&all(isfinite(VP[3]));}
 // vpFinite is VPFinite(), evaluated once per thread group by the compact kernels; Evaluate() below evaluates it per call.
 // fullRefinement must be a compile-time literal: false drops the approximate refinements (decal share, held glimpse, detail holes) for the optic merge.
 Result EvaluateBox(uint i,bool vpFinite,bool fullRefinement)
 {
     Box box=Boxes[i];Result r=(Result)0;r.state=2;
+    // Per-lane actor hold: a lane the engine holds hidden reads actor-flagged Hi-Z cells and full-resolution pixels as near (see ActorChain).
+    gHoldLane=ActorChain!=0&&LaneHidden(i);
     if(box.valid!=1){r.reason=box.valid==0?1:box.valid;return r;}
     if(!vpFinite){r.reason=4;return r;}
     if(!all(isfinite(box.center))||!all(isfinite(box.extent))||any(box.extent<0)){r.reason=4;return r;}
     if(InsideNearZone(box)){r.state=0;r.reason=40;return r;}
-    uint outside=Outside(box);if(outside!=0){r.state=3;r.reason=outside;return r;}
+    uint outside=Outside(box);if(outside!=0){r.state=3;r.reason=outside;uint behind=BehindReason(box);if(behind!=0)r.reason=behind;return r;}
     if(all(abs(CameraPosition-box.center)<=box.extent)){r.reason=2;return r;}
     float centerW=dot(VP[3].xyz,box.center)+VP[3].w;
     float radiusW=dot(abs(VP[3].xyz),box.extent);
@@ -638,7 +796,7 @@ Result EvaluateBox(uint i,bool vpFinite,bool fullRefinement)
     r.farthest=farthest;
     float bias=EffectiveDepthBias(nearest);
     bool hidden=DepthOccludes(nearest,farthest,bias);
-    r.state=hidden?1:0;
+    r.state=hidden?1:0;r.reason=hidden?0u:VR_COARSE;
     [branch]if(!hidden&&level>0)
     {
         r=RefineExactOcclusion(p0,p1,nearest,level,r,bias);
@@ -648,7 +806,7 @@ Result EvaluateBox(uint i,bool vpFinite,bool fullRefinement)
     {
         // A rejected oriented projection may use the AABB for strict proofs,
         // but must fail open before any later approximate refinement.
-        if(!orientedProjectionValid)return r;
+        if(!orientedProjectionValid){r.reason=VR_ORIENTED_INVALID;return r;}
         [branch]if(DecalVisibleShareEligible(box))
         {
             bool held;
@@ -852,7 +1010,7 @@ void MarkChangedWords(uint3 t:SV_DispatchThreadID,uint3 group:SV_GroupID,uint la
         // transition to definite occlusion must still start a fresh hide proof.
         [unroll]for(uint q=0;q<4;q++){
             uint a=(current>>(q*8))&255u,b=(previous>>(q*8))&255u;
-            changed=changed||((a!=b)&&((a>>2)==33u||(b>>2)==33u));
+            changed=changed||((a!=b)&&((a>>2)==33u||(b>>2)==33u))||BehindClass(a)!=BehindClass(b);
         }
         if(changed)InterlockedOr(ChangedWordBits,1u<<lane);
         // Retain full reasons for the exact GPU predecessor and diagnostics.
@@ -882,7 +1040,7 @@ void MarkChangedWordsRange(uint3 t:SV_DispatchThreadID,uint3 group:SV_GroupID,ui
         [unroll]for(uint q=0;q<4;q++)
         {
             uint a=(current>>(q*8))&255u,b=(previous>>(q*8))&255u;
-            changed=changed||((a!=b)&&((a>>2)==33u||(b>>2)==33u));
+            changed=changed||((a!=b)&&((a>>2)==33u||(b>>2)==33u))||BehindClass(a)!=BehindClass(b);
         }
         if(changed)InterlockedOr(ChangedWordBits,1u<<lane);
         PreviousVisibility[1+word]=current;

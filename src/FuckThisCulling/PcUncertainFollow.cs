@@ -12,8 +12,12 @@ namespace FuckThisCulling
     {
         sealed partial class Entry { internal bool pcFollow,pcFollowQueued; }
 
-        // New follows registered per consume; overflow lanes stay drawn (as before) until a later consume registers them.
+        // New follows registered per consume; overflow lanes stay drawn until a later consume registers them from the
+        // overflow queue below. The queue holds each follow lane at most once, so it is bounded by the lane population
+        // and no lane is ever dropped while it remains uncertain/outside.
         const int PcFollowPerConsume=256;
+        // Fixture-injectable per-consume limit; 0 keeps PcFollowPerConsume (reflection-built engines skip field initializers).
+        internal int pcFollowPerConsumeOverride=0;
         int pcFollowBudget;
         // Lazily created: reflection-built engines skip field initializers.
         List<int> pcFollowOverflow;
@@ -32,7 +36,7 @@ namespace FuckThisCulling
 
         void PcFollowBeginConsume(bool debugVisible)
         {
-            pcFollowBudget=PcFollowPerConsume;
+            pcFollowBudget=pcFollowPerConsumeOverride>0?pcFollowPerConsumeOverride:PcFollowPerConsume;
             var queue=pcFollowOverflow;
             if(queue==null||queue.Count==0)return;
             while(queue.Count>0&&pcFollowBudget>0)
@@ -76,7 +80,7 @@ namespace FuckThisCulling
                 {
                     e.pcFollowQueued=true;
                     if(pcFollowOverflow==null)pcFollowOverflow=new List<int>();
-                    pcFollowOverflow.Add(index);
+                    pcFollowOverflow.Add(index);pc.FollowDeferred++;
                 }
                 return;
             }
@@ -88,7 +92,10 @@ namespace FuckThisCulling
         {
             if(pc==null||index<0||index>=entries.Count)return;
             var e=entries[index];
-            if(e.pcFollow&&!e.owned&&deltaCache.GetRawState(index)==2)PcFollowTransition(index,e,2);
+            if(!e.pcFollow||e.owned)return;
+            // Raw 3 is reachable only after a behind-hide reveal (ordinary restores never leave a lane in state 3).
+            byte state=deltaCache.GetRawState(index);
+            if(state==2||state==3)PcFollowTransition(index,e,state);
         }
     }
 }

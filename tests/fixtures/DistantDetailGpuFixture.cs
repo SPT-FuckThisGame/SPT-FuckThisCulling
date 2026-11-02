@@ -85,6 +85,7 @@ for(int reverse=0;reverse<2;reverse++)foreach(var item in cases)
         int w=(sw+1)/2,h=(sh+1)/2;var rt=new RenderTexture(w,h,0,RenderTextureFormat.RFloat,RenderTextureReadWrite.Linear){enableRandomWrite=true};rt.Create();targets.Add(rt);
         int k=shader.FindKernel(pyramid.Count==0?"CopyDepth":"ReduceDepth");
         cb.SetComputeIntParams(shader,"SourceSize",sw,sh);cb.SetComputeIntParams(shader,"DestinationSize",w,h);cb.SetComputeIntParam(shader,"RecordSource",pyramid.Count==0?1:0);
+        cb.SetComputeTextureParam(shader,k,"ActorMask",Texture2D.blackTexture);
         cb.SetComputeBufferParam(shader,k,"DepthInfo",info);cb.SetComputeTextureParam(shader,k,"Source",pyramid.Count==0?source:(Texture)pyramid[pyramid.Count-1]);cb.SetComputeTextureParam(shader,k,"Destination",rt);cb.DispatchCompute(shader,k,(w+7)/8,(h+7)/8,1);
         pyramid.Add(rt);sw=w;sh=h;
     }while(sw>1||sh>1);
@@ -111,6 +112,12 @@ for(int reverse=0;reverse<2;reverse++)foreach(var item in cases)
             else if(test.holes>0&&test.special==0&&test.tag==0&&test.name!="workCap"&&test.holes<=(int)Math.Floor(4.0/(outputScale*outputScale))){expected=1;reason=33;}
         }
         uint want=expected,why=reason;
+        // Legacy state 0 / reason 0 is a visible depth outcome: it now carries a diagnostic why-visible reason (23 coarse only, 24/25 exact refinement,
+        // 29 detail-hole visible; 29 only in mode 2). Mode 2 cases whose detail-hole scan certainly runs (eligible distance, no tree/pane tag, valid
+        // projection/depth/dimensions, span within caps) must report 29 as the last stage; every other visible case accepts the mode's allowed set.
+        bool visibleCase=expected==0&&reason==0;
+        bool detailHoleVisible=visibleCase&&detail==2&&test.tag==0&&(test.special==0||test.special==6||test.special==7)&&test.name!="workCap"&&test.name!="distanceGuard";
+        bool ReasonMatches(uint s,uint r)=>!visibleCase?s==want&&r==why:s==0&&(detailHoleVisible?r==29u:r==23u||r==24u||r==25u||detail==2&&r==29u);
         var full=new ComputeBuffer(1,48);resources.Add(full);
         var compact=detail==2?new ComputeBuffer(5,4):null;if(compact!=null)resources.Add(compact);
         cb.SetComputeMatrixParam(shader,"VP",p);cb.SetComputeMatrixParam(shader,"RasterVP",raster);cb.SetComputeVectorParam(shader,"CameraPosition",Vector3.zero);
@@ -121,6 +128,7 @@ for(int reverse=0;reverse<2;reverse++)foreach(var item in cases)
         foreach(string kernel in detail==2?new[]{"TestBounds","TestCompact"}:new[]{"TestBounds"})
         {
             int k=shader.FindKernel(kernel);cb.SetComputeBufferParam(shader,k,"Boxes",input);cb.SetComputeBufferParam(shader,k,"BoxAxes",boxAxes);cb.SetComputeTextureParam(shader,k,"FullDepth",fullDepth);
+            cb.SetComputeTextureParam(shader,k,"ActorMask",Texture2D.blackTexture);
             cb.SetComputeBufferParam(shader,k,"HeldMask",heldMask);
             for(int i=0;i<13;i++)cb.SetComputeTextureParam(shader,k,"H"+i,pyramid[Math.Min(i,pyramid.Count-1)]);
             if(kernel=="TestBounds")cb.SetComputeBufferParam(shader,k,"Results",full);
@@ -132,7 +140,7 @@ for(int reverse=0;reverse<2;reverse++)foreach(var item in cases)
             try
             {
                 Check(!request.hasError,label+" full readback");if(request.hasError)return;var data=request.GetData<uint>();
-                Check(data.Length==12,label+" full ABI"); if((data[0]!=want||data[3]!=why)&&failures.Count<20){float V(int n)=>BitConverter.Int32BitsToSingle((int)data[n]);failures.Add(label+" DEBUG rect="+V(4)+","+V(5)+","+V(6)+","+V(7)+" near="+V(8)+" far="+V(9)+" possible="+V(10)+" cells="+V(11));}Check(data[0]==want,label+" state expected "+want+" got "+data[0]);Check(data[3]==why,label+" reason expected "+why+" got "+data[3]);
+                Check(data.Length==12,label+" full ABI"); if((data[0]!=want||!ReasonMatches(data[0],data[3]))&&failures.Count<20){float V(int n)=>BitConverter.Int32BitsToSingle((int)data[n]);failures.Add(label+" DEBUG rect="+V(4)+","+V(5)+","+V(6)+","+V(7)+" near="+V(8)+" far="+V(9)+" possible="+V(10)+" cells="+V(11));}Check(data[0]==want,label+" state expected "+want+" got "+data[0]);Check(ReasonMatches(data[0],data[3]),label+" reason expected "+(visibleCase?(detailHoleVisible?"29":"23|24|25"+(detail==2?"|29":"")):why.ToString())+" got "+data[3]);
                 if(why==32)Check(data[2]==0,label+" whole detail skips hierarchy reads");
                 if(why==33)
                 {
@@ -152,7 +160,7 @@ for(int reverse=0;reverse<2;reverse++)foreach(var item in cases)
             {
                 Check(!request.hasError,label+" compact readback");if(request.hasError)return;var data=request.GetData<uint>();
                 Check(data.Length==5&&data[0]==size&&data[1]==size&&data[2]==0&&data[3]==(uint)sourceToken,label+" compact metadata");
-                Check((data[4]&3u)==want&&(data[4]>>2)==why,label+" compact state/reason");
+                Check((data[4]&3u)==want&&ReasonMatches(data[4]&3u,data[4]>>2),label+" compact state/reason");
             }
             catch(Exception error){Check(false,label+" compact exception "+error);}finally{Finish();}
         });

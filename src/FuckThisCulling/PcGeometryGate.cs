@@ -31,6 +31,11 @@ namespace FuckThisCulling
             // Runtime transitions can update existing seeds only, never grow the map.
             if(renderer!=null&&handoffOutcomes.ContainsKey(renderer))handoffOutcomes[renderer]=outcome;
         }
+        // Engine DisabledLods hooks (bound by VisibilityEngine, null otherwise). A disabled LODGroup draws every level of any drawable member, so
+        // DetailDrawable runs BEFORE every gate write that stops holding a detail hidden or makes it drawable, DetailHidden AFTER a gate hide,
+        // and AllDetailsDrawable before Restore writes the exact baselines. They never fail the gate: the engine side is exception-contained.
+        internal Action<Renderer> DetailHidden,DetailDrawable;
+        internal Action AllDetailsDrawable;
 
         internal sealed class ShadowLodGroup
         {
@@ -80,7 +85,7 @@ namespace FuckThisCulling
         {
             if(double.IsNaN(seedWaitStart))seedWaitStart=double.IsNaN(windowStart)?now:windowStart;
             seedWaited=Math.Max(0d,now-seedWaitStart);
-            bool decoded=PcDynamicGridPassthrough.DesiredReady(camera.transform.position,out seedDecodeGeneration,out seedCell,out seedFallback);
+            bool decoded=PcDynamicGridPassthrough.DesiredReadyAt(camera.transform.position,out seedDecodeGeneration,out seedCell,out seedFallback);
             bool ready=ReferenceEquals(camera,decodeCamera)&&decoded;
             if(!ReferenceEquals(camera,decodeCamera))seedFallback="gameplay camera not active";
             if(ready&&preparedComponents!=null)
@@ -468,6 +473,7 @@ namespace FuckThisCulling
                 {
                     if(renderer!=null&&!Owned.Contains(renderer)&&snapshot.Renderers.TryGetValue(renderer,out var original))
                     {
+                        DetailDrawable?.Invoke(renderer);
                         renderer.enabled=original.Enabled;renderer.forceRenderingOff=original.Forced;
                         if(original.ShadowCaptured)renderer.shadowCastingMode=original.Shadow;
                         startupHidden.Remove(renderer);
@@ -612,6 +618,7 @@ namespace FuckThisCulling
                     {
                         // Applied-flags fallback has no certified native desired state:
                         // preserve its previous fail-open unclaimed-detail policy.
+                        if(!renderer.enabled||renderer.forceRenderingOff)DetailDrawable?.Invoke(renderer);
                         if(!renderer.enabled)renderer.enabled=true;
                         if(renderer.forceRenderingOff)renderer.forceRenderingOff=false;
                         RecordHandoffOutcome(renderer,"revealed-unclaimed");
@@ -681,7 +688,7 @@ namespace FuckThisCulling
                 RetainedLog?.Invoke("PC static cell inventory at D handoff: pc_static_cells="+CensusStaticCells());
                 dynamicGrid.Engage();
                 useDesiredSeed=desiredSeedRequested&&decodeCamera!=null&&
-                    PcDynamicGridPassthrough.DesiredReady(decodeCamera.transform.position,out seedDecodeGeneration,out seedCell,out seedFallback);
+                    PcDynamicGridPassthrough.DesiredReadyAt(decodeCamera.transform.position,out seedDecodeGeneration,out seedCell,out seedFallback);
                 CaptureDesiredVisibility(components,switchers,layout);
                 Debug.Log($"PC dynamic grid kept live for observed players/bots: samplers={samplers.Count(s => SceneObject(s))}, cameras={cameras.Count(c => SceneObject(c))}, suppressed static writers=[{PcDynamicGridPassthrough.SuppressedWriters}]");
                 PauseDrainMs=clock.Elapsed.TotalMilliseconds;
@@ -803,7 +810,7 @@ namespace FuckThisCulling
         internal void RefreshDesiredSeed()
         {
             if(!useDesiredSeed)return;
-            if(decodeCamera!=null&&!PcDynamicGridPassthrough.DesiredReady(decodeCamera.transform.position,out seedDecodeGeneration,out seedCell,out seedFallback))
+            if(decodeCamera!=null&&!PcDynamicGridPassthrough.DesiredReadyAt(decodeCamera.transform.position,out seedDecodeGeneration,out seedCell,out seedFallback))
             { useDesiredSeed=false;return; }
             CaptureDesiredVisibility(preparedComponents,preparedSwitchers,preparedLayout);
         }
@@ -1003,6 +1010,7 @@ namespace FuckThisCulling
                         if(applied)restoredDetails++;
                         if(!RevealRetainedHistory(renderer))
                         {
+                            if(!renderer.enabled||renderer.forceRenderingOff)DetailDrawable?.Invoke(renderer);
                             if(!renderer.enabled)renderer.enabled=true;
                             if(renderer.forceRenderingOff)renderer.forceRenderingOff=false;
                         }
@@ -1014,6 +1022,8 @@ namespace FuckThisCulling
             foreach(var renderer in Proxies)
             {
                 if(renderer!=null&&renderer.enabled)renderer.enabled=false;
+                // Proxies stay suppressed for the whole D boundary; tell the engine so their LODGroups can count them (HidesDetail).
+                if(renderer!=null&&!renderer.enabled)DetailHidden?.Invoke(renderer);
                 yield return null;
             }
             var lods=EnableLodGroupsSteps();while(lods.MoveNext())yield return null;
@@ -1029,6 +1039,8 @@ namespace FuckThisCulling
             startupHidden.Clear();
             var saved = snapshot;
             if (saved == null) return;
+            // The baseline writes below make hidden details drawable: every disabled LODGroup is re-enabled first.
+            AllDetailsDrawable?.Invoke();
             int destroyedRenderers = 0, destroyedWriters = 0, destroyedLights = 0, failures = 0, mismatches = 0;
             bool liveGrid=dynamicGrid.IsInstalled;
             try

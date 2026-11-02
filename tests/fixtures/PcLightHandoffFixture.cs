@@ -299,6 +299,14 @@ try
             Set(groups[0],"updateCounter",16);passthrough.GetField("decodeGeneration",staticFlags).SetValue(null,126L);Call(gate,"UpdateLightEligibility",10004d);
             Check(!light.IsAutocullVisible,"replacement decode discards partial visible OR and restarts within one frame budget");
             Call(gate,"UpdateLightEligibility",10005d);Check(!light.IsAutocullVisible,"restarted all-hidden generation cannot borrow an earlier visible membership");
+            // Follower readiness is PC's own cell rule: leaving the decoded cell's bounds while the published cell id is unchanged is not a readiness loss; a changed id is.
+            camera.transform.position+=new Vector3(500,0,500);passthrough.GetField("decodeGeneration",staticFlags).SetValue(null,127L);
+            Call(gate,"UpdateLightEligibility",10005.1d);
+            Check(double.IsNaN((double)Get(gate,"lightNotReadySince"))&&!(bool)Get(gate,"lightStopped")&&Get(gate,"lightFailure")==null,"observer moving outside the decoded cell with an unchanged published cell id keeps light eligibility ready");
+            cellField.SetValue(null,38);Call(gate,"UpdateLightEligibility",10005.2d);
+            Check(!double.IsNaN((double)Get(gate,"lightNotReadySince"))&&!(bool)Get(gate,"lightStopped"),"a changed published cell id is a readiness loss that starts the grace period");
+            cellField.SetValue(null,37);passthrough.GetField("decodeGeneration",staticFlags).SetValue(null,128L);Call(gate,"UpdateLightEligibility",10005.3d);
+            Check(double.IsNaN((double)Get(gate,"lightNotReadySince"))&&!light.IsAutocullVisible,"restored published cell id resumes light following at the new generation");
             passthrough.GetField("decodedEpoch",staticFlags).SetValue(null,-1);Call(gate,"UpdateLightEligibility",10006d);
             Check(!light.IsAutocullVisible&&!(bool)Get(gate,"lightStopped"),"transient readiness loss retains current eligibility within grace period");
             Call(gate,"UpdateLightEligibility",10012d);

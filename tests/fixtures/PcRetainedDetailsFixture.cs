@@ -67,7 +67,7 @@ void Prepare(object gate,object owner,params object[] switchers)
 Camera ReadyCamera(object gate)
 {
     var camera=Node("synthetic ready observer").AddComponent<Camera>();camera.transform.position=new Vector3(11,13,17);
-    Set(gate,"decodeCamera",camera);Set(gate,"retainedObserverPosition",camera.transform.position);
+    Set(gate,"decodeCamera",camera);
     Field(pt,"observerEpoch",statics).SetValue(null,991);Field(pt,"decodedEpoch",statics).SetValue(null,991);
     Field(pt,"decodedCell",statics).SetValue(null,37);Field(samplerType,"_cullingCellId",statics).SetValue(null,37);
     Field(pt,"decodeGeneration",statics).SetValue(null,123L);Field(pt,"decodedPosition",statics).SetValue(null,camera.transform.position);
@@ -383,6 +383,8 @@ try
         var gate=Gate();var r=Detail("decode-readiness grace period");Save(gate,r,false,true,false,true);Retain(gate);
         var go=new GameObject("HiZ retained fixture unmatched decode camera");go.SetActive(false);objects.Add(go);
         var camera=go.AddComponent<Camera>();camera.transform.position=new Vector3(123456,234567,345678);Set(gate,"decodeCamera",camera);
+        // Follower readiness ignores camera position (native PC cell semantics); lose it through a stale decode epoch instead.
+        Field(pt,"decodedEpoch",statics).SetValue(null,(int)Field(pt,"observerEpoch",statics).GetValue(null)-1);
         Call(gate,"UpdateRetainedDetails",100d);Flags(r,false,true,"first unmatched decode retains original hide");
         Call(gate,"UpdateRetainedDetails",104.999d);Flags(r,false,true,"readiness grace period does not reveal before five seconds");
         Check(Retained(gate).Contains(r),"lost readiness retains ownership before deadline");
@@ -439,6 +441,22 @@ try
         Check(Retained(gate).Count==0&&(long)Get(gate,"retainedResumptions")==1,"permanent stop never resumes");
         Call(gate,"Restore");Flags(steady,false,true,"restore returns the exact baseline after a suspend/resume cycle");
         Flags(adopted,false,true,"adopted detail restores its exact baseline");decodedGroups.Remove(owner);
+    }
+    {
+        // Follower readiness is PC's own cell rule: moving outside the decoded cell's bounds with an unchanged published cell id keeps retention; a changed id is a readiness loss.
+        var gate=Gate();var moved=Detail("outside cell bounds");Save(gate,moved,false,true,false,true);Retain(gate);
+        var owner=((Array)Get(gate,"preparedComponents")).GetValue(0);Set(owner,"AllowAdaptiveGridMapping",true);
+        var camera=ReadyCamera(gate);decodedGroups[owner]=17;
+        Call(gate,"UpdateRetainedDetails",10d);
+        Check(Retained(gate).Count==1,"setup: ready retention holds the hidden detail");
+        camera.transform.position+=new Vector3(500,0,500);Field(pt,"decodeGeneration",statics).SetValue(null,124L);
+        Call(gate,"UpdateRetainedDetails",20d);Call(gate,"UpdateRetainedDetails",26d);
+        Check(Retained(gate).Count==1&&!(bool)Get(gate,"retainedSuspended")&&Get(gate,"retainedFailure")==null&&!moved.enabled,"camera outside the decoded cell with an unchanged published cell id never suspends retention");
+        Field(samplerType,"_cullingCellId",statics).SetValue(null,38);
+        Call(gate,"UpdateRetainedDetails",30d);Check(!moved.enabled&&!(bool)Get(gate,"retainedSuspended"),"changed published cell id keeps the hide inside the grace period");
+        Call(gate,"UpdateRetainedDetails",36d);
+        Check(moved.enabled&&(bool)Get(gate,"retainedSuspended")&&Retained(gate).Count==0,"changed published cell id fails open after the grace period");
+        Call(gate,"Restore");decodedGroups.Remove(owner);
     }
     Check(EditorApplication.isPaused&&!EditorApplication.isPlaying,"Editor remains in paused Edit mode");
     return "PC_RETAINED_DETAILS_FIXTURE_PASS checks="+checks+"; bake-backed unclaimed retention, startup all-source AND versus live bake-only refresh, veto-only handoff reveals/counts, shared-bake AND and same-step reveal, cached source lock identity and live owner/group counter changes, fixed refresh budget, mid-cursor GroupDecoded and final DesiredReady abort/retry at unchanged generation, completed reveals preserved and unfinished reveal/rehide suppressed, exact baseline restore, fallback legacy reveal, late startup claim, invalid-to-valid retained engine adoption, unique claims/counts, external-property relinquish, fail-open history/status, five-second decode-readiness grace, readiness fail-open as a resumable suspension (fail-open while not ready, silent while the owner group decode is incomplete, resume on completed matching decode skipping Hi-Z-adopted/lifecycle-released/externally written details, paced re-hide, distinct log/status, camera loss still permanent), immediate camera-loss safety, CanDisable desired-only seeds and rehides written as enabled=false (ExpectedEnabled tracked, reveal re-enables, external enable relinquished) versus force-off for externally written details. Synthetic post-drain snapshots and reflected production operations; no native decode, scene step, jobs, GPU, in-game visuals or performance exercised.";

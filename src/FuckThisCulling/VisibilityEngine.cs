@@ -47,7 +47,8 @@ namespace FuckThisCulling
         int admissionToken=-1;
         int reservedLayerMask,eligibleLayerMask;
         bool reapplyDesired=true,classificationInvalid,reconfirmDesired,holdNewOcclusion;
-        int pendingHead=-1,pendingTail=-1,pendingCount,retryCursor,budgetFrame=-1,hideAttempts,statusChecks;
+        // hideAttempts counts hides actually applied this frame (MaxNewHidesPerFrame); queueVisits counts every dequeued entry (MaxHideQueueVisitsPerFrame).
+        int pendingHead=-1,pendingTail=-1,pendingCount,retryCursor,budgetFrame=-1,hideAttempts,queueVisits,statusChecks;
         internal double hideWarmupStartedAt=double.NaN;
         internal bool HideWarmupActive
         {
@@ -142,6 +143,8 @@ namespace FuckThisCulling
             preparing=true;shadowTopologyPreparing=true;
             if(SystemInfo.graphicsDeviceType!=GraphicsDeviceType.Direct3D11||!SystemInfo.supportsComputeShaders||!SystemInfo.supportsAsyncGPUReadback)throw new InvalidOperationException("D3D11 compute and async GPU readback required");
             if(camera==null||camera.orthographic||camera.actualRenderingPath!=RenderingPath.DeferredShading)throw new InvalidOperationException("Perspective deferred FPS camera required");
+            // Bind only after validation: a throwing constructor leaves no instance to Dispose, so hooks bound earlier would dangle.
+            BindPcDetailHooks();
             width=camera.pixelWidth;height=camera.pixelHeight;mask=camera.cullingMask;
         }
         internal System.Collections.IEnumerator PrepareRuntime(StartupPreparation preparation)
@@ -241,6 +244,7 @@ namespace FuckThisCulling
             }
             // Loading/handoff has never dispatched queries or attached camera commands.
             camera=gameplay;width=gameplay.pixelWidth;height=gameplay.pixelHeight;mask=gameplay.cullingMask;
+            ResetActorMaskForCamera();
             detailOutputSize=DetailDisplaySize();
             foreach(var rt in levels){rt.Release();UnityEngine.Object.Destroy(rt);}
             levels.Clear();timing?.Dispose();timing=null;renderCommands?.Clear();
@@ -527,6 +531,7 @@ namespace FuckThisCulling
         void Restore(int index)
         {
             var e=entries[index];if(!e.owned)return;
+            if(e.behindHide)EndBehindHide(index,e);
             DisabledLodOwned(index,false);
             var r=e.renderer;
             if(r!=null)
@@ -580,10 +585,12 @@ namespace FuckThisCulling
         }
         internal void RestoreAll()
         {
-            ReleaseAllDisabledLods();
+            ReleaseAllDisabledLods(true);
             if(Frozen){Frozen=false;DiscardPendingResults();}
-            applied=false;reapplyDesired=true;expiredRequeue?.Clear();ClearPendingHides();while(owned.Count>0)Restore(owned[owned.Count-1]);
+            applied=false;reapplyDesired=true;expiredRequeue?.Clear();ClearPendingHides();
+            while(owned.Count>0){int index=owned[owned.Count-1];bool behind=entries[index].behindHide;Restore(index);if(behind){BehindRequeue(index);if(!entries[index].behindQueued)BehindHandBack(index);}}
             RestoreSiblingShadowProxies();
+            RequeueRestoredDisabledLods();
         }
         void ResetClassification()
         {
@@ -591,7 +598,7 @@ namespace FuckThisCulling
             classificationInvalid=false;
             reconfirmDesired=false;
             deltaCache?.Reset();
-            ClearPendingHides();
+            ClearPendingHides();ClearBehindQueue();
             admissionToken=-1;
             foreach(int index in desired){var e=entries[index];e.desired=e.admitted=false;SyncHeldBit(index);e.occludedSamples=0;SyncAuditLane(index);}
             foreach(int index in retry){entries[index].retry=false;SyncAuditLane(index);}
@@ -674,7 +681,7 @@ namespace FuckThisCulling
                 expiredRequeue.Clear();
             }
             BeginSuppressionBudget();
-            int checkBudget=host.DisabledCheckBudget?.Value??32,hideBudget=StagedHideBudget;
+            int checkBudget=host.DisabledCheckBudget?.Value??32,hideBudget=StagedHideBudget,visitBudget=StagedQueueVisitBudget;
             // Observe a bounded set for external re-enabling. A still-disabled
             // renderer never calls Hide and never counts as an apply operation.
             int inspect=Math.Min(retry.Count,Math.Max(0,checkBudget-statusChecks));
@@ -692,13 +699,16 @@ namespace FuckThisCulling
                 else retryCursor++;
             }
             if(retryMetrics!=null){retryMetrics.Elapsed(RuntimeMetrics.Counter.RetryMs,retryStart);retryMetrics.Add(RuntimeMetrics.Counter.RetryPasses);}
-            while(pendingHead>=0&&hideAttempts<hideBudget)
+            // Stale, invalid or externally disabled entries cost a visit but not the apply budget, so the queue drains fast to real hides.
+            while(pendingHead>=0&&hideAttempts<hideBudget&&queueVisits<visitBudget)
             {
                 int index=pendingHead;var e=entries[index];
                 bool valid=e.pendingGeneration==generation&&e.pendingVersion==e.version&&e.desired&&e.admitted&&!e.owned&&boxes[index].valid==1;
-                MetricQueueAge(e,false);CancelHide(index,true);hideAttempts++;
-                if(valid&&ValidatePendingGeometry(index))ApplyHide(index);else Metrics?.Add(RuntimeMetrics.Counter.HideInvalidDequeued);
+                MetricQueueAge(e,false);CancelHide(index,true);queueVisits++;
+                if(valid&&ValidatePendingGeometry(index)){ApplyHide(index);if(e.owned)hideAttempts++;}else Metrics?.Add(RuntimeMetrics.Counter.HideInvalidDequeued);
             }
+            if(behindQueuedCount>0&&!opticLive)ApplyBehindHides();
+            StepDisabledLodCatchup();
             ApplyDisabledLods();
         }
         void Hide(int index)
@@ -798,7 +808,7 @@ namespace FuckThisCulling
             long start=Stopwatch.GetTimestamp();
             int count=Math.Min(owned.Count,host.HideBudget?.Value??256);
             if(count>0&&expiredRequeue==null)expiredRequeue=new List<int>(count);
-            for(int i=0;i<count;i++){int index=owned[owned.Count-1];Restore(index);expiredRequeue.Add(index);StaleExpiryRestores++;}
+            for(int i=0;i<count;i++){int index=owned[owned.Count-1];bool behind=entries[index].behindHide;Restore(index);expiredRequeue.Add(index);StaleExpiryRestores++;if(behind){BehindRequeue(index);if(!entries[index].behindQueued)BehindHandBack(index);}}
             double elapsed=MillisecondsSince(start);RestoreMs+=elapsed;
             Metrics?.Duration(RuntimeMetrics.Counter.RestoreMs,elapsed);Metrics?.Add(RuntimeMetrics.Counter.RestoreCalls);
         }
@@ -849,6 +859,7 @@ namespace FuckThisCulling
             long start=Stopwatch.GetTimestamp();
             ClearConsumerPhases();
             if(classificationInvalid)ResetClassification();
+            SyncBehindSetting(debugVisible);
             EnsureClassificationCache();
             bool freshSample=retained==null||admissionToken!=retained.token;
             validConfirmationSample=freshSample&&!holdNewOcclusion;
@@ -888,6 +899,13 @@ namespace FuckThisCulling
                 var e=entries[i];byte state=deltaCache.CurrentStates[change];
                 e.lastState=state;
                 if(e.pcFollow&&!debugVisible)PcFollowTransition(i,e,state);
+                bool behindFar=false,revealBehind=false;
+                if(behindActive)
+                {
+                    bool behindHold=state==3&&deltaCache.IsBehindHold(i);
+                    behindFar=behindHold&&deltaCache.IsBehindFar(i);
+                    if(e.behindHide){if(state==1)ConvertBehindHide(i,e);else revealBehind=!behindHold;}
+                }
                 if(state==1)
                 {
                     AddDesired(i);
@@ -895,11 +913,12 @@ namespace FuckThisCulling
                     else if(!e.admitted)AddWaiting(i);
                     else QueueHide(i);
                 }
-                else if(state==3&&e.owned)
+                else if(state==3&&e.owned&&!revealBehind)
                 {
                     // A forced metadata revisit must preserve the same held
                     // ownership invariant as a filtered outside transition.
-                    AddDesired(i);e.admitted=true;RemoveWaiting(i);CancelHide(i);RemoveRetry(i);
+                    // A behind hide stays out of desired/admitted/held state: it has no occlusion proof.
+                    if(!e.behindHide){AddDesired(i);e.admitted=true;RemoveWaiting(i);CancelHide(i);RemoveRetry(i);}
                 }
                 else
                 {
@@ -907,8 +926,10 @@ namespace FuckThisCulling
                     // Leaving the query frustum is not evidence of visibility.
                     // Keep an existing hide until a visible/uncertain result;
                     // cancel future hides and admission for offscreen candidates.
-                    if(state!=3&&e.owned)applyQueue[count++]=-i-1;
+                    // A behind hide is the exception: it reveals as soon as its lane is no longer behind.
+                    if(e.owned&&(state!=3||revealBehind))applyQueue[count++]=-i-1;
                 }
+                if(behindActive)BehindObserve(i,e,state,behindFar,data);
                 SyncAuditLane(i);
             }
             ClassificationMs=MillisecondsSince(phaseStart);
@@ -962,7 +983,7 @@ namespace FuckThisCulling
                     metrics?.Add(RuntimeMetrics.Counter.ConsumeInactive);RestoreAllMeasured();ApplyMs=RestoreMs;return;
                 }
                 diagnosticInactive=false;
-                SyncDecalPolicy();
+                SyncDecalPolicy();SyncBehindSetting(EffectiveDebugVisible);
                 // SSAA changes the shared native cycle for TAA/DLSS/FSR and render scale.
                 // A new jitter position set restarts proof; a repeat-count change does not.
                 // While the optic (own TAA, shared statics) is live the FPS policy is held.
@@ -1089,13 +1110,16 @@ namespace FuckThisCulling
             // One bind covers the level-0 copy (CopyDepth/CopyDepthSnapshot), later ranged slices without a snapshot block, and the query kernel's FullDepth reads.
             BindNearIgnore(cb,slot,false);
             bool buildSnapshot=!slot.ranged||slot.sliceIndex==0;
+            int level0Kernel=slot.ranged&&detailMode>=2?snapshotCopyKernel:copyKernel,kernel=slot.ranged?rangeQueryKernel:queryKernel;
+            // The mask is drawn before the level-0 copy and read by it, by the query's full-depth refinements and (N2-N4) by the retained snapshot; later ranged slices read the already-masked snapshot.
+            BindActorMask(cb,buildSnapshot,level0Kernel,kernel);
             if(buildSnapshot)
             {
             Metrics?.Add(RuntimeMetrics.Counter.SnapshotBuilds);
             cb.BeginSample("FuckThisCulling.HiZ");
             for(int i=0;i<levels.Count;i++)
             {
-                int k=i==0?(slot.ranged&&detailMode>=2?snapshotCopyKernel:copyKernel):reduceKernel;var dst=levels[i];
+                int k=i==0?level0Kernel:reduceKernel;var dst=levels[i];
                 sourceSize[0]=i==0?width:levels[i-1].width;sourceSize[1]=i==0?height:levels[i-1].height;destSize[0]=dst.width;destSize[1]=dst.height;
                 cb.SetComputeIntParams(shader,sourceSizeId,sourceSize);cb.SetComputeIntParams(shader,destinationSizeId,destSize);cb.SetComputeIntParam(shader,recordSourceId,i==0?1:0);
                 if(i==0&&slot.ranged&&detailMode>=2)cb.SetComputeTextureParam(shader,k,snapshotDepthId,snapshotDepth);
@@ -1109,12 +1133,11 @@ namespace FuckThisCulling
             cb.SetComputeMatrixParam(shader,vpId,slot.sourceQueryVP);cb.SetComputeVectorParam(shader,cameraPositionId,slot.position);cb.SetComputeFloatParam(shader,nearPlaneId,slot.sourceNear);cb.SetComputeFloatParam(shader,depthBiasId,slot.sourceBias);
             cb.SetComputeFloatParam(shader,depthBiasMaxMetresId,depthBiasMaxMetres);cb.SetComputeVectorParam(shader,depthProjectionId,slot.sourceDepthProjection);
             cb.SetComputeMatrixParam(shader,rasterVpId,slot.sourceRasterVP);
-            int kernel=slot.ranged?rangeQueryKernel:queryKernel;
             if(slot.ranged){cb.SetComputeIntParam(shader,rangeFirstId,slot.firstWord);cb.SetComputeIntParam(shader,rangeCountId,slot.wordCount);cb.SetComputeIntParam(shader,rangeStrideId,slot.groupStride);}
             cb.SetComputeIntParam(shader,detailModeId,detailMode);cb.SetComputeVectorParam(shader,detailOutputSizeId,new Vector4(detailOutputSize.x,detailOutputSize.y,0,0));
             cb.SetComputeFloatParam(shader,detailMinDistanceId,detailDistance);cb.SetComputeFloatParam(shader,detailMaxDiameterId,detailDiameter);cb.SetComputeFloatParam(shader,detailMaxVisibleAreaId,detailVisibleArea);
             cb.SetComputeFloatParam(shader,detailBoundsScaleId,boxScale);cb.SetComputeFloatParam(shader,detailBoundsPaddingId,boxPadding);cb.SetComputeFloatParam(shader,detailStaticBoundsPaddingId,staticBoxPadding);
-            BindDecalPolicy(cb,false);BindNearZone(cb,slot,false);
+            BindDecalPolicy(cb,false);BindNearZone(cb,slot,false);BindBehind(cb,slot,false);
             cb.SetComputeTextureParam(shader,kernel,fullDepthId,slot.ranged&&detailMode>=2?new RenderTargetIdentifier(snapshotDepth):sourceDepth);
             cb.SetComputeFloatParam(shader,smallCullDistanceId,smallDistanceEnabled?smallDistance:0);
             cb.SetComputeBufferParam(shader,kernel,boxesId,bounds);cb.SetComputeBufferParam(shader,kernel,depthInfoId,info);cb.SetComputeBufferParam(shader,kernel,compactId,slot.buffer);
@@ -1144,6 +1167,7 @@ namespace FuckThisCulling
             if(disposed)return;disposed=true;
             ReleaseAllDisabledLods();
             if(committed||!preparing)RestoreAll();
+            UnbindPcDetailHooks();
             coverageLifecycle?.Dispose();coverageLifecycle=null;
             if(committed||!preparing)
             {
@@ -1167,6 +1191,7 @@ namespace FuckThisCulling
             heldMask?.Release();heldMask=null;heldBits=null;heldDirtyMin=int.MaxValue;heldDirtyMax=-1;
             previousVisibility?.Release();previousVisibility=null;
             if(snapshotDepth!=null){snapshotDepth.Release();UnityEngine.Object.Destroy(snapshotDepth);snapshotDepth=null;}
+            ReleaseActorMask();
             foreach(var rt in levels){rt.Release();UnityEngine.Object.Destroy(rt);}levels.Clear();
         }
     }

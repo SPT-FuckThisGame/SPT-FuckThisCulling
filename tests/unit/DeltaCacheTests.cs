@@ -52,10 +52,11 @@ namespace FuckThisCulling.UnitTests
         {
             if(raw.Length==0)return;
             int[] options={0,1,5,raw.Length/10,raw.Length};int mutations=Math.Min(cap,options[random.Next(options.Length)]);
-            int[] reasons={0,33,5,40};
+            // 0 and 19/23..29 are the visible reasons (EvaluateBox diagnostics); 5 and 40 reset tiny-hole history like any other non-visible byte.
+            int[] reasons={0,33,5,40,19,23,29};
             for(int n=0;n<mutations;n++)
             {
-                int index=random.Next(raw.Length),state=random.Next(4),reason=tiny?reasons[random.Next(4)]:random.Next(63);
+                int index=random.Next(raw.Length),state=random.Next(4),reason=tiny?reasons[random.Next(reasons.Length)]:random.Next(63);
                 if(pending!=null&&!pending.Contains(index/4)&&pending.Count>=cap)continue;
                 pending?.Add(index/4);
                 if(!tiny&&reason>=33)reason++;
@@ -206,6 +207,136 @@ namespace FuckThisCulling.UnitTests
                     }
                     Array.Copy(packed,consumer.Previous,words);pendingRaw.Clear();pendingMetadata.Clear();
                 }
+            }
+        }
+        // Owned (hidden) lanes already map raw 1 and raw 3 to the same action, so 1<->3 flips stay silent while the cached state keeps tracking.
+        internal static void OwnedOutsideFlips()
+        {
+            Program.Context="seed=deterministic step=owned-outside count=6";
+            var cache=new VisibilityDeltaCache(6);
+            for(int i=0;i<6;i++)cache.Configure(i,0,true);
+            cache.EnableActionFiltering();cache.SetOwned(0,true);cache.SetOwned(2,true);
+            uint[] Pack6(params byte[] states)
+            {
+                var packed=new uint[4+2];
+                for(int i=0;i<states.Length;i++)packed[4+i/4]|=(uint)states[i]<<((i%4)*8);
+                return packed;
+            }
+            bool Emitted(int index,byte previous,byte current)
+            {
+                for(int c=0;c<cache.ChangedCount;c++)if(cache.ChangedIndices[c]==index)return cache.PreviousStates[c]==previous&&cache.CurrentStates[c]==current;
+                return false;
+            }
+            cache.Update(Pack6(3,3,3,3,3,3));
+            Program.Check(cache.ChangedCount==6,"first observation reports every eligible lane");
+            cache.Update(Pack6(1,1,1,1,3,3));
+            Program.Check(cache.RawChangedCount==4&&cache.ChangedCount==2&&Emitted(1,3,1)&&Emitted(3,3,1),"owned outside->occluded is silent; unowned lanes still start candidacy");
+            Program.Check(cache.GetRawState(0)==1&&cache.GetRawState(2)==1,"silent owned flips still advance the cached raw state");
+            cache.Update(Pack6(3,3,3,3,3,3));
+            Program.Check(cache.RawChangedCount==4&&cache.ChangedCount==2&&Emitted(1,1,3)&&Emitted(3,1,3),"owned occluded->outside is silent; unowned candidates are cancelled");
+            cache.Update(Pack6(1,3,3,3,3,3));
+            cache.Update(Pack6(0,3,2,3,3,3));
+            Program.Check(cache.ChangedCount==2&&Emitted(0,1,0)&&Emitted(2,3,2),"owned lanes compare against the latest raw state, so a reveal after filtered flips reports the true previous state");
+            cache.SetOwned(0,false);cache.SetOwned(2,false);cache.Update(Pack6(0,3,2,3,3,3));
+            Program.Check(cache.ChangedCount==0,"releasing ownership of a non-outside lane needs no revisit");
+            cache.Update(Pack6(0,3,3,3,3,3));
+            cache.SetOwned(1,true);cache.Update(Pack6(0,3,3,3,3,3));
+            Program.Check(cache.ChangedCount==1&&Emitted(1,255,3),"ownership change while outside forces one revisit");
+        }
+        // Behind lanes: reason-only transitions inside state 3 reach the consumer for flagged lanes (owned or not), bucket-only changes stay silent,
+        // and with tracking off no behind bit or change exists (the state-only baseline).
+        internal static void BehindLanes()
+        {
+            Program.Context="seed=deterministic step=behind count=8";
+            var cache=new VisibilityDeltaCache(8);
+            for(int i=0;i<8;i++)cache.Configure(i,0,true);
+            cache.EnableActionFiltering();cache.SetBehindTracking(true);
+            for(int i=0;i<8;i++)cache.SetBehind(i,i<6);
+            cache.SetOwned(2,true);
+            byte Lane(int reason,int state=3)=>(byte)(state|(reason<<2));
+            uint[] Pack8(params byte[] lanes)
+            {
+                var packed=new uint[4+2];
+                for(int i=0;i<lanes.Length;i++)packed[4+i/4]|=(uint)lanes[i]<<((i%4)*8);
+                return packed;
+            }
+            bool Emitted(int index)
+            {
+                for(int c=0;c<cache.ChangedCount;c++)if(cache.ChangedIndices[c]==index)return cache.PreviousStates[c]==3&&cache.CurrentStates[c]==3;
+                return false;
+            }
+            cache.Update(Pack8(Lane(12),Lane(12),Lane(12),Lane(12),Lane(12),Lane(12),Lane(12),Lane(12)));
+            Program.Check(cache.ChangedCount==8,"first observation reports every eligible lane");
+            Program.Check(!cache.IsBehindHold(0)&&!cache.IsBehindFar(0),"margin reason is not behind");
+            // 0,1 far (bucket 0 and 7), 2 far while owned, 3 hold, 4 unchanged, 6 far on an unflagged lane, 7 reason 57 (not a behind reason).
+            cache.Update(Pack8(Lane(48),Lane(55),Lane(50),Lane(56),Lane(12),Lane(12),Lane(48),Lane(57)));
+            Program.Check(cache.ChangedCount==4&&Emitted(0)&&Emitted(1)&&Emitted(2)&&Emitted(3),"flagged lanes report margin->behind, including an owned lane that action filtering would keep silent");
+            Program.Check(cache.IsBehindFar(0)&&cache.IsBehindHold(0)&&cache.IsBehindFar(1)&&cache.IsBehindHold(2)&&cache.IsBehindFar(2),"far reasons 48..55 set both bits");
+            Program.Check(cache.IsBehindHold(3)&&!cache.IsBehindFar(3),"reason 56 holds without being queue-eligible");
+            Program.Check(!cache.IsBehindHold(4)&&!cache.IsBehindHold(7)&&cache.IsBehindFar(6),"reason 57 is not behind; unflagged lanes still track the bit without reporting");
+            // Bucket-only change (55->49) is silent; far->hold (0) and far->margin on the owned lane (2) report.
+            cache.Update(Pack8(Lane(56),Lane(49),Lane(12),Lane(56),Lane(12),Lane(12),Lane(48),Lane(57)));
+            Program.Check(cache.ChangedCount==2&&Emitted(0)&&Emitted(2)&&cache.IsBehindHold(0)&&!cache.IsBehindFar(0)&&!cache.IsBehindHold(2),"far->hold and owned behind->margin report; bucket-only changes are silent");
+            // Behind -> in view reports through the ordinary state change as before.
+            cache.Update(Pack8(Lane(0,0),Lane(49),Lane(12),Lane(56),Lane(12),Lane(12),Lane(48),Lane(57)));
+            Program.Check(cache.ChangedCount==1&&cache.GetRawState(0)==0&&!cache.IsBehindHold(0),"leaving the outside state clears both bits");
+            // The sparse GPU-mask scan folds the same bits: mark word 0 dirty only.
+            var masked=new uint[4+2+1+1];
+            masked[4]=Pack8(Lane(48),Lane(49),Lane(12),Lane(56))[4];masked[5]=Pack8(0,0,0,0,Lane(12),Lane(12),Lane(48),Lane(57))[5];masked[7]=1u;
+            cache.AdvanceGpuRepairs();
+            bool sparse=cache.UpdateGpuMask(masked,4+2+1,4);
+            Program.Check(sparse&&cache.ChangedCount==1&&cache.ChangedIndices[0]==0,"GPU-mask scan reports behind transitions of a flagged lane");
+            Program.Check(cache.IsBehindFar(0)&&cache.IsBehindFar(1),"GPU-mask scan stores the folded bits");
+            // Re-flagging a lane forces exactly one revisit; clearing tracking removes every behind bit and report.
+            cache.SetBehind(5,false);cache.SetBehind(5,true);cache.Update(masked);
+            Program.Check(cache.ChangedCount==1&&cache.ChangedIndices[0]==5,"SetBehind forces a single revisit of the lane");
+            cache.SetBehindTracking(false);
+            cache.Update(Pack8(Lane(48),Lane(48),Lane(12),Lane(56),Lane(12),Lane(12),Lane(48),Lane(57)));
+            Program.Check(cache.ChangedCount==0&&!cache.IsBehindHold(0)&&!cache.IsBehindFar(1),"tracking off: behind reasons are plain state 3 and report nothing");
+            var off=new VisibilityDeltaCache(8);
+            for(int i=0;i<8;i++){off.Configure(i,0,true);off.SetBehind(i,true);}
+            off.EnableActionFiltering();off.Update(Pack8(Lane(12),Lane(12),Lane(12),Lane(12),Lane(12),Lane(12),Lane(12),Lane(12)));
+            off.Update(Pack8(Lane(48),Lane(55),Lane(50),Lane(56),Lane(12),Lane(12),Lane(48),Lane(57)));
+            Program.Check(off.ChangedCount==0&&off.RawChangedCount==0,"a cache that never enabled tracking is byte-identical to the state-only baseline");
+        }
+        // EvaluateBox visible diagnostics (reasons 19, 23..29) are reason-only differences inside state 0: no changed lane on any filtering mode, and
+        // for tiny-hole history they act exactly like reason 0 (a reason-33 claim contradicted by any of them is held visible). Reason 40 (near zone) does not.
+        internal static void VisibleReasons()
+        {
+            Program.Context="seed=deterministic step=visible-reasons count=8";
+            byte Lane(int reason,int state=0)=>(byte)(state|(reason<<2));
+            uint[] Pack8(params byte[] lanes)
+            {
+                var packed=new uint[4+2];
+                for(int i=0;i<lanes.Length;i++)packed[4+i/4]|=(uint)lanes[i]<<((i%4)*8);
+                return packed;
+            }
+            int[] visible={0,19,23,24,25,26,27,28,29};
+            foreach(bool tiny in new[]{false,true})foreach(bool actions in new[]{false,true})
+            {
+                var cache=new VisibilityDeltaCache(8);
+                for(int i=0;i<8;i++)cache.Configure(i,0,true);
+                if(actions)cache.EnableActionFiltering();
+                if(tiny)cache.SetTinyHoleFiltering(true);
+                for(int step=0;step<visible.Length;step++)
+                {
+                    var lanes=new byte[8];
+                    for(int i=0;i<8;i++)lanes[i]=Lane(visible[(i+step)%visible.Length]);
+                    cache.Update(Pack8(lanes));
+                    if(step==0)continue;
+                    Program.Check(cache.ChangedCount==0&&cache.RawChangedCount==0,"reason-only visible changes report nothing tiny="+tiny+" actions="+actions+" step="+step);
+                }
+            }
+            foreach(int reason in new[]{0,19,23,24,25,26,27,28,29,40})
+            {
+                var cache=new VisibilityDeltaCache(8);
+                for(int i=0;i<8;i++)cache.Configure(i,0,true);
+                cache.SetTinyHoleFiltering(true);
+                cache.Update(Pack8(Lane(33,1)));
+                cache.Update(Pack8(Lane(reason)));
+                cache.Update(Pack8(Lane(33,1)));
+                bool contradicted=reason!=40;
+                Program.Check(cache.GetRawState(0)==(contradicted?0:1),"tiny-hole claim after visible reason "+reason+" expected state "+(contradicted?0:1)+" observed "+cache.GetRawState(0));
             }
         }
         static void Throws<T>(Action action,string message=null) where T:Exception
