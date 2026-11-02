@@ -2,7 +2,7 @@
 EditorApplication.isPaused=true;
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-var engine=assembly.GetType("FuckThisCulling.VisibilityEngine",true);
+var engine=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
 const BindingFlags flags=BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance|BindingFlags.Static;
 var axesType=engine.GetNestedType("BoxAxes",BindingFlags.NonPublic);
 var helper=engine.GetMethod("TryOrientedAxes",flags);

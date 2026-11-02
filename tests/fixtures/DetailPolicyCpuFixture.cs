@@ -4,12 +4,12 @@ EditorApplication.isPaused=true;
 const string root="@@REPO@@";
 const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
-var a=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));var et=a.GetType("FuckThisCulling.VisibilityEngine",true);var ht=a.GetType("FuckThisCulling.Plugin",true);var boxType=et.GetNestedType("Box",BindingFlags.NonPublic);var slotType=et.GetNestedType("Slot",BindingFlags.NonPublic);
+var a=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));var et=a.GetType("FuckThisCulling.Engine.VisibilityEngine",true);var ht=a.GetType("FuckThisCulling.Plugin",true);var boxType=et.GetNestedType("Box",BindingFlags.NonPublic);var slotType=et.GetNestedType("Slot",BindingFlags.NonPublic);
 object Empty(Type t)=>System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t);
 void Set(object o,string n,object v)=>o.GetType().GetField(n,flags).SetValue(o,v);
 object Get(object o,string n)=>o.GetType().GetField(n,flags).GetValue(o);
 // Each explicit refresh models a fresh game frame; shared-frame budgets have a separate fixture.
-object Call(object o,string n,params object[] args){if(n=="RefreshCoverage")Set(o,"coverageFrame",-1);return o.GetType().GetMethod(n,flags).Invoke(o,args);}
+object Call(object o,string n,params object[] args){if(n=="RefreshCoverage")Set(o,"_coverageFrame",-1);return o.GetType().GetMethod(n,flags).Invoke(o,args);}
 var generic=AppDomain.CurrentDomain.GetAssemblies().Select(x=>x.GetType("BepInEx.Configuration.ConfigEntry`1")).First(x=>x!=null);
 object Config<T>(T value){var c=Empty(generic.MakeGenericType(typeof(T)));Set(c,"_typedValue",value);return c;}
 int checks=0;void Check(bool okay,string why){checks++;if(!okay)throw new Exception("Coverage geometry fixture: "+why);}
@@ -20,22 +20,22 @@ GameObject Cube(string name){var go=GameObject.CreatePrimitive(PrimitiveType.Cub
 object Engine(int capacity)
 {
     var h=Empty(ht);Set(h,"<Mode>k__BackingField",Enum.Parse(a.GetType("FuckThisCulling.TestMode"),"D"));
-    Set(h,"debugSetting",Config(false));Set(h,"<Directory>k__BackingField","@@OUT@@/coverage-trace-fixture");
+    Set(h,"_debugSetting",Config(false));Set(h,"<Directory>k__BackingField","@@OUT@@/coverage-trace-fixture");
     foreach(string n in new[]{"CullLoot","CullMovables","CullWindows","IncludePanes"})Set(h,n,Config(true));
     Set(h,"KeepShadows",Config(false));Set(h,"CoverJitterCycle",Config(false));Set(h,"StableQueries",Config(1));Set(h,"BoundsScale",Config(1.05f));Set(h,"BoundsPadding",Config(.75f));Set(h,"StaticBoundsPadding",Config(-1f));Set(h,"HideBudget",Config(256));Set(h,"MaxExternalStatusChecksPerFrame",Config(32));
-    var engine=Empty(et);Set(engine,"staticBoxPadding",-1f);Set(engine,"host",h);Set(engine,"pc",Activator.CreateInstance(a.GetType("FuckThisCulling.PcGeometryGate"),true));Set(engine,"mask",-1);Set(engine,"registryReady",true);Set(engine,"generation",1);Set(engine,"pendingHead",-1);Set(engine,"pendingTail",-1);Set(engine,"budgetFrame",-1);Set(engine,"coverageFrame",-1);
-    foreach(string n in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline"}){var f=et.GetField(n,flags);f.SetValue(engine,Activator.CreateInstance(f.FieldType));}
+    var engine=Empty(et);Set(engine,"_staticBoxPadding",-1f);Set(engine,"_host",h);Set(engine,"_pc",Activator.CreateInstance(a.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate"),true));Set(engine,"_mask",-1);Set(engine,"_registryReady",true);Set(engine,"_generation",1);Set(engine,"_pendingHead",-1);Set(engine,"_pendingTail",-1);Set(engine,"_budgetFrame",-1);Set(engine,"_coverageFrame",-1);
+    foreach(string n in new[]{"_entries","_owned","_desired","_retry","_waiting","_levels","_rendererIndex","_ownerEntries","_scanSeen","_dynamicEntries","_dirtyBounds","_freeDynamicEntries","_ownerQueue","_queuedOwners","_retiredOwners","_activationDeadline"}){var f=et.GetField(n,flags);f.SetValue(engine,Activator.CreateInstance(f.FieldType));}
     foreach(string n in new[]{"Eligible","InFrustum","Suppressed","AlreadyDisabled"})Set(engine,n,new int[3]);
-    Set(engine,"boxes",Array.CreateInstance(boxType,capacity));Set(engine,"applyQueue",new int[capacity]);Set(engine,"slots",Array.CreateInstance(slotType,3));Set(engine,"deltaCache",Activator.CreateInstance(a.GetType("FuckThisCulling.VisibilityDeltaCache"),flags,null,new object[]{capacity},null));return engine;
+    Set(engine,"_boxes",Array.CreateInstance(boxType,capacity));Set(engine,"_applyQueue",new int[capacity]);Set(engine,"_slots",Array.CreateInstance(slotType,3));Set(engine,"_deltaCache",Activator.CreateInstance(a.GetType("FuckThisCulling.Engine.VisibilityDeltaCache"),flags,null,new object[]{capacity},null));return engine;
 }
 RenderTexture full=null,scaled=null;
 try
 {
-    var engine=Engine(4);var host=Get(engine,"host");var go=Cube("HiZ detail raw bounds fixture");var r=go.GetComponent<MeshRenderer>();
-    Call(engine,"AddCandidate",r,go.GetComponent<MeshFilter>(),r.sharedMaterials);var e=((System.Collections.IList)Get(engine,"entries"))[0];
-    Set(engine,"boxScale",1.05f);Set(engine,"boxPadding",.75f);Set(engine,"boxSettingsCaptured",true);
+    var engine=Engine(4);var host=Get(engine,"_host");var go=Cube("HiZ detail raw bounds fixture");var r=go.GetComponent<MeshRenderer>();
+    Call(engine,"AddCandidate",r,go.GetComponent<MeshFilter>(),r.sharedMaterials);var e=((System.Collections.IList)Get(engine,"_entries"))[0];
+    Set(engine,"_boxScale",1.05f);Set(engine,"_boxPadding",.75f);Set(engine,"_boxSettingsCaptured",true);
     var rawExtent=r.bounds.extents;var inheritedExtent=rawExtent*1.05f+Vector3.one*.75f;
-    Check((float)Get(engine,"staticBoxPadding")==-1f,"uninitialized fixture explicitly restores the inherited static padding default");
+    Check((float)Get(engine,"_staticBoxPadding")==-1f,"uninitialized fixture explicitly restores the inherited static padding default");
     foreach(bool dynamic in new[]{false,true})foreach(byte kind in new byte[]{0,1,2})
     {
         Set(e,"dynamic",dynamic);Set(e,"kind",kind);var box=Call(engine,"MakeBox",e,r.bounds);
@@ -50,7 +50,7 @@ try
     Check((reconstructed-rawExtent).sqrMagnitude<1e-10f,"raw AABB recovered from cached inherited padding without native refresh");
     foreach(float padding in new[]{0f,.125f})
     {
-        Set(host,"StaticBoundsPadding",Config(padding));Set(engine,"staticBoxPadding",padding);
+        Set(host,"StaticBoundsPadding",Config(padding));Set(engine,"_staticBoxPadding",padding);
         foreach(bool dynamic in new[]{false,true})foreach(byte kind in new byte[]{0,1,2})
         {
             Set(e,"dynamic",dynamic);Set(e,"kind",kind);var before=Call(engine,"MakeBox",e,r.bounds);
@@ -65,7 +65,7 @@ try
             Set(host,"StaticBoundsPadding",Config(padding));
         }
     }
-    var cameraObject=new GameObject("HiZ detail display pixel fixture");objects.Add(cameraObject);var camera=cameraObject.AddComponent<Camera>();camera.enabled=false;Set(engine,"camera",camera);
+    var cameraObject=new GameObject("HiZ detail display pixel fixture");objects.Add(cameraObject);var camera=cameraObject.AddComponent<Camera>();camera.enabled=false;Set(engine,"_camera",camera);
     int width=Screen.width,height=Screen.height;if(width<=0||height<=0)throw new Exception("A display size is required for scaling fixture");
     full=new RenderTexture(width,height,0);scaled=new RenderTexture(Math.Max(1,width*2/3),Math.Max(1,height*2/3),0);
     camera.targetTexture=full;var native=(Vector2)Call(engine,"DetailDisplaySize");camera.targetTexture=scaled;var dlss=(Vector2)Call(engine,"DetailDisplaySize");

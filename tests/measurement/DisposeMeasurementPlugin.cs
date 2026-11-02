@@ -7,7 +7,7 @@ if(loader==null)throw new InvalidOperationException("No owned measurement plugin
 var plugin=loader["plugin"] as MonoBehaviour;var go=loader["go"] as GameObject;var assembly=loader["assembly"] as Assembly;
 if(plugin!=null&&(go==null||plugin.gameObject!=go||plugin.GetType().Assembly!=assembly))throw new InvalidOperationException("Owned plugin identity mismatch; refusing disposal");
 if(plugin!=null){
-    var type=plugin.GetType();var benchmark=type.GetField("benchmark",flags).GetValue(plugin);
+    var type=plugin.GetType();var benchmark=type.GetField("_benchmark",flags).GetValue(plugin);
     if(benchmark!=null&&(bool)benchmark.GetType().GetProperty("Active",flags).GetValue(benchmark,null))throw new InvalidOperationException("Benchmark active outside capture state; stop/export explicitly before disposal");
     if(type.GetField("ActiveRuntimeMeasurement",BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic).GetValue(null)!=null)throw new InvalidOperationException("Runtime measurement active; stop/export explicitly before disposal");
     var config=type.BaseType.GetProperty("Config",flags).GetValue(plugin,null);

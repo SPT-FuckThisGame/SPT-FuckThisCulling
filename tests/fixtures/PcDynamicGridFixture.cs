@@ -10,8 +10,8 @@ const BindingFlags statics=BindingFlags.Static|BindingFlags.Public|BindingFlags.
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");
 var harmonyAssembly=Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-var gt=assembly.GetType("FuckThisCulling.PcGeometryGate",true);
-var pt=assembly.GetType("FuckThisCulling.PcDynamicGridPassthrough",true);ownerId=(string)assembly.GetType("FuckThisCulling.PluginInfo",true).GetField("Guid",statics).GetRawConstantValue()+".pc-static-writers";
+var gt=assembly.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate",true);
+var pt=assembly.GetType("FuckThisCulling.PerfectCulling.PcDynamicGridPassthrough",true);ownerId=(string)assembly.GetType("FuckThisCulling.PluginInfo",true).GetField("Guid",statics).GetRawConstantValue()+".pc-static-writers";
 Type Nested(Type t,string n)
 {
     if(t==null)throw new Exception("Nested type lookup has null declaring type: "+n);
@@ -205,13 +205,13 @@ try
         renderer.enabled=false;renderer.forceRenderingOff=true;Set(bake,"isGroupEnabled",false);
         proxyRenderer.enabled=true;proxyRenderer.forceRenderingOff=false;shadow.enabled=true;shadow.forceRenderingOff=false;
         var gate=Activator.CreateInstance(gt,true);gates.Add(gate);var saved=Activator.CreateInstance(snapshotType,true);
-        Set(saved,"WorkerDisabled",workerBefore);Set(saved,"SwitchersAllowed",originalSwitchers);Set(gate,"snapshot",saved);
-        Set(gate,"preparedLayout",layout);Set(gate,"preparedCameras",Typed(cameraType,camera));Set(gate,"preparedSamplers",Typed(samplerType,sampler));
+        Set(saved,"WorkerDisabled",workerBefore);Set(saved,"SwitchersAllowed",originalSwitchers);Set(gate,"_snapshot",saved);
+        Set(gate,"_preparedLayout",layout);Set(gate,"_preparedCameras",Typed(cameraType,camera));Set(gate,"_preparedSamplers",Typed(samplerType,sampler));
         var writers=(System.Collections.IDictionary)Get(saved,"Writers");foreach(var writer in new[]{camera,sampler,groupOwner,switcher})writers.Add(writer,writer.enabled);
         ((System.Collections.IDictionary)Get(saved,"Groups")).Add(bake,false);Call(gate,"CaptureRendererBaseline",renderer);
         Call(gate,"CaptureRendererBaseline",proxyRenderer);Call(gate,"CaptureRendererBaseline",shadow);
         Method(gt,"PauseDrain",statics,snapshotType,cameraType.MakeArrayType(),samplerType.MakeArrayType(),layout.GetType()).Invoke(null,new object[]{saved,Typed(cameraType,camera),Typed(samplerType,sampler),layout});
-        Call(Get(gate,"dynamicGrid"),"Engage");
+        Call(Get(gate,"_dynamicGrid"),"Engage");
         // Simulate Hi-Z's colour/proxy/shadow ownership after the exact native baseline was captured.
         proxyRenderer.enabled=false;shadow.forceRenderingOff=true;
         Check(camera.enabled==enabledBefore&&sampler.enabled==enabledBefore,"pause/drain preserves exact camera/sampler enabled bits, including originally disabled");

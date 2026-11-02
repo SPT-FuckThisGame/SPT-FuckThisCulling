@@ -9,8 +9,8 @@ const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.
 const BindingFlags statics=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var a=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-var et=a.GetType("FuckThisCulling.VisibilityEngine",true);var ht=a.GetType("FuckThisCulling.Plugin",true);var gt=a.GetType("FuckThisCulling.PcGeometryGate",true);
-var pt=et.GetNestedType("StartupPreparation",BindingFlags.NonPublic);var lt=a.GetType("FuckThisCulling.CoverageLifecycle",true);
+var et=a.GetType("FuckThisCulling.Engine.VisibilityEngine",true);var ht=a.GetType("FuckThisCulling.Plugin",true);var gt=a.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate",true);
+var pt=et.GetNestedType("StartupPreparation",BindingFlags.NonPublic);var lt=a.GetType("FuckThisCulling.Engine.CoverageLifecycle",true);
 object Empty(Type t)=>System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t);
 object Get(object o,string n)=>o.GetType().GetField(n,flags).GetValue(o);
 void Set(object o,string n,object v)=>o.GetType().GetField(n,flags).SetValue(o,v);
@@ -75,44 +75,44 @@ object Group(object gate,MeshRenderer[] members,bool exclusive=false)
 object Setup(bool keepShadows)
 {
     ResetFlags();var gate=Activator.CreateInstance(gt,true);
-    Set(gate,"preparedLayout",layout);Set(gate,"preparedGeneration",gt.GetProperty("TopologyGeneration",statics).GetValue(null));
-    foreach(var r in details.Take(4)){((HashSet<Renderer>)Get(gate,"details")).Add(r);((HashSet<Renderer>)Get(gate,"Owned")).Add(r);}
+    Set(gate,"_preparedLayout",layout);Set(gate,"_preparedGeneration",gt.GetProperty("TopologyGeneration",statics).GetValue(null));
+    foreach(var r in details.Take(4)){((HashSet<Renderer>)Get(gate,"_details")).Add(r);((HashSet<Renderer>)Get(gate,"Owned")).Add(r);}
     ((HashSet<Renderer>)Get(gate,"Proxies")).Add(proxy);((HashSet<Renderer>)Get(gate,"ShadowLods")).Add(sharedShadow);
     ((HashSet<Renderer>)Get(gate,"ShadowLods")).Add(hiddenShadow);
     Group(gate,new[]{details[0],details[1]},true);Group(gate,new[]{details[2],details[3]});
-    var groups=(System.Collections.IList)Get(gate,"preparedGroups");
+    var groups=(System.Collections.IList)Get(gate,"_preparedGroups");
     var bake=Activator.CreateInstance(groups.GetType().GetGenericArguments()[0],true);Set(bake,"isGroupEnabled",true);groups.Add(bake);
     var snapshot=Activator.CreateInstance(gt.GetNestedType("Snapshot",BindingFlags.NonPublic),true);
     Set(snapshot,"WorkerDisabled",originalWorker);Set(snapshot,"SwitchersAllowed",originalSwitchers);
-    ((System.Collections.IDictionary)Get(snapshot,"Writers")).Add(writer,true);Set(gate,"snapshot",snapshot);
+    ((System.Collections.IDictionary)Get(snapshot,"Writers")).Add(writer,true);Set(gate,"_snapshot",snapshot);
     var host=Empty(ht);
     foreach(string n in new[]{"CullLoot","CullMovables","CullWindows","IncludePanes"})Config(host,n,true);
     Config(host,"KeepShadows",keepShadows);Config(host,"PreservedShadowMinDiameter",0f);Config(host,"BoundsScale",1f);Config(host,"BoundsPadding",0f);
-    var engine=Empty(et);Set(engine,"host",host);Set(engine,"pc",gate);Set(engine,"mask",-1);Set(engine,"preparing",true);Set(engine,"shadowTopologyPreparing",true);
-    foreach(string n in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","coverageAuditEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline"})
+    var engine=Empty(et);Set(engine,"_host",host);Set(engine,"_pc",gate);Set(engine,"_mask",-1);Set(engine,"_preparing",true);Set(engine,"_shadowTopologyPreparing",true);
+    foreach(string n in new[]{"_entries","_owned","_desired","_retry","_waiting","_levels","_rendererIndex","_ownerEntries","_scanSeen","_dynamicEntries","_coverageAuditEntries","_dirtyBounds","_freeDynamicEntries","_ownerQueue","_queuedOwners","_retiredOwners","_activationDeadline"})
     {var field=et.GetField(n,flags);field.SetValue(engine,Activator.CreateInstance(field.FieldType));}
     foreach(string n in new[]{"Eligible","InFrustum","Suppressed","AlreadyDisabled"})Set(engine,n,new int[3]);
-    Set(engine,"pendingHead",-1);Set(engine,"pendingTail",-1);Set(engine,"generation",1);
-    Set(engine,"boxes",Array.CreateInstance(et.GetNestedType("Box",BindingFlags.NonPublic),32));Set(engine,"applyQueue",new int[32]);
-    Set(engine,"slots",Array.CreateInstance(et.GetNestedType("Slot",BindingFlags.NonPublic),3));
-    Set(engine,"deltaCache",Activator.CreateInstance(a.GetType("FuckThisCulling.VisibilityDeltaCache",true),flags,null,new object[]{32},null));
+    Set(engine,"_pendingHead",-1);Set(engine,"_pendingTail",-1);Set(engine,"_generation",1);
+    Set(engine,"_boxes",Array.CreateInstance(et.GetNestedType("Box",BindingFlags.NonPublic),32));Set(engine,"_applyQueue",new int[32]);
+    Set(engine,"_slots",Array.CreateInstance(et.GetNestedType("Slot",BindingFlags.NonPublic),3));
+    Set(engine,"_deltaCache",Activator.CreateInstance(a.GetType("FuckThisCulling.Engine.VisibilityDeltaCache",true),flags,null,new object[]{32},null));
     foreach(var r in details)Call(engine,"AddCandidate",r,r.GetComponent<MeshFilter>(),r.sharedMaterials);
     int index=0;
-    foreach(var entry in (System.Collections.IList)Get(engine,"entries"))
+    foreach(var entry in (System.Collections.IList)Get(engine,"_entries"))
     {
-        ((Dictionary<MeshRenderer,int>)Get(engine,"rendererIndex")).Add((MeshRenderer)Get(entry,"renderer"),index);
-        if((bool)Get(entry,"dynamic")){Set(entry,"dynamicIndex",((List<int>)Get(engine,"dynamicEntries")).Count);((List<int>)Get(engine,"dynamicEntries")).Add(index);Call(engine,"BindOwners",index);}
+        ((Dictionary<MeshRenderer,int>)Get(engine,"_rendererIndex")).Add((MeshRenderer)Get(entry,"renderer"),index);
+        if((bool)Get(entry,"dynamic")){Set(entry,"dynamicIndex",((List<int>)Get(engine,"_dynamicEntries")).Count);((List<int>)Get(engine,"_dynamicEntries")).Add(index);Call(engine,"BindOwners",index);}
         index++;
     }
-    Set(engine,"registryReady",true);Call(engine,"CaptureShadowPolicy");Drain((System.Collections.IEnumerator)Call(engine,"PrepareShadowLods"));
+    Set(engine,"_registryReady",true);Call(engine,"CaptureShadowPolicy");Drain((System.Collections.IEnumerator)Call(engine,"PrepareShadowLods"));
     // This router deliberately bypasses Harmony installation, not instance field
     // initialization. Match the real lifecycle's constructor-owned collections.
     var router=Empty(lt);Set(router,"ChangedOwners",new HashSet<Component>());
-    Set(router,"retiringOwners",new HashSet<Component>());Set(router,"journalStack",new List<Transform>());
+    Set(router,"_retiringOwners",new HashSet<Component>());Set(router,"_journalStack",new List<Transform>());
     Call(engine,"BeginPreparedHandoff",router);
     Set(router,"NextMutationReport",double.PositiveInfinity);
-    var p=Activator.CreateInstance(pt,true);Set(p,"host",host);Set(p,"gate",gate);Set(p,"hooks",router);Set(p,"staged",engine);Set(p,"<IsHandoff>k__BackingField",true);
-    Set(p,"handoffWork",Call(p,"HandoffSteps",true));pending.Add(p);
+    var p=Activator.CreateInstance(pt,true);Set(p,"_host",host);Set(p,"_gate",gate);Set(p,"_hooks",router);Set(p,"_staged",engine);Set(p,"<IsHandoff>k__BackingField",true);
+    Set(p,"_handoffWork",Call(p,"HandoffSteps",true));pending.Add(p);
     bakeGroups.Add(p,bake);
     // Inject only the atomic post-drain ownership state; no real PC job/camera writer is touched.
     writer.enabled=false;NativeSet(worker,"disableWorkThread",true);NativeSet(switcher,"AllowRuntimeUpdate",false);
@@ -120,11 +120,11 @@ object Setup(bool keepShadows)
 }
 string[] State(object p)
 {
-    var engine=Get(p,"staged");var result=new List<string>();
+    var engine=Get(p,"_staged");var result=new List<string>();
     foreach(var r in renderers)result.Add(r.enabled+"/"+r.forceRenderingOff+"/"+r.shadowCastingMode);
-    foreach(var entry in (System.Collections.IList)Get(engine,"entries"))result.Add("entry:"+Get(entry,"owned")+"/"+Get(entry,"retired")+"/"+Get(entry,"kind")+"/"+Get(entry,"rawBounds"));
+    foreach(var entry in (System.Collections.IList)Get(engine,"_entries"))result.Add("entry:"+Get(entry,"owned")+"/"+Get(entry,"retired")+"/"+Get(entry,"kind")+"/"+Get(entry,"rawBounds"));
     foreach(string n in new[]{"Eligible","Suppressed"})result.Add(n+":"+string.Join(",",(int[])Get(engine,n)));
-    foreach(var state in (System.Collections.IEnumerable)Get(engine,"preparedShadowStates"))result.Add("shadow:"+Get(state,"drawGroups")+"/"+Get(state,"suppressed"));
+    foreach(var state in (System.Collections.IEnumerable)Get(engine,"_preparedShadowStates"))result.Add("shadow:"+Get(state,"drawGroups")+"/"+Get(state,"suppressed"));
     result.Add("native:"+Native(worker,"disableWorkThread")+"/"+Native(switcher,"AllowRuntimeUpdate")+"/"+writer.enabled);
     return result.ToArray();
 }
@@ -134,40 +134,40 @@ void Restored(object p,string why)
     Call(p,"Cancel");
     foreach(var pair in originals)Check(pair.Key.enabled==pair.Value.Item1&&pair.Key.forceRenderingOff==pair.Value.Item2&&pair.Key.shadowCastingMode==pair.Value.Item3,why+" exact renderer "+pair.Key.name);
     Check((bool)Native(worker,"disableWorkThread")==originalWorker&&(bool)Native(switcher,"AllowRuntimeUpdate")==originalSwitchers&&writer.enabled,why+" exact globals/writer");
-    Check(!(bool)Prop(Get(p,"gate"),"IsOff"),why+" gate released");
+    Check(!(bool)Prop(Get(p,"_gate"),"IsOff"),why+" gate released");
     Check((bool)Get(bake,"isGroupEnabled"),why+" exact saved group flag");
 }
 try
 {
     foreach(bool keepShadows in new[]{false,true})
     {
-        var single=Setup(keepShadows);Drain((System.Collections.IEnumerator)Get(single,"handoffWork"));var expected=State(single);
-        Check((int)Prop(Get(Get(Get(single,"gate"),"snapshot"),"Groups"),"Count")==1,"group baseline cursor captured native group before writes");
+        var single=Setup(keepShadows);Drain((System.Collections.IEnumerator)Get(single,"_handoffWork"));var expected=State(single);
+        Check((int)Prop(Get(Get(Get(single,"_gate"),"_snapshot"),"Groups"),"Count")==1,"group baseline cursor captured native group before writes");
         Restored(single,"single-frame");
-        var tiny=Setup(keepShadows);var work=(System.Collections.IEnumerator)Get(tiny,"handoffWork");int cursors=0;var phases=new HashSet<string>();
+        var tiny=Setup(keepShadows);var work=(System.Collections.IEnumerator)Get(tiny,"_handoffWork");int cursors=0;var phases=new HashSet<string>();
         while(work.MoveNext()){cursors++;phases.Add((string)Prop(tiny,"Phase"));Check(!writer.enabled,"writer remains paused at every cursor");}
         Check(cursors>details.Length*2,"one-item slices span many frames");Check(State(tiny).SequenceEqual(expected),"tiny-budget/single-frame renderer/ownership/shadow/global parity");
         Check(phases.Contains("Snapshot")&&phases.Contains("ReconcileSeed")&&phases.Contains("ShadowFinalize"),"all nonempty CPU phases yield");Restored(tiny,"tiny-budget");
         for(int stop=0;stop<=cursors;stop++)
         {
-            var p=Setup(keepShadows);var cursor=(System.Collections.IEnumerator)Get(p,"handoffWork");for(int step=0;step<stop;step++)if(!cursor.MoveNext())break;
-            var engine=Get(p,"staged");Restored(p,"cancel cursor "+stop);Check(((List<int>)Get(engine,"owned")).Count==0,"cancel releases every seeded owner");
+            var p=Setup(keepShadows);var cursor=(System.Collections.IEnumerator)Get(p,"_handoffWork");for(int step=0;step<stop;step++)if(!cursor.MoveNext())break;
+            var engine=Get(p,"_staged");Restored(p,"cancel cursor "+stop);Check(((List<int>)Get(engine,"_owned")).Count==0,"cancel releases every seeded owner");
         }
     }
     {
-        var p=Setup(false);var work=(System.Collections.IEnumerator)Get(p,"handoffWork");var engine=Get(p,"staged");var entry=((System.Collections.IList)Get(engine,"entries"))[0];
+        var p=Setup(false);var work=(System.Collections.IEnumerator)Get(p,"_handoffWork");var engine=Get(p,"_staged");var entry=((System.Collections.IList)Get(engine,"_entries"))[0];
         int limit=0;while(!(bool)Get(entry,"owned")){Check(work.MoveNext(),"loot reaches seeded ownership");if(++limit>1000)throw new Exception("Seed cursor stalled");}
-        var router=Get(p,"hooks");Call(router,"Before",owner,false);
+        var router=Get(p,"_hooks");Call(router,"Before",owner,false);
         Check(!(bool)Get(entry,"owned")&&details[0].enabled&&!details[0].forceRenderingOff,"owner prefix restores seeded flags synchronously");
         details[0].transform.position+=new Vector3(10,0,0);Call(router,"After",owner,false);
-        Check(!(bool)Get(engine,"invalid"),"world-loot hooks route normally rather than restoring through the fail-open handler");
+        Check(!(bool)Get(engine,"_invalid"),"world-loot hooks route normally rather than restoring through the fail-open handler");
         Check((int)Prop(router,"MutationGeneration")>0&&((HashSet<Component>)Get(router,"ChangedOwners")).Contains(owner),"handoff router journals while routing invalidation");
         Drain(work);Check(!(bool)Get(entry,"owned")&&!(bool)Get(entry,"handoffDirty"),"mutated seed is revalidated and not reacquired");
         Check(((Bounds)Get(entry,"rawBounds")).center==details[0].bounds.center,"mutation revalidation refreshes bounds before commit");Restored(p,"owner mutation");
     }
     {
-        var p=Setup(true);var work=(System.Collections.IEnumerator)Get(p,"handoffWork");var engine=Get(p,"staged");var router=Get(p,"hooks");
-        var retained=Get(engine,"entries");
+        var p=Setup(true);var work=(System.Collections.IEnumerator)Get(p,"_handoffWork");var engine=Get(p,"_staged");var router=Get(p,"_hooks");
+        var retained=Get(engine,"_entries");
         int generation=(int)gt.GetProperty("TopologyGeneration",statics).GetValue(null);
         var spawned=Node("late loot during handoff");spawned.SetActive(false);
         var lateOwner=spawned.AddComponent<EFT.Interactive.LootItem>();spawned.AddComponent<Light>();var culling=spawned.AddComponent<CullingLightObject>();
@@ -186,15 +186,15 @@ try
                 gt.GetMethod("RecordTopologyMutation",statics).Invoke(null,new object[]{gearCull,"Start"});
                 Call(router,"Before",gearOwner,true);Object.DestroyImmediate(botGear);
             }
-            Check(!(bool)Prop(p,"Cancelled")&&ReferenceEquals(retained,Get(engine,"entries")),"handoff churn never discards registration");
+            Check(!(bool)Prop(p,"Cancelled")&&ReferenceEquals(retained,Get(engine,"_entries")),"handoff churn never discards registration");
             if(++cursors>10000)throw new Exception("Churn prevented finite handoff completion");
         }
         Check((int)gt.GetProperty("TopologyGeneration",statics).GetValue(null)==generation,"non-map light/culling churn leaves bake topology valid");
-        var indices=(Dictionary<MeshRenderer,int>)Get(engine,"rendererIndex");
+        var indices=(Dictionary<MeshRenderer,int>)Get(engine,"_rendererIndex");
         Check(indices.ContainsKey(late),"late loot discovered during handoff");
-        var added=((System.Collections.IList)Get(engine,"entries"))[indices[late]];
+        var added=((System.Collections.IList)Get(engine,"_entries"))[indices[late]];
         Check(Object.Equals(Get(added,"loot"),lateOwner)&&((Bounds)Get(added,"rawBounds")).center==late.bounds.center,"late entry matches fresh owner/bounds registration");
-        Check(((Queue<Component>)Get(engine,"ownerQueue")).Count>0,"final concurrent mutations transfer to active owner queue without requiring quiescence");
+        Check(((Queue<Component>)Get(engine,"_ownerQueue")).Count>0,"final concurrent mutations transfer to active owner queue without requiring quiescence");
         Restored(p,"absorbed handoff churn");
         Check(late.enabled&&!late.forceRenderingOff,"late handoff candidate exact restore");
     }

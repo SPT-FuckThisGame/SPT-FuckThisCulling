@@ -15,9 +15,9 @@ Read `skill://tarkov-modding` and `skill://csharp-consistency` before work. This
 
 - `docs/architecture.md`: file map and runtime design. Read before runtime edits.
 - `src/FuckThisCulling/Plugin.cs`: raid startup, activation, A/D ownership, teardown.
-- `src/FuckThisCulling/VisibilityEngine.cs`, `CoverageRegistry.cs`: GPU producer/consumer and renderer membership.
-- `src/FuckThisCulling/PcGeometryGate.cs`: Perfect Culling snapshots, static writer suppression, desired seed.
-- `src/FuckThisCulling/Settings.cs`: every config bind.
+- `src/FuckThisCulling/Engine/VisibilityEngine.cs`, `Engine/Coverage/VisibilityEngine.CoverageRegistry.cs`: GPU producer/consumer and renderer membership.
+- `src/FuckThisCulling/PerfectCulling/PcGeometryGate.cs`: Perfect Culling snapshots, static writer suppression, desired seed.
+- `src/FuckThisCulling/Plugin.Settings.cs`: every config bind.
 - `assets/Visibility.compute`: authoritative HLSL. `native/GpuTiming.cpp`: D3D11 timing.
 - `scripts/`: build, asset, bridge and fixture commands. `tests/`: fixtures, unit, perf, measurement, analysis, tools.
 
@@ -56,8 +56,8 @@ Never rename, renumber or move these. Preserve them exactly.
 - Plugin GUID comes from `PluginGuid` in root `Directory.Build.props`. Harmony owners derive from it. Never unpatch another mod's owner.
 - FTFX reflection chain: `Plugin.occlusion` -> `XeGTAOIntegration.bindings` -> `Binding.Camera`/`Effect` -> `CameraOcclusion.actorMask`/`Active`. Re-resolved at most every 120 frames, fail open on mismatch.
 - Assembly, native import and bundle asset identities, and fixture reflection strings name production members. Update them together.
-- Census reason numbers in `VisibleReason.cs` and raw GPU reason codes are written to CSV/census output. Never renumber them.
-- Setting start-vs-live lifetimes: see `docs/architecture.md` "Setting lifetimes". Users' saved values are never rewritten; removed settings are dropped once via `RemovedSettings` in `Settings.cs`.
+- Census reason numbers in `src/FuckThisCulling/Engine/VisibleReason.cs` and raw GPU reason codes are written to CSV/census output. Never renumber them.
+- Setting start-vs-live lifetimes: see `docs/architecture.md` "Setting lifetimes". Users' saved values are never rewritten; removed settings are dropped once via `RemovedSettings` in `src/FuckThisCulling/Plugin.Settings.cs`.
 
 ## Lifecycle and main-thread performance
 

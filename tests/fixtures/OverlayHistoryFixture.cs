@@ -3,7 +3,7 @@ const string root="@@REPO@@";
 const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");
 var a=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-var historyType=a.GetType("FuckThisCulling.OverlayHistory",true);var inputType=historyType.GetNestedType("Input",flags);var panelType=a.GetType("FuckThisCulling.OverlayPanel",true);
+var historyType=a.GetType("FuckThisCulling.Overlay.OverlayHistory",true);var inputType=historyType.GetNestedType("Input",flags);var panelType=a.GetType("FuckThisCulling.Overlay.OverlayPanel",true);
 var history=Activator.CreateInstance(historyType,true);object input=Activator.CreateInstance(inputType);
 void Put(string n,object v){var field=inputType.GetField(n,flags);field.SetValue(input,Convert.ChangeType(v,field.FieldType));}
 object Call(string n,params object[] args)=>historyType.GetMethod(n,flags).Invoke(history,args);
@@ -91,16 +91,16 @@ string Text(string field)=>(string)panelType.GetField(field,flags).GetValue(pane
 try
 {
     refresh.Invoke(panel,new object[]{history,30.0,"D","fixture","",false});
-    Check(Text("frame").Contains("14.9 ms avg")&&Text("frame").Contains("20.0 peak")&&Text("cpu").Contains("0.494 ms avg")&&Text("cpu").Contains("0.750 peak"),"displayed frame/core CPU means and peaks use 5 seconds, not retained old spikes");
-    Check(Text("writes")=="23 writes"&&Text("hides")=="12 hide"&&Text("reveals")=="12 reveal","displayed activity rates use the recent counter window");
-    Check(Text("health").Contains("0.248 ms/query")&&Text("health").Contains("Age 2.0f")&&Text("health").Contains("Pose-held 33%")&&Text("health").Contains("Busy 17%")&&Text("warning")=="","displayed GPU/age/health/errors also use recent samples");
-    Check(Text("frameScale").Contains("2000")&&Text("cpuScale").Contains("20"),"actual panel graph scales still include the old 30-second spikes");
+    Check(Text("_frame").Contains("14.9 ms avg")&&Text("_frame").Contains("20.0 peak")&&Text("_cpu").Contains("0.494 ms avg")&&Text("_cpu").Contains("0.750 peak"),"displayed frame/core CPU means and peaks use 5 seconds, not retained old spikes");
+    Check(Text("_writes")=="23 writes"&&Text("_hides")=="12 hide"&&Text("_reveals")=="12 reveal","displayed activity rates use the recent counter window");
+    Check(Text("_health").Contains("0.248 ms/query")&&Text("_health").Contains("Age 2.0f")&&Text("_health").Contains("Pose-held 33%")&&Text("_health").Contains("Busy 17%")&&Text("_warning")=="","displayed GPU/age/health/errors also use recent samples");
+    Check(Text("_frameScale").Contains("2000")&&Text("_cpuScale").Contains("20"),"actual panel graph scales still include the old 30-second spikes");
     refresh.Invoke(panel,new object[]{history,30.0,"D","fixture","",true});
-    Check(Text("cpu").Contains("0.494 ms avg")&&Text("health").Contains("Frozen visibility"),"frozen visibility keeps the same recent statistics boundary");
+    Check(Text("_cpu").Contains("0.494 ms avg")&&Text("_health").Contains("Frozen visibility"),"frozen visibility keeps the same recent statistics boundary");
     var paused=Call("Summarize",36.0,5.0);
     Check(Value(paused,"Frames")==0&&Near(Value(paused,"Duration"),0)&&Value(paused,"CpuPeak")==0&&Value(paused,"Writes")==0&&!Bool(paused,"HasAge")&&double.IsNaN(Value(paused,"GpuPerQuery")),"paused/no recent closed bins reports empty statistics, not stale means");
     refresh.Invoke(panel,new object[]{history,36.0,"D","fixture","",false});
-    Check(Text("frame").StartsWith("Collecting")&&Text("cpu").StartsWith("Collecting")&&Text("writes")=="-- writes"&&Text("health").Contains("GPU timing waiting"),"actual panel shows collecting/waiting after recent data expires");
+    Check(Text("_frame").StartsWith("Collecting")&&Text("_cpu").StartsWith("Collecting")&&Text("_writes")=="-- writes"&&Text("_health").Contains("GPU timing waiting"),"actual panel shows collecting/waiting after recent data expires");
 }
 finally{((IDisposable)panel).Dispose();}
 
@@ -112,13 +112,13 @@ Check(Value(Call("Summarize",50.2,5.0),"Frames")==0,"warmup does not expose the 
 Call("Observe",50.25,12.0,input);var warm=Call("Summarize",50.25,5.0);
 Check(Near(Value(warm,"Duration"),.25)&&Value(warm,"Frames")==1&&Near(Value(warm,"FrameMs"),8)&&Near(Value(warm,"CpuMs"),.2)&&Near(Value(warm,"Writes"),4),"initial warmup uses actual available complete duration, not five padded seconds");
 Check(Bool(warm,"GpuEnabled")&&Value(warm,"GpuSamples")==0&&double.IsNaN(Value(warm,"GpuPerQuery")),"enabled but sampleless GPU timing remains missing rather than zero");
-var corner=a.GetType("FuckThisCulling.OverlayCorner");var placement=panelType.GetMethod("Placement",BindingFlags.Static|BindingFlags.NonPublic);
+var corner=a.GetType("FuckThisCulling.Overlay.OverlayCorner");var placement=panelType.GetMethod("Placement",BindingFlags.Static|BindingFlags.NonPublic);
 foreach(var size in new[]{new Vector2Int(800,450),new Vector2Int(1280,720),new Vector2Int(1920,1080),new Vector2Int(3840,2160)})foreach(var c in Enum.GetValues(corner))foreach(float scale in new[]{.65f,1f,1.75f})
 {
     var rect=(Rect)placement.Invoke(null,new object[]{size.x,size.y,scale,c,390});
     Check(rect.xMin>=11.9f&&rect.yMin>=11.9f&&rect.xMax<=size.x-11.9f&&rect.yMax<=size.y-11.9f,"all panel corners/scales fit "+size+" "+c+" "+scale);
 }
-var engineType=a.GetType("FuckThisCulling.VisibilityEngine",true);
+var engineType=a.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
 var engine=System.Runtime.Serialization.FormatterServices.GetUninitializedObject(engineType);
 void Engine(string n,object value)=>engineType.GetField(n,flags).SetValue(engine,value);
 Engine("Suppressed",new int[]{10,20,5});Engine("Eligible",new int[]{20,30,10});

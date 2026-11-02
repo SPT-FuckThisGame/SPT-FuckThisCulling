@@ -5,7 +5,7 @@ const string root="@@REPO@@";
 const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-var et=assembly.GetType("FuckThisCulling.VisibilityEngine",true);var ht=assembly.GetType("FuckThisCulling.Plugin",true);var gt=assembly.GetType("FuckThisCulling.PcGeometryGate",true);
+var et=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine",true);var ht=assembly.GetType("FuckThisCulling.Plugin",true);var gt=assembly.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate",true);
 object Empty(Type t)=>System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t);
 void Set(object o,string n,object v)=>o.GetType().GetField(n,flags).SetValue(o,v);
 object Get(object o,string n)=>o.GetType().GetField(n,flags).GetValue(o);
@@ -38,25 +38,25 @@ object Engine(bool preserve,float threshold,int mask=-1)
     foreach(string n in new[]{"CullLoot","CullMovables","CullWindows","IncludePanes"})Set(host,n,Config(true));
     Set(host,"BoundsScale",Config(1.05f));Set(host,"BoundsPadding",Config(.75f));
     Set(host,"<Mode>k__BackingField",Enum.Parse(assembly.GetType("FuckThisCulling.TestMode",true),"D"));
-    var engine=Empty(et);Set(engine,"host",host);Set(engine,"pc",Activator.CreateInstance(gt,true));engines.Add(engine);
-    foreach(string n in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","coverageAuditEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline"})
+    var engine=Empty(et);Set(engine,"_host",host);Set(engine,"_pc",Activator.CreateInstance(gt,true));engines.Add(engine);
+    foreach(string n in new[]{"_entries","_owned","_desired","_retry","_waiting","_levels","_rendererIndex","_ownerEntries","_scanSeen","_dynamicEntries","_coverageAuditEntries","_dirtyBounds","_freeDynamicEntries","_ownerQueue","_queuedOwners","_retiredOwners","_activationDeadline"})
     {var f=et.GetField(n,flags);f.SetValue(engine,Activator.CreateInstance(f.FieldType));}
     foreach(string n in new[]{"Eligible","InFrustum","Suppressed","AlreadyDisabled"})Set(engine,n,new int[3]);
-    Set(engine,"mask",mask);Set(engine,"registryReady",true);Set(engine,"generation",1);Set(engine,"pendingHead",-1);Set(engine,"pendingTail",-1);
-    Set(engine,"boxes",Array.CreateInstance(et.GetNestedType("Box",BindingFlags.NonPublic),64));Set(engine,"applyQueue",new int[64]);Set(engine,"slots",Array.CreateInstance(et.GetNestedType("Slot",BindingFlags.NonPublic),3));
-    Set(engine,"deltaCache",Activator.CreateInstance(assembly.GetType("FuckThisCulling.VisibilityDeltaCache",true),flags,null,new object[]{64},null));
+    Set(engine,"_mask",mask);Set(engine,"_registryReady",true);Set(engine,"_generation",1);Set(engine,"_pendingHead",-1);Set(engine,"_pendingTail",-1);
+    Set(engine,"_boxes",Array.CreateInstance(et.GetNestedType("Box",BindingFlags.NonPublic),64));Set(engine,"_applyQueue",new int[64]);Set(engine,"_slots",Array.CreateInstance(et.GetNestedType("Slot",BindingFlags.NonPublic),3));
+    Set(engine,"_deltaCache",Activator.CreateInstance(assembly.GetType("FuckThisCulling.Engine.VisibilityDeltaCache",true),flags,null,new object[]{64},null));
     Call(engine,"CaptureShadowPolicy");return engine;
 }
 void Walk(object engine,GameObject node)=>Call(engine,"Walk",node.transform,false);
-int Index(object engine,MeshRenderer r)=>((Dictionary<MeshRenderer,int>)Get(engine,"rendererIndex"))[r];
-object Entry(object engine,int i)=>((System.Collections.IList)Get(engine,"entries"))[i];
-object Group(object engine,Transform parent)=>((System.Collections.IDictionary)Get(engine,"siblingShadowGroups"))[parent];
+int Index(object engine,MeshRenderer r)=>((Dictionary<MeshRenderer,int>)Get(engine,"_rendererIndex"))[r];
+object Entry(object engine,int i)=>((System.Collections.IList)Get(engine,"_entries"))[i];
+object Group(object engine,Transform parent)=>((System.Collections.IDictionary)Get(engine,"_siblingShadowGroups"))[parent];
 bool Drawn(MeshRenderer r)=>r.enabled&&!r.forceRenderingOff;
 // Suppressed by FTC via enabled=false (renderer leaves Unity's scene): no forceRenderingOff write.
 bool Off(MeshRenderer r)=>!r.enabled&&!r.forceRenderingOff;
 // Suppressed via the forceRenderingOff fallback (external enabled writer or no gate).
 bool Forced(MeshRenderer r)=>r.enabled&&r.forceRenderingOff;
-object SiblingState(object engine,MeshRenderer r)=>((System.Collections.IDictionary)Get(engine,"siblingShadowProxies"))[r];
+object SiblingState(object engine,MeshRenderer r)=>((System.Collections.IDictionary)Get(engine,"_siblingShadowProxies"))[r];
 bool OwnedOff(object state)=>(bool)Get(state,"disabledByUs");
 void Counts(object group,int linked,int visible,int preserved,string label)
 {
@@ -78,10 +78,10 @@ try
     Check(UnityEditor.SceneManagement.EditorSceneManager.SaveScene(scene,assetRoot+"/Locations/Fixture.unity"),"temporary Locations scene saved");
     Check(scene.path.Replace('\\','/').Contains("/Locations/"),"real scene path passes production location filter");
     {
-        var engine=Engine(false,0,1<<0);Set(engine,"reservedLayerMask",1<<2);var parent=Node("discovery");
+        var engine=Engine(false,0,1<<0);Set(engine,"_reservedLayerMask",1<<2);var parent=Node("discovery");
         var eligible=Cube("eligible",parent.transform,true);
         var owned=Cube("PC owned",parent.transform,true);var proxy=Cube("PC proxy",parent.transform,true);var lod=Cube("PC shadow LOD",parent.transform,true);
-        var gate=Get(engine,"pc");((HashSet<Renderer>)Get(gate,"Owned")).Add(owned);((HashSet<Renderer>)Get(gate,"Proxies")).Add(proxy);((HashSet<Renderer>)Get(gate,"ShadowLods")).Add(lod);
+        var gate=Get(engine,"_pc");((HashSet<Renderer>)Get(gate,"Owned")).Add(owned);((HashSet<Renderer>)Get(gate,"Proxies")).Add(proxy);((HashSet<Renderer>)Get(gate,"ShadowLods")).Add(lod);
         var disabled=Cube("disabled",parent.transform,true);disabled.enabled=false;
         var inactive=Cube("inactive",parent.transform,true);inactive.gameObject.SetActive(false);
         var forced=Cube("inherited forced",parent.transform,true);forced.forceRenderingOff=true;
@@ -94,7 +94,7 @@ try
         var inheritedBlocked=Cube("active inherited player-block flag",null,true);Call(engine,"Walk",inheritedBlocked.transform,true);
         var wrongScene=Cube("wrong scene",null,true);UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(wrongScene.gameObject,previousScene);
         Walk(engine,wrongScene.gameObject);Walk(engine,parent);Walk(engine,parent);
-        var adopted=(System.Collections.IDictionary)Get(engine,"siblingShadowProxies");
+        var adopted=(System.Collections.IDictionary)Get(engine,"_siblingShadowProxies");
         Check(adopted.Count==1&&adopted.Contains(eligible),"real Walk adopts only eligible standalone proxy once");
         foreach(var rejected in new[]{owned,proxy,lod,disabled,inactive,forced,wrong,reserved,noMesh,noMaterials,nullMaterial,playerProxy,inheritedBlocked,wrongScene})
             Check(!adopted.Contains(rejected),"real Walk rejects "+rejected.name);
@@ -136,10 +136,10 @@ try
         Check((long)Get(engine,"ShadowLodWrites")==writes+4,"retirement restore/detach writes exactly twice per proxy");Repeat(engine,"RetireEntry",ai,"retire");Totals(engine,3,4,3,"retired totals");
         Walk(engine,a.gameObject);int replacement=Index(engine,a);Check(replacement==ai&&!ReferenceEquals(retired,Entry(engine,ai)),"actual AddCandidate replaces retired slot");Counts(ga,2,1,2*size,"re-registered A");
         Check(Drawn(p)&&Drawn(q)&&Off(r),"visible replacement reveals its parent only");writes=(long)Get(engine,"ShadowLodWrites");Walk(engine,a.gameObject);Counts(ga,2,1,2*size,"duplicate registration");Check((long)Get(engine,"ShadowLodWrites")==writes,"duplicate AddCandidate has no proxy writes");
-        Call(engine,"Hide",ai);a.transform.SetParent(pb.transform,true);Set(engine,"coveragePass",(int)Get(engine,"coveragePass")+1);Call(engine,"RefreshDynamicEntry",ai);
+        Call(engine,"Hide",ai);a.transform.SetParent(pb.transform,true);Set(engine,"_coveragePass",(int)Get(engine,"_coveragePass")+1);Call(engine,"RefreshDynamicEntry",ai);
         Counts(ga,1,0,size,"reparent old group");Counts(gb,2,1,2*size,"reparent new group");
         Check(Get(Entry(engine,ai),"parent")==pb.transform&&Off(p)&&Off(q)&&Drawn(r)&&Drawn(a),"actual refresh Detach/Attach migrates hidden renderer and reveals new parent");Totals(engine,3,4,2,"reparent totals");
-        Set(engine,"coveragePass",(int)Get(engine,"coveragePass")+1);writes=(long)Get(engine,"ShadowLodWrites");Call(engine,"RefreshDynamicEntry",ai);Counts(gb,2,1,2*size,"duplicate refresh");Check((long)Get(engine,"ShadowLodWrites")==writes,"unchanged refresh no proxy write");
+        Set(engine,"_coveragePass",(int)Get(engine,"_coveragePass")+1);writes=(long)Get(engine,"ShadowLodWrites");Call(engine,"RefreshDynamicEntry",ai);Counts(gb,2,1,2*size,"duplicate refresh");Check((long)Get(engine,"ShadowLodWrites")==writes,"unchanged refresh no proxy write");
         Call(engine,"Hide",ai);Totals(engine,3,4,3,"all hidden after migration");
         // RestoreAll exactly restores every proxy FTC disabled; a drawn proxy disabled by someone else is never touched.
         u.enabled=false;Call(engine,"RestoreAll");Totals(engine,3,4,0,"RestoreAll");
@@ -148,7 +148,7 @@ try
         writes=(long)Get(engine,"ShadowLodWrites");Call(engine,"RestoreAll");Check((long)Get(engine,"ShadowLodWrites")==writes&&!u.enabled,"duplicate RestoreAll zero writes and external disable preserved");
         // Explicit teardown fallback also covers suppression surviving a partial initialization.
         Call(engine,"SetShadowGroupSuppressed",ga,true);Check(Off(p)&&Off(q),"disabled group suppression before teardown fallback");
-        ((List<int>)Get(engine,"owned")).Clear();Call(engine,"RestoreAll");Check(Drawn(p)&&Drawn(q)&&!u.enabled,"RestoreAll explicit fallback re-enables residual disabled proxies without touching external disable");Totals(engine,3,4,0,"fallback restored");
+        ((List<int>)Get(engine,"_owned")).Clear();Call(engine,"RestoreAll");Check(Drawn(p)&&Drawn(q)&&!u.enabled,"RestoreAll explicit fallback re-enables residual disabled proxies without touching external disable");Totals(engine,3,4,0,"fallback restored");
     }
     {
         var engine=Engine(false,0);var parent=Node("destroyed");var a=Cube("destroyed detail",parent.transform);var p=Cube("destroyed proxy",parent.transform,true);
@@ -169,13 +169,13 @@ try
         long writes=(long)Get(engine,"ShadowLodWrites");Call(engine,"RestoreAll");Check((long)Get(engine,"ShadowLodWrites")==writes&&Drawn(p),"disable: duplicate RestoreAll has zero writes");
         // Explicit sibling-only restoration (partial initialization/failure path) exactly re-enables a disabled proxy.
         Call(engine,"Hide",ai);Check(Off(p),"disable: suppressed before explicit sibling restore");
-        ((List<int>)Get(engine,"owned")).Clear();Call(engine,"RestoreSiblingShadowProxies");Check(Drawn(p)&&!OwnedOff(state),"disable: RestoreSiblingShadowProxies restores enabled=true exactly");
+        ((List<int>)Get(engine,"_owned")).Clear();Call(engine,"RestoreSiblingShadowProxies");Check(Drawn(p)&&!OwnedOff(state),"disable: RestoreSiblingShadowProxies restores enabled=true exactly");
     }
     // A sibling with a known external enabled writer keeps the forceRenderingOff path; its neighbour still disables.
     {
         var engine=Engine(false,0);var parent=Node("external writer");var a=Cube("external detail",parent.transform);
         var guarded=Cube("external guarded proxy",parent.transform,true);var free=Cube("external free proxy",parent.transform,true);
-        ((HashSet<Renderer>)Get(Get(engine,"pc"),"externalEnabledWriters")).Add(guarded);
+        ((HashSet<Renderer>)Get(Get(engine,"_pc"),"_externalEnabledWriters")).Add(guarded);
         Walk(engine,parent);Call(engine,"InitializeShadowLods");int ai=Index(engine,a);var gs=SiblingState(engine,guarded);var fs=SiblingState(engine,free);
         Call(engine,"Hide",ai);Check(Forced(guarded)&&!OwnedOff(gs),"external writer: sibling keeps forceRenderingOff with enabled=true and no disabledByUs");
         Check(Off(free)&&OwnedOff(fs),"external writer: neighbour without writer disables via enabled=false");Repeat(engine,"Hide",ai,"external writer hide");
@@ -184,15 +184,15 @@ try
     }
     // Without a gate the contract falls back to forceRenderingOff and never disables.
     {
-        var engine=Engine(false,0);var gate=Get(engine,"pc");var parent=Node("no gate");var p=Cube("no gate proxy",parent.transform,true);
+        var engine=Engine(false,0);var gate=Get(engine,"_pc");var parent=Node("no gate");var p=Cube("no gate proxy",parent.transform,true);
         try
         {
-            Set(engine,"pc",null);
+            Set(engine,"_pc",null);
             var state=Activator.CreateInstance(et.GetNestedType("ShadowLodState",BindingFlags.NonPublic),true);Set(state,"renderer",p);Set(state,"sibling",true);Set(state,"suppressed",true);
             Call(engine,"WriteShadowLod",state);Check(Forced(p)&&!OwnedOff(state),"no gate: suppression keeps forceRenderingOff, enabled stays true, never disabledByUs");
             Set(state,"suppressed",false);Call(engine,"WriteShadowLod",state);Check(Drawn(p)&&!OwnedOff(state),"no gate: draw clears forceRenderingOff");
         }
-        finally{Set(engine,"pc",gate);}
+        finally{Set(engine,"_pc",gate);}
     }
     // External re-enable while suppressed is relinquished, and rebuild finalization never strands a disabled-by-us sibling.
     {

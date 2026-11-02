@@ -40,7 +40,7 @@ Func<object,double> DoubleGetter(Type t,string name)
 }
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 byte[] baselineImage=System.IO.File.ReadAllBytes(installed),currentImage=System.IO.File.ReadAllBytes(dll);
-var sourceFiles=System.IO.Directory.EnumerateFiles(root+"/src/FuckThisCulling","*.cs",System.IO.SearchOption.TopDirectoryOnly).Concat(System.IO.Directory.EnumerateFiles(root,"*.cs",System.IO.SearchOption.TopDirectoryOnly)).OrderBy(p=>p,StringComparer.Ordinal).ToArray();
+var sourceFiles=System.IO.Directory.EnumerateFiles(root+"/src/FuckThisCulling","*.cs",System.IO.SearchOption.AllDirectories).Where(p=>!p.Replace((char)92,(char)47).Contains("/obj/")&&!p.Replace((char)92,(char)47).Contains("/bin/")).Concat(System.IO.Directory.EnumerateFiles(root,"*.cs",System.IO.SearchOption.TopDirectoryOnly)).OrderBy(p=>p,StringComparer.Ordinal).ToArray();
 Check(sourceFiles.All(p=>System.IO.File.GetLastWriteTimeUtc(p)<=System.IO.File.GetLastWriteTimeUtc(dll)),"build Release after all production source changes");
 var baseline=Assembly.Load(baselineImage);var current=Assembly.Load(currentImage);
 Check(!ReferenceEquals(baseline,current),"byte-loaded assemblies are isolated");
@@ -49,7 +49,7 @@ foreach(var a in new[]{baseline,current})
     var debug=a.GetCustomAttributes(typeof(System.Diagnostics.DebuggableAttribute),false).Cast<System.Diagnostics.DebuggableAttribute>().FirstOrDefault();
     Check(debug==null||!debug.IsJITOptimizerDisabled,"timed image is not JIT-optimization-disabled: "+a.FullName);
 }
-var plugin=current.GetType("FuckThisCulling.Plugin",true);var metrics=current.GetType("FuckThisCulling.RuntimeMetrics",true);var currentEngine=current.GetType("FuckThisCulling.VisibilityEngine",true);
+var plugin=current.GetType("FuckThisCulling.Plugin",true);var metrics=current.GetType("FuckThisCulling.Diagnostics.RuntimeMetrics",true);var currentEngine=current.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
 var active=plugin.GetField("ActiveRuntimeMeasurement",statics);Check(active.GetValue(null)==null,"refuse to disturb another capture in this assembly");
 // Also refuse an active capture in another loaded copy; never overwrite another session's static pointer.
 foreach(var a in AppDomain.CurrentDomain.GetAssemblies()){var f=a.GetType("FuckThisCulling.Plugin")?.GetField("ActiveRuntimeMeasurement",statics);if(f!=null)Check(f.GetValue(null)==null,"no existing capture in loaded "+a.FullName);}
@@ -58,7 +58,7 @@ var stop=(Func<object,string>)Bind(plugin.GetMethod("StopRuntimeMeasurement",sta
 var sample=(Func<int,int,object,double,int>)Bind(plugin.GetMethod("SampleRuntimeMeasurement",statics),typeof(Func<int,int,object,double,int>));
 var observe=(Action<object,int>)Bind(metrics.GetMethod("ObserveFrame",flags),typeof(Action<object,int>));
 var counterType=metrics.GetNestedType("Counter",BindingFlags.NonPublic|BindingFlags.Public);
-long Total(object session,string name)=>((long[])Get(session,"total"))[Convert.ToInt32(Enum.Parse(counterType,name))];
+long Total(object session,string name)=>((long[])Get(session,"_total"))[Convert.ToInt32(Enum.Parse(counterType,name))];
 var generic=AppDomain.CurrentDomain.GetAssemblies().Select(a=>a.GetType("BepInEx.Configuration.ConfigEntry`1")).First(t=>t!=null);
 object Config<T>(T v){var c=Empty(generic.MakeGenericType(typeof(T)));Set(c,"_typedValue",v);return c;}
 string run="@@OUT@@/cpu-runtime-followup-20261027/engine-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fffffff",System.Globalization.CultureInfo.InvariantCulture)+"-"+Guid.NewGuid().ToString("N");
@@ -76,16 +76,16 @@ MeshRenderer Cube(string name)
 object Engine(Assembly a,int capacity,int stable)
 {
     // Resolve types by the arm's own assembly name so a legacy TarkovHiZCulling baseline image can be compared.
-    var ns=a.GetName().Name+".";var et=a.GetType(ns+"VisibilityEngine",true);var host=Empty(a.GetType(ns+"Plugin",true));
+    var ns=a.GetName().Name+".";var et=a.GetType(ns+"Engine.VisibilityEngine",true);var host=Empty(a.GetType(ns+"Plugin",true));
     Set(host,"<Mode>k__BackingField",Enum.Parse(a.GetType(ns+"TestMode"),"D"));
     foreach(string n in new[]{"CullLoot","CullMovables","CullWindows","IncludePanes"})Set(host,n,Config(true));
     Set(host,"KeepShadows",Config(false));Set(host,"CoverJitterCycle",Config(false));Set(host,"StableQueries",Config(stable));Set(host,"BoundsScale",Config(1.05f));Set(host,"BoundsPadding",Config(.75f));Set(host,"HideBudget",Config(256));SetEither(host,"MaxExternalStatusChecksPerFrame","DisabledCheckBudget",Config(32));SetEither(host,"MaxUnownedDynamicRefreshesPerFrame","DynamicRefreshBudget",Config(budget));SetEither(host,"MaxDynamicAuditMilliseconds","DynamicAuditMs",Config(1000f));
     // Baseline images predate this setting; current image explicitly measures the same fast A/B policy.
     var recoveryPolicy=host.GetType().GetField("SlowUnsupportedRecovery",flags);if(recoveryPolicy!=null)recoveryPolicy.SetValue(host,Config(false));
-    var e=Empty(et);engines.Add(e);Set(e,"host",host);Set(e,"pc",Activator.CreateInstance(a.GetType(ns+"PcGeometryGate"),true));Set(e,"mask",-1);Set(e,"registryReady",true);Set(e,"generation",1);Set(e,"pendingHead",-1);Set(e,"pendingTail",-1);Set(e,"budgetFrame",-1);Set(e,"coverageFrame",-1);
-    foreach(string n in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","coverageAuditEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline"}){var f=et.GetField(n,flags);if(f!=null)f.SetValue(e,Activator.CreateInstance(f.FieldType));}
+    var e=Empty(et);engines.Add(e);Set(e,"_host",host);Set(e,"_pc",Activator.CreateInstance(a.GetType(ns+"PerfectCulling.PcGeometryGate"),true));Set(e,"_mask",-1);Set(e,"_registryReady",true);Set(e,"_generation",1);Set(e,"_pendingHead",-1);Set(e,"_pendingTail",-1);Set(e,"_budgetFrame",-1);Set(e,"_coverageFrame",-1);
+    foreach(string n in new[]{"_entries","_owned","_desired","_retry","_waiting","_levels","_rendererIndex","_ownerEntries","_scanSeen","_dynamicEntries","_coverageAuditEntries","_dirtyBounds","_freeDynamicEntries","_ownerQueue","_queuedOwners","_retiredOwners","_activationDeadline"}){var f=et.GetField(n,flags);if(f!=null)f.SetValue(e,Activator.CreateInstance(f.FieldType));}
     foreach(string n in new[]{"Eligible","InFrustum","Suppressed","AlreadyDisabled"})Set(e,n,new int[3]);
-    Set(e,"boxes",Array.CreateInstance(et.GetNestedType("Box",BindingFlags.NonPublic),capacity));Set(e,"applyQueue",new int[capacity]);Set(e,"slots",Array.CreateInstance(et.GetNestedType("Slot",BindingFlags.NonPublic),3));Set(e,"deltaCache",Activator.CreateInstance(a.GetType(ns+"VisibilityDeltaCache"),flags,null,new object[]{capacity},null));return e;
+    Set(e,"_boxes",Array.CreateInstance(et.GetNestedType("Box",BindingFlags.NonPublic),capacity));Set(e,"_applyQueue",new int[capacity]);Set(e,"_slots",Array.CreateInstance(et.GetNestedType("Slot",BindingFlags.NonPublic),3));Set(e,"_deltaCache",Activator.CreateInstance(a.GetType(ns+"Engine.VisibilityDeltaCache"),flags,null,new object[]{capacity},null));return e;
 }
 void Register(object e,MeshRenderer r)=>Call(e,"AddCandidate",r,r.GetComponent<MeshFilter>(),r.sharedMaterials);
 void Release(object e){Call(e,"RestoreAll");engines.Remove(e);}
@@ -107,7 +107,7 @@ try
     string[] offTrace=null;
     for(int enabled=0;enabled<2;enabled++)
     {
-        var e=Engine(current,4,2);Register(e,detail);var entries=(System.Collections.IList)Get(e,"entries");var entry=entries[0];var gate=Get(e,"pc");
+        var e=Engine(current,4,2);Register(e,detail);var entries=(System.Collections.IList)Get(e,"_entries");var entry=entries[0];var gate=Get(e,"_pc");
         // Match ShadowPolicyCpuFixture's post-discovery group pattern; no PC worker/static mutation.
         var group=Activator.CreateInstance(gate.GetType().GetNestedType("ShadowLodGroup",BindingFlags.NonPublic),true);((HashSet<Renderer>)Get(group,"Details")).Add(detail);((HashSet<Renderer>)Get(group,"Shadows")).Add(shadow);((System.Collections.IList)Get(gate,"ShadowGroups")).Add(group);Call(e,"InitializeShadowLods");
         var consume=(Action<object,uint[],bool>)Bind(currentEngine.GetMethod("ConsumeData",flags),typeof(Action<object,uint[],bool>));var pump=(Action<object,bool>)Bind(currentEngine.GetMethod("PumpSuppression",flags),typeof(Action<object,bool>));
@@ -115,19 +115,19 @@ try
         if(enabled!=0){ownedCapture=start(run+"/core-on.csv",provenance+";scope=core actual consumer/confirmation/queue/shadow",null);session=ownedCapture;}
         void Event(string step)
         {
-            string state=string.Join(",",detail.forceRenderingOff?1:0,(!shadow.enabled||shadow.forceRenderingOff)?1:0,(bool)Get(entry,"owned")?1:0,Get(e,"pendingCount"),((List<int>)Get(e,"waiting")).Count,((List<int>)Get(e,"desired")).Count,Get(e,"HideTransitions"),Get(e,"RestoreTransitions"),Get(e,"StateWrites"));trace.Add(step+":"+state);coreEvents.AppendLine(enabled+","+step+","+state);
+            string state=string.Join(",",detail.forceRenderingOff?1:0,(!shadow.enabled||shadow.forceRenderingOff)?1:0,(bool)Get(entry,"owned")?1:0,Get(e,"_pendingCount"),((List<int>)Get(e,"_waiting")).Count,((List<int>)Get(e,"_desired")).Count,Get(e,"HideTransitions"),Get(e,"RestoreTransitions"),Get(e,"StateWrites"));trace.Add(step+":"+state);coreEvents.AppendLine(enabled+","+step+","+state);
         }
         void Packet(uint lane,bool stall)
         {
             // Exhaust only the APPLY budget, not confirmation admissions, to observe a real queued hide.
-            Set(e,"budgetFrame",Time.frameCount);Set(e,"hideAttempts",stall?256:0);Set(e,"confirmationAdmissions",0);data[4]=lane;consume(e,data,false);
+            Set(e,"_budgetFrame",Time.frameCount);Set(e,"_hideAttempts",stall?256:0);Set(e,"_confirmationAdmissions",0);data[4]=lane;consume(e,data,false);
         }
         Packet(0,false);Event("visible");Check(!detail.forceRenderingOff,"initial visible renderer");
         Packet(1,true);Event("confirmation-one");Check((bool)Get(entry,"waiting")&&!(bool)Get(entry,"admitted")&&!detail.forceRenderingOff,"first sample must wait");
         Packet(1,true);queued++;admissions++;Event("queued-cancel-target");Check((bool)Get(entry,"pending")&&!detail.forceRenderingOff,"second sample queues without native write when apply budget exhausted");
         Packet(0,true);cancelled++;Event("cancelled-visible");Check(!(bool)Get(entry,"pending")&&!(bool)Get(entry,"desired")&&!detail.forceRenderingOff,"visible packet cancels queued hide without ownership");
         Packet(1,true);Packet(1,true);queued++;admissions++;Event("queued-apply-target");
-        int queuedFrame=Time.frameCount;const int configuredAge=7;if(session!=null)observe(session,queuedFrame+configuredAge);Set(e,"hideAttempts",0);pump(e,false);dequeued++;applied++;ageSum+=configuredAge;Event("native-hide");
+        int queuedFrame=Time.frameCount;const int configuredAge=7;if(session!=null)observe(session,queuedFrame+configuredAge);Set(e,"_hideAttempts",0);pump(e,false);dequeued++;applied++;ageSum+=configuredAge;Event("native-hide");
         // ObserveFrame supplies deliberately configured age metadata only; Unity does not advance.
         // These 7/3-frame age assertions are not measured latency or a claim about real frame cadence.
         // Fixture gate has no Owned/details membership (detail is only in the shadow group) so the detail keeps forceRenderingOff;
@@ -135,16 +135,16 @@ try
         Check(detail.forceRenderingOff&&detail.enabled&&!shadow.enabled&&!shadow.forceRenderingOff&&(bool)Get(entry,"owned"),"actual Pump writes detail (forceRenderingOff) and linked shadow (enabled=false) only after confirmation and dequeue");
         // RestoreAll preserves desired proof; Pump itself must count and perform the desired requeue.
         Call(e,"RestoreAll");Event("restore-all");Check(!detail.forceRenderingOff&&detail.enabled&&shadow.enabled&&!shadow.forceRenderingOff,"restore-all reveals native flags (detail forceRenderingOff cleared, shadow enabled restored)");
-        int desiredBefore=((List<int>)Get(e,"desired")).Count;Check(desiredBefore==1,"desired membership retained for real reapply");
+        int desiredBefore=((List<int>)Get(e,"_desired")).Count;Check(desiredBefore==1,"desired membership retained for real reapply");
         long visits=session==null?0:Total(session,"DesiredRequeueVisits"),passes=session==null?0:Total(session,"DesiredRequeuePasses");
-        if(session!=null)observe(session,queuedFrame+10);Set(e,"hideAttempts",256);pump(e,false);queued++;Event("desired-requeued");Check((bool)Get(entry,"pending")&&!detail.forceRenderingOff,"Pump requeues desired proof with no direct QueueHide call");
+        if(session!=null)observe(session,queuedFrame+10);Set(e,"_hideAttempts",256);pump(e,false);queued++;Event("desired-requeued");Check((bool)Get(entry,"pending")&&!detail.forceRenderingOff,"Pump requeues desired proof with no direct QueueHide call");
         if(session!=null)Check(Total(session,"DesiredRequeueVisits")-visits==desiredBefore&&Total(session,"DesiredRequeuePasses")-passes==1,"desired requeue counters equal observed list visit/pass");
-        if(session!=null)observe(session,queuedFrame+13);Set(e,"hideAttempts",0);pump(e,false);dequeued++;applied++;ageSum+=3;Event("desired-native-hide");
+        if(session!=null)observe(session,queuedFrame+13);Set(e,"_hideAttempts",0);pump(e,false);dequeued++;applied++;ageSum+=3;Event("desired-native-hide");
         Packet(0,false);Event("visible-restored");Check(!detail.forceRenderingOff&&detail.enabled&&shadow.enabled&&!shadow.forceRenderingOff&&!(bool)Get(entry,"owned"),"visible packed lane restores detail and shadow immediately");
         Check((long)Get(e,"HideTransitions")==applied&&(long)Get(e,"RestoreTransitions")==applied,"native ownership events independently conserve hide/restore");
         if(session!=null)
         {
-            Check(Total(session,"HideQueued")==queued&&Total(session,"HideCancelled")==cancelled&&Total(session,"HideDequeued")==dequeued&&queued==cancelled+dequeued+(int)Get(e,"pendingCount"),"queue event conservation from observed enqueue/cancel/dequeue states");
+            Check(Total(session,"HideQueued")==queued&&Total(session,"HideCancelled")==cancelled&&Total(session,"HideDequeued")==dequeued&&queued==cancelled+dequeued+(int)Get(e,"_pendingCount"),"queue event conservation from observed enqueue/cancel/dequeue states");
             Check(Total(session,"HideApplied")==applied&&Total(session,"HideInvalidDequeued")==0,"successful native writes equal applied counters");
             Check(Total(session,"QueueAdmissionAgeFrames")==ageSum&&Total(session,"QueueApplicationAgeFrames")==ageSum&&Total(session,"QueueAdmissionAgeSamples")==dequeued&&Total(session,"QueueApplicationAgeSamples")==applied&&Total(session,"QueueAgeUnknown")==0,"configured 7/3 frame ages count at actual Pump admission/application");
             Check(Total(session,"ConfirmationAdmissions")==admissions&&Total(session,"ProofAdmissionAgeSamples")==admissions&&Total(session,"ProofAdmissionAgeFrames")==0&&Total(session,"ProofAdmissionAgeUnknown")==0,"actual confirmations have two paused-Editor zero-frame proofs, not fabricated live-frame latency");
@@ -160,12 +160,12 @@ try
     var body=world[6].gameObject.AddComponent<Rigidbody>();body.isKinematic=true;body.useGravity=false;world[7].gameObject.AddComponent<Animator>();
     string[] arms={"installed-baseline","current-off","current-on"};
     var auditAssemblies=new[]{baseline,current,current};var refresh=new Action<object>[3];var resetFrame=new Action<object,int>[3];var auditMs=new Func<object,double>[3];
-    for(int arm=0;arm<3;arm++){var et=auditAssemblies[arm].GetType(auditAssemblies[arm].GetName().Name+".VisibilityEngine",true);refresh[arm]=(Action<object>)Bind(et.GetMethod("RefreshCoverage",flags),typeof(Action<object>));resetFrame[arm]=IntSetter(et,"coverageFrame");auditMs[arm]=DoubleGetter(et,"coverageAuditMs");}
+    for(int arm=0;arm<3;arm++){var et=auditAssemblies[arm].GetType(auditAssemblies[arm].GetName().Name+".Engine.VisibilityEngine",true);refresh[arm]=(Action<object>)Bind(et.GetMethod("RefreshCoverage",flags),typeof(Action<object>));resetFrame[arm]=IntSetter(et,"_coverageFrame");auditMs[arm]=DoubleGetter(et,"_coverageAuditMs");}
     // Untimed scope controls use actual eligibility/native pending validation, never counter injection.
     {
         var inactive=Cube("scoped inactive");var accepted=Cube("scoped accepted");var e=Engine(current,4,1);
         foreach(var r in new[]{world[6],world[7],inactive,accepted})Register(e,r);
-        inactive.gameObject.SetActive(false);var entries=(System.Collections.IList)Get(e,"entries");
+        inactive.gameObject.SetActive(false);var entries=(System.Collections.IList)Get(e,"_entries");
         Check(ReferenceEquals(Get(entries[0],"body"),body)&&ReferenceEquals(Get(entries[1],"animator"),world[7].GetComponent<Animator>())&&!inactive.gameObject.activeInHierarchy,"scoped reasons derive from real Rigidbody/Animator/inactive native fixture objects");
         string[] scopedNames=Enum.GetNames(counterType).Where(n=>n.StartsWith("BackgroundAudit",StringComparison.Ordinal)).ToArray();
         long ExpectedScoped(string name)=>name=="BackgroundAuditEligibilityCoverage"||name=="BackgroundAuditCoverageUnknownDriver"?2:name=="BackgroundAuditEligibilityInactive"||name=="BackgroundAuditEligibilityAccepted"?1:0;
@@ -181,7 +181,7 @@ try
         {
             long deferredBefore=Total(session,"AuditColdDeferred");
             resetFrame[1](e,-1);refresh[1](e);
-            Check(!(bool)Get(e,"invalid")&&(int)Get(e,"CoverageAuditChecks")==4&&(int)Get(e,"CoverageAuditCheapChecks")==3&&(int)Get(e,"CoverageAuditBoundsReads")==1,"real scoped RefreshCoverage visits two unknown drivers, one inactive and one accepted cold renderer");
+            Check(!(bool)Get(e,"_invalid")&&(int)Get(e,"CoverageAuditChecks")==4&&(int)Get(e,"CoverageAuditCheapChecks")==3&&(int)Get(e,"CoverageAuditBoundsReads")==1,"real scoped RefreshCoverage visits two unknown drivers, one inactive and one accepted cold renderer");
             Check(Total(session,"AuditVisits")==batch*4&&Total(session,"AuditColdVisits")==batch*4&&Total(session,"AuditActiveProofVisits")==0,"scoped control batches are entirely cold native fixture visits");
             Check(Total(session,"AuditColdDeferred")-deferredBefore==(batch==1?0:2),"only the second background visit defers the two native unknown drivers");
             foreach(string name in scopedNames)Check(Total(session,name)==batch*ExpectedScoped(name)-(name=="BackgroundAuditEligibilityCoverage"||name=="BackgroundAuditCoverageUnknownDriver"?Total(session,"AuditColdDeferred"):0),"background reasons count actual full evaluations, not deferred cheap visits: "+name);
@@ -199,7 +199,7 @@ try
             int arm=(round+order)%3;string label=arms[arm];var a=auditAssemblies[arm];
             for(int i=0;i<count;i++){world[i].enabled=true;world[i].forceRenderingOff=false;world[i].transform.position=positions[i];world[i].ResetBounds();world[i].ResetLocalBounds();}
             var e=Engine(a,count,1);for(int i=0;i<count;i++)Register(e,world[i]);
-            var entries=(System.Collections.IList)Get(e,"entries");var boxes=(Array)Get(e,"boxes");var versions=new int[count];for(int i=0;i<count;i++)versions[i]=(int)Get(entries[i],"version");
+            var entries=(System.Collections.IList)Get(e,"_entries");var boxes=(Array)Get(e,"_boxes");var versions=new int[count];for(int i=0;i<count;i++)versions[i]=(int)Get(entries[i],"version");
             Check((uint)Get(boxes.GetValue(6),"valid")==0&&(uint)Get(boxes.GetValue(7),"valid")==0,"unknown Rigidbody and Animator are natively ineligible before packet admission");
             var packet=new uint[4+(count+3)/4];packet[4]=1u|1u<<8;
             var consume=(Action<object,uint[],bool>)Bind(e.GetType().GetMethod("ConsumeData",flags),typeof(Action<object,uint[],bool>));consume(e,packet,false);
@@ -229,11 +229,11 @@ try
                 double elapsed=(System.Diagnostics.Stopwatch.GetTimestamp()-started)*(1000.0/System.Diagnostics.Stopwatch.Frequency);
                 gc0=GC.CollectionCount(0)-gc0;gc1=GC.CollectionCount(1)-gc1;gc2=GC.CollectionCount(2)-gc2;
                 double phase=auditMs[arm](e);envelopeSum+=elapsed;phaseSum+=phase;gcSum0+=gc0;gcSum1+=gc1;gcSum2+=gc2;
-                Check(!(bool)Get(e,"invalid")&&(int)Get(e,"CoverageAuditChecks")==budget,label+" fixed visit count; nonbinding ceiling must not truncate");
+                Check(!(bool)Get(e,"_invalid")&&(int)Get(e,"CoverageAuditChecks")==budget,label+" fixed visit count; nonbinding ceiling must not truncate");
                 Check((int)Get(e,"CoverageAuditCheapChecks")==cheap&&(int)Get(e,"CoverageAuditBoundsReads")==budget-cheap,label+" native cheap/bounds visit oracle");
                 Check((long)Get(e,"CoverageInvalidations")==invalidations&&(long)Get(e,"CoverageRestorations")==restorations,label+" actual invalidation/restoration outcomes");
                 for(int i=0;i<count;i++)Check((int)Get(entries[i],"version")==versions[i]&&(bool)Get(entries[i],"owned")==expectedOwned[i]&&world[i].forceRenderingOff==expectedOwned[i]&&(uint)Get(boxes.GetValue(i),"valid")==expectedValid[i],label+" exact renderer/version/validity oracle at "+frame+"/"+i);
-                string state=string.Join(";",invalidations,restorations,Get(e,"refreshCursor"),Get(e,"StateWrites"),Get(e,"HideTransitions"),Get(e,"RestoreTransitions"),string.Join("",Enumerable.Range(0,8).Select(i=>world[i].forceRenderingOff?"1":"0")));trace.Add(state);
+                string state=string.Join(";",invalidations,restorations,Get(e,"_refreshCursor"),Get(e,"StateWrites"),Get(e,"HideTransitions"),Get(e,"RestoreTransitions"),string.Join("",Enumerable.Range(0,8).Select(i=>world[i].forceRenderingOff?"1":"0")));trace.Add(state);
                 auditFrames.AppendLine(string.Join(",",round,round<warmupRounds?1:0,order,label,frame,N(elapsed),N(phase),budget,cheap,budget-cheap,invalidations,restorations,gc0,gc1,gc2,state));
             }
             Check(invalidations==4&&restorations==1&&world[1].forceRenderingOff,"out-of-proof move/custom bounds/disable/re-enable rebuild; within-proof move retains native ownership");

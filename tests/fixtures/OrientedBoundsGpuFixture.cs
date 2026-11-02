@@ -7,7 +7,7 @@ var bundle=AssetBundle.LoadFromFile("@@ASSETS@@/fuckthisculling");if(bundle==nul
 var shader=bundle.LoadAsset<ComputeShader>("Assets/Editor/FuckThisCullingBuild/Visibility.compute");
 if(shader==null){bundle.Unload(true);throw new Exception("Packaged compute unavailable");}
 const int size=128,caseCount=10,expectedCallbacks=90,expectedChecks=382;
-var engine=assembly.GetType("FuckThisCulling.VisibilityEngine");var boxType=engine.GetNestedType("Box",BindingFlags.NonPublic);
+var engine=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine");var boxType=engine.GetNestedType("Box",BindingFlags.NonPublic);
 var axesType=engine.GetNestedType("BoxAxes",BindingFlags.NonPublic);
 var buffers=new List<ComputeBuffer>();var textures=new List<Texture2D>();var targets=new List<RenderTexture>();var failures=new List<string>();
 var samples=new Dictionary<string,uint[]>();var labels=new string[caseCount];var expectedRects=new Vector4[caseCount,2];var expectedDepths=new float[caseCount,2];

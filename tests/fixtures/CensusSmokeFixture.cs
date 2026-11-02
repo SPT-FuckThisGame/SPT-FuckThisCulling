@@ -7,8 +7,8 @@ Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
 var hostType=assembly.GetType("FuckThisCulling.Plugin",true);
-var engineType=assembly.GetType("FuckThisCulling.VisibilityEngine",true);
-var gateType=assembly.GetType("FuckThisCulling.PcGeometryGate",true);
+var engineType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
+var gateType=assembly.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate",true);
 var slotType=engineType.GetNestedType("Slot",BindingFlags.NonPublic);
 var boxType=engineType.GetNestedType("Box",BindingFlags.NonPublic);
 object Empty(Type type)=>System.Runtime.Serialization.FormatterServices.GetUninitializedObject(type);
@@ -108,32 +108,32 @@ try
     Set(host,"StableQueries",Config(8));Set(host,"CoverJitterCycle",Config(false));
     foreach(string name in new[]{"IncludePanes","CullLoot","CullMovables","CullWindows","KeepShadows"})Set(host,name,Config(true));
     Set(host,"PreservedShadowMinDiameter",Config(2f));
-    Set(engine,"host",host);Set(engine,"pc",gate);Set(engine,"mask",-1);
+    Set(engine,"_host",host);Set(engine,"_pc",gate);Set(engine,"_mask",-1);
     Call(engine,"CaptureShadowPolicy");
-    foreach(string name in new[]{"entries","rendererIndex","freeDynamicEntries"})
+    foreach(string name in new[]{"_entries","_rendererIndex","_freeDynamicEntries"})
     {
         var field=engineType.GetField(name,flags);field.SetValue(engine,Activator.CreateInstance(field.FieldType));
     }
-    Set(engine,"boxScale",1.05f);Set(engine,"boxPadding",.75f);Set(engine,"staticBoxPadding",-1f);
+    Set(engine,"_boxScale",1.05f);Set(engine,"_boxPadding",.75f);Set(engine,"_staticBoxPadding",-1f);
     var cameraObject=new GameObject("HiZ census smoke disabled camera");objects.Add(cameraObject);
     var camera=cameraObject.AddComponent<Camera>();camera.enabled=false;camera.transform.position=new Vector3(30000,10000,-10);
-    camera.nearClipPlane=.1f;camera.farClipPlane=100;Set(engine,"camera",camera);
-    Set(host,"camera",camera);Set(host,"hiZSetting",Config(true));
+    camera.nearClipPlane=.1f;camera.farClipPlane=100;Set(engine,"_camera",camera);
+    Set(host,"_camera",camera);Set(host,"_hiZSetting",Config(true));
     var hashMethod=engineType.GetMethod("CensusConfigSha256",BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic);
     var policyMethod=engineType.GetMethod("CensusPolicy",BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic);
     Check(hashMethod!=null&&policyMethod!=null,"shared static census hash/policy entrypoints exist");
     string dConfigHash=(string)hashMethod.Invoke(null,new object[]{host});
     string dFullPolicy=(string)policyMethod.Invoke(null,new object[]{host});
-    Set(host,"hiZSetting",Config(false));
+    Set(host,"_hiZSetting",Config(false));
     Set(host,"<Mode>k__BackingField",Enum.Parse(assembly.GetType("FuckThisCulling.TestMode",true),"A"));
     Check((string)hashMethod.Invoke(null,new object[]{host})==dConfigHash,"configuration hash excludes A/D enable/mode state");
     Check((string)policyMethod.Invoke(null,new object[]{host})!=dFullPolicy,"full census policy retains enable-state provenance");
     Set(host,"StableQueries",Config(9));
     Check((string)hashMethod.Invoke(null,new object[]{host})!=dConfigHash,"configuration hash changes when rendering policy changes");
-    Set(host,"StableQueries",Config(8));Set(host,"hiZSetting",Config(true));
+    Set(host,"StableQueries",Config(8));Set(host,"_hiZSetting",Config(true));
     Set(host,"<Mode>k__BackingField",Enum.Parse(assembly.GetType("FuckThisCulling.TestMode",true),"D"));
     Check((string)hashMethod.Invoke(null,new object[]{host})==dConfigHash,"restoring settings restores the shared configuration hash");
-    var entries=(System.Collections.IList)Get(engine,"entries");var index=(System.Collections.IDictionary)Get(engine,"rendererIndex");
+    var entries=(System.Collections.IList)Get(engine,"_entries");var index=(System.Collections.IDictionary)Get(engine,"_rendererIndex");
     // Reuse a loaded map scene without saving, loading or modifying scene assets.
     // A plain Editor scene still exercises real group initialization via reflected membership.
     var mapScene=default(UnityEngine.SceneManagement.Scene);
@@ -185,7 +185,7 @@ try
     {
         // No loaded /Locations/ scene: seed exactly the production collector's state shape.
         // This fallback does not claim to cover the collector's scene eligibility predicate.
-        var field=engineType.GetField("siblingShadowProxies",flags);
+        var field=engineType.GetField("_siblingShadowProxies",flags);
         var membership=(System.Collections.IDictionary)Activator.CreateInstance(field.FieldType);
         var stateType=engineType.GetNestedType("ShadowLodState",BindingFlags.NonPublic);
         foreach(var renderer in siblingProxies)
@@ -195,7 +195,7 @@ try
         }
         field.SetValue(engine,membership);
     }
-    var siblingMembership=(System.Collections.IDictionary)Get(engine,"siblingShadowProxies");
+    var siblingMembership=(System.Collections.IDictionary)Get(engine,"_siblingShadowProxies");
     Check(siblingMembership!=null&&siblingMembership.Count==2,"exactly two sibling proxies recognized by "+(collectedSiblings?"runtime collector":"reflected membership fallback"));
     Call(engine,"InitializeShadowLods");
     Check((int)Get(engine,"SiblingShadowGroups")==2&&(int)Get(engine,"SiblingShadowProxies")==2&&(int)Get(engine,"SiblingShadowSuppressed")==1,"runtime initialization reports two sibling groups/proxies and one suppressed");
@@ -229,12 +229,12 @@ try
         Set(box,"center",renderers[i].bounds.center);Set(box,"extent",new Vector3(2,3,4));Set(box,"valid",1u);Set(box,"tag",37u|(i==0?1024u:0u));
         boxes.SetValue(box,i);
     }
-    Set(engine,"boxes",boxes);
+    Set(engine,"_boxes",boxes);
     // Synthetic geometry-selection flags exercise census provenance, not GPU projection.
-    Set(engine,"orientedBounds",true);Set(entries[0],"orientedBox",true);
-    var handoffOutcomes=(System.Collections.IDictionary)Get(gate,"handoffOutcomes");
+    Set(engine,"_orientedBounds",true);Set(entries[0],"orientedBox",true);
+    var handoffOutcomes=(System.Collections.IDictionary)Get(gate,"_handoffOutcomes");
     handoffOutcomes.Add(renderers[0],"claimed");
-    Set(engine,"confirmationClock",5L);Set(entries[0],"waiting",true);Set(entries[0],"confirmationDeadline",12L);Set(entries[0],"censusProofStartFrame",Time.frameCount);
+    Set(engine,"_confirmationClock",5L);Set(entries[0],"waiting",true);Set(entries[0],"confirmationDeadline",12L);Set(entries[0],"censusProofStartFrame",Time.frameCount);
     var query=Activator.CreateInstance(slotType,true);const int token=73;
     Set(query,"token",token);Set(query,"frame",Time.frameCount);Set(query,"position",camera.transform.position);Set(query,"rotation",camera.transform.rotation);
     Set(query,"queryProjection",camera.projectionMatrix);Set(query,"entryVersions",Enumerable.Repeat(1,entries.Count).ToArray());
@@ -242,8 +242,8 @@ try
     // Synthetic packed lanes, not GPU evidence. The actual matrix helper captures the real camera projection.
     var packet=new uint[4+(entries.Count+3)/4];packet[4]=0x03020100u;packet[5]=0x00030201u;Set(query,"data",packet);
     Call(engine,"CensusQueryMatrix",query,camera.worldToCameraMatrix);
-    var slots=Array.CreateInstance(slotType,3);slots.SetValue(query,0);Set(engine,"slots",slots);Set(engine,"retained",query);
-    Set(engine,"admissionToken",token);Set(engine,"<Frozen>k__BackingField",true);Set(engine,"<FrozenToken>k__BackingField",token);Set(engine,"<FrozenFrame>k__BackingField",Time.frameCount);
+    var slots=Array.CreateInstance(slotType,3);slots.SetValue(query,0);Set(engine,"_slots",slots);Set(engine,"_retained",query);
+    Set(engine,"_admissionToken",token);Set(engine,"<Frozen>k__BackingField",true);Set(engine,"<FrozenToken>k__BackingField",token);Set(engine,"<FrozenFrame>k__BackingField",Time.frameCount);
     // Snapshot every existing scene renderer as well as all ten fixture renderers.
     var before=Resources.FindObjectsOfTypeAll<Renderer>().Where(r=>r!=null&&r.gameObject.scene.IsValid()&&r.gameObject.scene.isLoaded)
         .Select(r=>new{Renderer=r,Enabled=r.enabled,Forced=r.forceRenderingOff,Shadow=r.shadowCastingMode}).ToArray();

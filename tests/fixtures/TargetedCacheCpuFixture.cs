@@ -2,7 +2,7 @@
 const string root="@@REPO@@";
 const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-var type=assembly.GetType("FuckThisCulling.VisibilityDeltaCache",true);
+var type=assembly.GetType("FuckThisCulling.Engine.VisibilityDeltaCache",true);
 int checks=0;void Check(bool ok,string why){checks++;if(!ok)throw new Exception("Targeted cache fixture: "+why);}
 object Call(object c,string method,params object[] args)=>type.GetMethod(method,flags).Invoke(c,args);
 int Value(object c,string property)=>(int)type.GetProperty(property,flags).GetValue(c);

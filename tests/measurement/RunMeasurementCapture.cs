@@ -34,7 +34,7 @@ double duration=args.ContainsKey("durationSeconds")?Convert.ToDouble(args["durat
 double warmup=args.ContainsKey("warmupSeconds")?Convert.ToDouble(args["warmupSeconds"],System.Globalization.CultureInfo.InvariantCulture):5;
 if(double.IsNaN(duration)||double.IsInfinity(duration)||duration<=0||duration>120||double.IsNaN(warmup)||double.IsInfinity(warmup)||warmup<0||warmup>30)throw new ArgumentException("durationSeconds: (0,120]; warmupSeconds: [0,30]");
 if(args.ContainsKey("metrics")&&!(bool)args["metrics"])throw new NotSupportedException("metrics=false prerequisite: supported Benchmark arm that retains legacy frame/local measurements without StartRuntimeMeasurement; existing Toggle always starts recorders. No fake recorder-off result.");
-var type=plugin.GetType();var benchmark=type.GetField("benchmark",flags).GetValue(plugin);var bt=benchmark.GetType();
+var type=plugin.GetType();var benchmark=type.GetField("_benchmark",flags).GetValue(plugin);var bt=benchmark.GetType();
 var active=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),benchmark,bt.GetProperty("Active",flags).GetGetMethod(true));
 var toggle=(Action)Delegate.CreateDelegate(typeof(Action),benchmark,bt.GetMethod("Toggle",flags));
 var stopWithReason=(Action<string>)Delegate.CreateDelegate(typeof(Action<string>),benchmark,bt.GetMethod("Stop",flags));
@@ -45,15 +45,15 @@ var argument=System.Linq.Expressions.Expression.Parameter(typeof(int),"mode");
 var setMode=System.Linq.Expressions.Expression.Lambda<Action<int>>(System.Linq.Expressions.Expression.Call(System.Linq.Expressions.Expression.Constant(plugin,type),modeMethod,System.Linq.Expressions.Expression.Convert(argument,enumType)),argument).Compile();
 var hostExpression=System.Linq.Expressions.Expression.Constant(plugin,type);
 var readMode=System.Linq.Expressions.Expression.Lambda<Func<int>>(System.Linq.Expressions.Expression.Convert(System.Linq.Expressions.Expression.Property(hostExpression,type.GetProperty("Mode",flags)),typeof(int))).Compile();
-var engineField=type.GetField("engine",flags);var engineExpression=System.Linq.Expressions.Expression.Field(hostExpression,engineField);
+var engineField=type.GetField("_engine",flags);var engineExpression=System.Linq.Expressions.Expression.Field(hostExpression,engineField);
 var readEngine=System.Linq.Expressions.Expression.Lambda<Func<object>>(System.Linq.Expressions.Expression.Convert(engineExpression,typeof(object))).Compile();
 var invalidProperty=engineField.FieldType.GetProperty("Invalid",flags);
 var engineInvalid=System.Linq.Expressions.Expression.Lambda<Func<bool>>(System.Linq.Expressions.Expression.AndAlso(System.Linq.Expressions.Expression.NotEqual(engineExpression,System.Linq.Expressions.Expression.Constant(null,engineField.FieldType)),System.Linq.Expressions.Expression.Property(engineExpression,invalidProperty))).Compile();
-var countField=bt.GetField("count",flags);
+var countField=bt.GetField("_count",flags);
 var readCount=System.Linq.Expressions.Expression.Lambda<Func<int>>(System.Linq.Expressions.Expression.Field(System.Linq.Expressions.Expression.Constant(benchmark,bt),countField)).Compile();
 var config=type.BaseType.GetProperty("Config",flags).GetValue(plugin,null);var saveProperty=config.GetType().GetProperty("SaveOnConfigSet");
 if((bool)saveProperty.GetValue(config,null))throw new InvalidOperationException("Loader Config.SaveOnConfigSet must already be false");
-var names=new[]{"overlaySetting","debugSetting","GpuTimers"};
+var names=new[]{"_overlaySetting","_debugSetting","GpuTimers"};
 var entries=new object[names.Length];var properties=new PropertyInfo[names.Length];var originals=new object[names.Length];
 for(int i=0;i<names.Length;i++){entries[i]=type.GetField(names[i],flags).GetValue(plugin);properties[i]=entries[i].GetType().GetProperty("Value");originals[i]=properties[i].GetValue(entries[i],null);}
 if((bool)originals[1])throw new InvalidOperationException("Installed runtime policy must already disable geometry-visibility debug; runner does not override that policy");
@@ -76,7 +76,7 @@ metadata.AppendLine("snapshot.path="+root+"/installed-config-before.cfg").Append
 metadata.AppendLine("loadedConfig.path="+config.GetType().GetProperty("ConfigFilePath").GetValue(config,null)).AppendLine("loadedConfig.SaveOnConfigSet=false; never Save/Reload");
 metadata.AppendLine("installedConfig.sha256="+hash("@@SPT@@/BepInEx/config/"+assembly.GetType("FuckThisCulling.PluginInfo",true).GetField("Guid").GetRawConstantValue()+".cfg"));
 metadata.AppendLine("sourceFiles=non-timed SHA256 at arm; loaded DLL identity above is authoritative, source hashes alone do not prove binary linkage");
-foreach(string file in System.IO.Directory.GetFiles("@@REPO@@/src/FuckThisCulling","*.cs").OrderBy(x=>x))metadata.AppendLine("source."+System.IO.Path.GetFileName(file)+".sha256="+hash(file));
+foreach(string file in System.IO.Directory.GetFiles("@@REPO@@/src/FuckThisCulling","*.cs",System.IO.SearchOption.AllDirectories).Where(p=>!p.Replace((char)92,(char)47).Contains("/obj/")&&!p.Replace((char)92,(char)47).Contains("/bin/")).OrderBy(x=>x))metadata.AppendLine("source."+System.IO.Path.GetFileName(file)+".sha256="+hash(file));
 metadata.AppendLine("unity="+Application.unityVersion).AppendLine("device="+SystemInfo.graphicsDeviceType+";"+SystemInfo.graphicsDeviceName).AppendLine("location="+world.LocationId).AppendLine("game="+game.Status).AppendLine("playerAlive="+player.HealthController.IsAlive);
 metadata.AppendLine("camera="+camera.name+";id="+camera.GetInstanceID()+";pixels="+camera.pixelWidth+"x"+camera.pixelHeight).AppendLine("originalPosition="+position.ToString("R")).AppendLine("originalRotation="+rotation.ToString("R"));
 metadata.AppendLine("SPT_DIR="+Environment.GetEnvironmentVariable("SPT_DIR")).AppendLine("extraBundle="+Environment.GetEnvironmentVariable("TARKOVREBUILD_EXTRA_SHADER_BUNDLE")).AppendLine("sceneViewCulling="+SessionState.GetBool("TarkovRebuild.CullingFollowsSceneView",false));
@@ -146,7 +146,7 @@ tick=()=>{
         if(phase==0&&(now-warmupStart)/frequency>=warmup){
             // Start recorder allocation/metadata while paused and before any timed frame.
             EditorApplication.isPaused=true;toggle();
-            state["benchmarkPath"]=bt.GetField("outputFile",flags).GetValue(benchmark);
+            state["benchmarkPath"]=bt.GetField("_outputFile",flags).GetValue(benchmark);
             captureStartFrame=Time.frameCount+1;captureStart=System.Diagnostics.Stopwatch.GetTimestamp();phase=1;state["status"]="capturing";
             EditorApplication.isPaused=false;
         }else if(phase==1){

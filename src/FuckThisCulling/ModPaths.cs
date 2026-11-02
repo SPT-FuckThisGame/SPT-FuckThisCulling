@@ -14,7 +14,9 @@ internal static class ModPaths
     private static string _configDir;
     private static string _pluginDir;
 
-    internal static string ConfigDir => _configDir ??= Path.Combine(BepInEx.Paths.ConfigPath ?? throw new InvalidOperationException("BepInEx paths are not initialised; call ModPaths.UseRoot first"), PluginInfo.ModName);
+    internal static string ConfigDir => _configDir ??= Path.Combine(
+        BepInEx.Paths.ConfigPath ?? throw new InvalidOperationException("BepInEx paths are not initialised; call ModPaths.UseRoot first"),
+        PluginInfo.ModName);
 
     internal static string Captures => Path.Combine(ConfigDir, CapturesFolder);
 

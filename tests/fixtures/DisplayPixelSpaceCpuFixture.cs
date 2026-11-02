@@ -6,7 +6,7 @@ const BindingFlags statics=BindingFlags.Public|BindingFlags.NonPublic|BindingFla
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-var engine=assembly.GetType("FuckThisCulling.VisibilityEngine",true);
+var engine=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
 var resolver=engine.GetMethod("ResolveDetailDisplaySize",statics);
 int checks=0;void Check(bool okay,string why){checks++;if(!okay)throw new Exception("Display pixel CPU fixture: "+why);}
 Vector2 Resolve(bool ssaa,Vector2 output,Vector2 screen,Rect rect,Vector2 source)=>(Vector2)resolver.Invoke(null,new object[]{ssaa,output,screen,rect,source});

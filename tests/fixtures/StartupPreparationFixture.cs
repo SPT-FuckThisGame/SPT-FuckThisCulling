@@ -6,8 +6,8 @@ const BindingFlags statics=BindingFlags.Static|BindingFlags.Public|BindingFlags.
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");
 var harmony=Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll").GetType("HarmonyLib.Harmony",true);
 var a=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-var et=a.GetType("FuckThisCulling.VisibilityEngine",true);var ht=a.GetType("FuckThisCulling.Plugin",true);var pt=et.GetNestedType("StartupPreparation",BindingFlags.NonPublic);
-var gt=a.GetType("FuckThisCulling.PcGeometryGate",true);var lt=a.GetType("FuckThisCulling.CoverageLifecycle",true);
+var et=a.GetType("FuckThisCulling.Engine.VisibilityEngine",true);var ht=a.GetType("FuckThisCulling.Plugin",true);var pt=et.GetNestedType("StartupPreparation",BindingFlags.NonPublic);
+var gt=a.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate",true);var lt=a.GetType("FuckThisCulling.Engine.CoverageLifecycle",true);
 object Empty(Type t)=>System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t);
 void Set(object o,string n,object v)=>o.GetType().GetField(n,flags).SetValue(o,v);
 object Get(object o,string n)=>o.GetType().GetField(n,flags).GetValue(o);
@@ -22,8 +22,8 @@ object Engine()
 {
     var h=Empty(ht);Set(h,"<Mode>k__BackingField",Enum.Parse(a.GetType("FuckThisCulling.TestMode"),"D"));
     Config(h,"KeepShadows",true);Config(h,"PreservedShadowMinDiameter",0f);
-    var e=Empty(et);Set(e,"host",h);Set(e,"pc",Activator.CreateInstance(a.GetType("FuckThisCulling.PcGeometryGate"),true));Set(e,"mask",-1);
-    foreach(string n in new[]{"entries","scanSeen","rendererIndex","ownerEntries","dynamicEntries"}){var f=et.GetField(n,flags);f.SetValue(e,Activator.CreateInstance(f.FieldType));}
+    var e=Empty(et);Set(e,"_host",h);Set(e,"_pc",Activator.CreateInstance(a.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate"),true));Set(e,"_mask",-1);
+    foreach(string n in new[]{"_entries","_scanSeen","_rendererIndex","_ownerEntries","_dynamicEntries"}){var f=et.GetField(n,flags);f.SetValue(e,Activator.CreateInstance(f.FieldType));}
     return e;
 }
 var objects=new List<GameObject>();var materials=new List<Material>();var preparations=new List<object>();
@@ -47,7 +47,7 @@ void Finish(object p)
 }
 Dictionary<MeshRenderer,object> Entries(object engine)
 {
-    var result=new Dictionary<MeshRenderer,object>();foreach(var e in (System.Collections.IList)Get(engine,"entries"))result.Add((MeshRenderer)Get(e,"renderer"),e);return result;
+    var result=new Dictionary<MeshRenderer,object>();foreach(var e in (System.Collections.IList)Get(engine,"_entries"))result.Add((MeshRenderer)Get(e,"renderer"),e);return result;
 }
 object Monolithic(params GameObject[] roots)
 {
@@ -105,12 +105,12 @@ string[] GateMembership(object gate)
 }
 void BindIndices(object engine)
 {
-    var indices=(Dictionary<MeshRenderer,int>)Get(engine,"rendererIndex");int index=0;
-    foreach(var entry in (System.Collections.IEnumerable)Get(engine,"entries"))indices.Add((MeshRenderer)Get(entry,"renderer"),index++);
+    var indices=(Dictionary<MeshRenderer,int>)Get(engine,"_rendererIndex");int index=0;
+    foreach(var entry in (System.Collections.IEnumerable)Get(engine,"_entries"))indices.Add((MeshRenderer)Get(entry,"renderer"),index++);
 }
 string[] ShadowMembership(object engine)
 {
-    var result=new List<string>();var map=(System.Collections.IDictionary)Get(engine,"shadowRendererGroups");
+    var result=new List<string>();var map=(System.Collections.IDictionary)Get(engine,"_shadowRendererGroups");
     foreach(System.Collections.DictionaryEntry pair in map)
     foreach(var group in (System.Collections.IEnumerable)pair.Value)
     {
@@ -158,7 +158,7 @@ try
     Call(prepared,"Advance",0d);Check(!(bool)Prop(prepared,"Complete")&&(int)Prop(prepared,"Frames")==1,"tiny budget yields immediately");
     Finish(prepared);Check((int)Prop(prepared,"Frames")>objects.Count,"explicit-stack walk spans many steps/frames");
     Check((int)Prop(prepared,"Count")==Entries(baseline).Count,"prepared candidate count matches slow monolithic");
-    Check(((System.Collections.IList)Get(prepared,"shadows")).Contains(shadow),"shadow child collected separately without flag changes");
+    Check(((System.Collections.IList)Get(prepared,"_shadows")).Contains(shadow),"shadow child collected separately without flag changes");
     var consumed=Engine();Call(consumed,"ConsumePrepared",prepared);Compare(baseline,consumed,"unchanged");
     Check((EFT.Interactive.LootItem)Get(Entries(consumed)[nearest],"loot")==nestedLoot,"nearest nested loot wins");
     Check((bool)Get(Entries(consumed)[unsupported],"unsupportedRecoveryDriver"),"unowned animator is unsupported");
@@ -166,7 +166,7 @@ try
     foreach(var pair in shaderKinds)Check((byte)Get(Entries(consumed)[pair.Key],"kind")==pair.Value,"tree/glass loop semantics "+pair.Key.name);
     Check((byte)Get(Entries(consumed)[deep],"kind")==2,"window ownership overrides material kind");
     foreach(var pair in rendererFlags)Check(pair.Key.enabled==pair.Value.Item1&&pair.Key.forceRenderingOff==pair.Value.Item2&&pair.Key.shadowCastingMode==pair.Value.Item3,"preparation/metadata consumption preserves flags "+pair.Key.name);
-    Check(PatchSnapshot().SetEquals(patches),"preparation installs no Harmony patches");Check(Get(consumed,"coverageLifecycle")==null,"no lifecycle instance created");
+    Check(PatchSnapshot().SetEquals(patches),"preparation installs no Harmony patches");Check(Get(consumed,"_coverageLifecycle")==null,"no lifecycle instance created");
     var mutation=Preparation();Call(mutation,"AddRoot",hierarchy.transform,false);Finish(mutation);
     Object.DestroyImmediate(destroyedRenderer.gameObject);var adopt=Node("new rigidbody parent",hierarchy.transform);var adoptedBody=adopt.AddComponent<Rigidbody>();adoptedBody.isKinematic=true;adoptedBody.useGravity=false;plain.transform.SetParent(adopt.transform,true);Object.DestroyImmediate(doomedOwner);
     var activated=Engine();Call(activated,"ConsumePrepared",mutation);Compare(Monolithic(hierarchy),activated,"activation revalidation");
@@ -179,7 +179,7 @@ try
     Check(UnityEditor.SceneManagement.EditorSceneManager.SaveScene(extraScene,assetRoot+"/Locations/Extra.unity"),"extra Locations scene saved");var extra=Renderer("new location scene");Call(streaming,"AddScene",extraScene);Check(!(bool)Prop(streaming,"Complete"),"new scene resumes completed preparation");Finish(streaming);Check((int)Prop(streaming,"Count")==before+1,"new scene candidates included");
     var cancel=Preparation();Call(cancel,"AddRoot",hierarchy.transform,false);Call(cancel,"Advance",0d);Call(cancel,"Cancel");
     Check((bool)Prop(cancel,"Cancelled")&&(int)Prop(cancel,"Count")==0,"cancel discards candidates");
-    foreach(string n in new[]{"stack","scenes","sceneHandles","roots","candidates","shadows","seen"})Check((int)Prop(Get(cancel,n),"Count")==0,"cancel clears "+n);
+    foreach(string n in new[]{"_stack","_scenes","_sceneHandles","_roots","_candidates","_shadows","_seen"})Check((int)Prop(Get(cancel,n),"Count")==0,"cancel clears "+n);
     Call(cancel,"AddRoot",hierarchy.transform,false);Call(cancel,"AddScene",scene);Call(cancel,"Advance",2d);Check((int)Prop(cancel,"Count")==0,"cancelled state cannot resume");
     // The production readiness helper never uses a missing optional countdown contract
     // as permission to start early; Started remains independently available.
@@ -207,25 +207,25 @@ try
     Check(GateMembership(gate).SequenceEqual(GateMembership(monolithicGate)),"sliced/monolithic PC shadow topology parity");
     Check(RendererSet(gate,"Owned").Contains(pcDetail)&&RendererSet(gate,"Proxies").Contains(pcProxy)&&RendererSet(gate,"ShadowLods").Contains(pcShadow),"prepared fixture topology actually discovered");
     Check(!(bool)Prop(gate,"IsOff")&&!component.enabled,"topology preparation never acquires gate or enables writer");UnchangedGates();
-    var snapshotStorage=Get(gate,"preparedSnapshot");Check(snapshotStorage!=null,"snapshot dictionary storage allocated during preparation");
+    var snapshotStorage=Get(gate,"_preparedSnapshot");Check(snapshotStorage!=null,"snapshot dictionary storage allocated during preparation");
     foreach(string n in new[]{"Writers","Renderers","Groups","LightAutocull"})
         Check((int)Prop(Get(snapshotStorage,n),"Count")==0,"preparation does not snapshot current native flags early: "+n);
     for(int stop=0;stop<8;stop++)
     {
-        var p=Preparation();var cancelledGate=Activator.CreateInstance(gt,true);Set(p,"gate",cancelledGate);
-        var work=(System.Collections.IEnumerator)Call(cancelledGate,"PrepareTopology");Set(p,"runtimeWork",work);
+        var p=Preparation();var cancelledGate=Activator.CreateInstance(gt,true);Set(p,"_gate",cancelledGate);
+        var work=(System.Collections.IEnumerator)Call(cancelledGate,"PrepareTopology");Set(p,"_runtimeWork",work);
         for(int step=0;step<stop;step++)if(!work.MoveNext())break;
         Call(p,"Cancel");
         Check(!(bool)Prop(cancelledGate,"TopologyValid")&&!(bool)Prop(cancelledGate,"IsOff")&&RendererSet(cancelledGate,"Owned").Count==0,"cancel topology phase "+stop+" releases cached ownership");
         UnchangedGates();
     }
-    var cancelReady=Preparation();var readyGate=Activator.CreateInstance(gt,true);Set(cancelReady,"gate",readyGate);
+    var cancelReady=Preparation();var readyGate=Activator.CreateInstance(gt,true);Set(cancelReady,"_gate",readyGate);
     Drain((System.Collections.IEnumerator)Call(readyGate,"PrepareTopology"));Call(cancelReady,"Cancel");
-    Check(Get(readyGate,"preparedSnapshot")==null&&RendererSet(readyGate,"Owned").Count==0,"cancel ready topology releases snapshot storage");UnchangedGates();
+    Check(Get(readyGate,"_preparedSnapshot")==null&&RendererSet(readyGate,"Owned").Count==0,"cancel ready topology releases snapshot storage");UnchangedGates();
     var preparedShadows=Preparation();Call(preparedShadows,"AddRoot",gateRoot.transform,false);Finish(preparedShadows);
-    var shadowPreparedEngine=Engine();Set(shadowPreparedEngine,"pc",gate);Call(shadowPreparedEngine,"ConsumePrepared",preparedShadows);BindIndices(shadowPreparedEngine);Set(shadowPreparedEngine,"shadowTopologyPreparing",true);
+    var shadowPreparedEngine=Engine();Set(shadowPreparedEngine,"_pc",gate);Call(shadowPreparedEngine,"ConsumePrepared",preparedShadows);BindIndices(shadowPreparedEngine);Set(shadowPreparedEngine,"_shadowTopologyPreparing",true);
     Drain((System.Collections.IEnumerator)Call(shadowPreparedEngine,"PrepareShadowLods"));
-    var shadowReferenceEngine=Monolithic(gateRoot);Set(shadowReferenceEngine,"pc",gate);BindIndices(shadowReferenceEngine);Call(shadowReferenceEngine,"InitializeShadowLods");
+    var shadowReferenceEngine=Monolithic(gateRoot);Set(shadowReferenceEngine,"_pc",gate);BindIndices(shadowReferenceEngine);Call(shadowReferenceEngine,"InitializeShadowLods");
     Check(ShadowMembership(shadowPreparedEngine).SequenceEqual(ShadowMembership(shadowReferenceEngine)),"prepared shadow membership/counters match monolithic");
     Check((long)Get(shadowPreparedEngine,"ShadowLodWrites")==0,"prepared shadow topology performs zero renderer writes");
     Check(pcDetail.enabled==detailFlags.Item1&&pcDetail.forceRenderingOff==detailFlags.Item2&&pcShadow.enabled==detailFlags.Item3&&pcShadow.forceRenderingOff==detailFlags.Item4&&pcProxy.enabled==detailFlags.Item5&&pcProxy.forceRenderingOff==detailFlags.Item6,"gate/bounds/shadow preparation preserves exact flags");
@@ -255,7 +255,7 @@ try
             var hookBaseline=PatchSnapshot();
             Check(!hookBaseline.Any(patch=>patch.owner==coverageOwner),"cancel hook phase "+stop+" starts without an existing coverage owner");
             if(stop=="Installed")Check(hookBaseline.Any(patch=>patch.owner==foreignOwner),"foreign owner baseline contains the shared callback");
-            var p=Preparation();var router=lt.GetMethod("Prepare",statics).Invoke(null,null);Set(p,"hooks",router);
+            var p=Preparation();var router=lt.GetMethod("Prepare",statics).Invoke(null,null);Set(p,"_hooks",router);
             int steps=0;
             while(stop!="Created")
             {
@@ -286,7 +286,7 @@ try
     }
     var journalRoot=Node("journal owner");var journalRenderer=Renderer("journal detail",journalRoot.transform);
     var journal=Preparation();Call(journal,"AddRoot",journalRoot.transform,false);Finish(journal);
-    var hookRouter=lt.GetMethod("Prepare",statics).Invoke(null,null);Set(journal,"hooks",hookRouter);
+    var hookRouter=lt.GetMethod("Prepare",statics).Invoke(null,null);Set(journal,"_hooks",hookRouter);
     int installs=0;while((bool)Call(hookRouter,"InstallStep"))if(++installs>2000000)throw new Exception("Hook installation failed to terminate");
     var latePcDetail=Renderer("late journaled PC detail",gateRoot.transform);
     Set(group,"renderers",new Renderer[]{pcDetail,pcShadow,latePcDetail});
@@ -295,7 +295,7 @@ try
     var lateOwner=journalRoot.AddComponent<EFT.Interactive.LootItem>();
     bool journalEnabled=journalRenderer.enabled,journalForced=journalRenderer.forceRenderingOff;
     Call(hookRouter,"Before",lateOwner,false);Call(hookRouter,"After",lateOwner,true);
-    var retainedCandidates=Get(journal,"candidates");int retainedCount=(int)Prop(journal,"Count");
+    var retainedCandidates=Get(journal,"_candidates");int retainedCount=(int)Prop(journal,"Count");
     int topologyBefore=(int)gt.GetProperty("TopologyGeneration",statics).GetValue(null);
     var recordTopology=gt.GetMethod("RecordTopologyMutation",statics);
     for(int churn=0;churn<24;churn++)
@@ -310,7 +310,7 @@ try
         Call(hookRouter,"Before",lateOwner,false);journalRenderer.transform.localPosition+=Vector3.right;Call(hookRouter,"After",lateOwner,false);
         if((churn&1)==0){Call(hookRouter,"Before",spawnedOwner,true);Object.DestroyImmediate(spawn);}
         Drain((System.Collections.IEnumerator)Call(journal,"RevalidateOwners"));
-        Check(!((bool)Prop(journal,"Cancelled"))&&ReferenceEquals(retainedCandidates,Get(journal,"candidates"))&&(int)Prop(journal,"Count")>=retainedCount,"continuous owner/loot/light churn retains preparation "+churn);
+        Check(!((bool)Prop(journal,"Cancelled"))&&ReferenceEquals(retainedCandidates,Get(journal,"_candidates"))&&(int)Prop(journal,"Count")>=retainedCount,"continuous owner/loot/light churn retains preparation "+churn);
     }
     Check((int)gt.GetProperty("TopologyGeneration",statics).GetValue(null)==topologyBefore,"non-bake CullingObject/light lifetimes never dirty map topology");
     var doorRoot=Node("door churn",journalRoot.transform);doorRoot.AddComponent<BoxCollider>();var doorOwner=doorRoot.AddComponent<EFT.Interactive.WorldInteractiveObject>();doorOwner.enabled=false;
@@ -336,17 +336,17 @@ try
     Check(PatchSnapshot().SetEquals(patches),"consumption/cancellation releases router hooks");
     Check(!(bool)Prop(gate,"TopologyValid"),"PC topology journal invalidates prepared generation");
     Call(gate,"Discover");Check((bool)Prop(gate,"TopologyValid"),"dirty topology forces monolithic rediscovery before use");UnchangedGates();
-    Check(ReferenceEquals(retainedCandidates,Get(journal,"candidates")),"gate-only rediscovery never replaces map candidate storage");
+    Check(ReferenceEquals(retainedCandidates,Get(journal,"_candidates")),"gate-only rediscovery never replaces map candidate storage");
     Check(RendererSet(gate,"Owned").Contains(latePcDetail)&&latePcDetail.enabled&&!latePcDetail.forceRenderingOff,"dirty rediscovery includes new detail without renderer writes");
     var latePcProxy=Renderer("late journaled PC proxy",gateRoot.transform);
-    var gateMaintenance=Preparation();Call(gateMaintenance,"AddRoot",gateRoot.transform,false);Finish(gateMaintenance);Set(gateMaintenance,"gate",gate);
-    var retainedGateCandidates=Get(gateMaintenance,"candidates");int retainedGateCount=(int)Prop(gateMaintenance,"Count");
+    var gateMaintenance=Preparation();Call(gateMaintenance,"AddRoot",gateRoot.transform,false);Finish(gateMaintenance);Set(gateMaintenance,"_gate",gate);
+    var retainedGateCandidates=Get(gateMaintenance,"_candidates");int retainedGateCount=(int)Prop(gateMaintenance,"Count");
     Set(group,"runtimeProxies",new Renderer[]{pcProxy,latePcProxy});
     recordTopology.Invoke(null,new object[]{group,"CreateRuntimeProxies"});
     Check(!(bool)Prop(gate,"TopologyValid"),"genuine map bake-group membership dirties gate topology");
     Drain((System.Collections.IEnumerator)Call(gateMaintenance,"RefreshSteps"));
     Check((bool)Prop(gate,"TopologyValid")&&RendererSet(gate,"Proxies").Contains(latePcProxy)&&!RendererSet(gate,"Proxies").Contains(latePcDetail),"production refresh cursor adds a distinct proxy without reclassifying a declared detail");
-    Check(ReferenceEquals(retainedGateCandidates,Get(gateMaintenance,"candidates"))&&(int)Prop(gateMaintenance,"Count")==retainedGateCount&&(string)Prop(gateMaintenance,"Phase")=="Ready","map bake refresh redoes only gate topology, retaining map/owners/candidates");
+    Check(ReferenceEquals(retainedGateCandidates,Get(gateMaintenance,"_candidates"))&&(int)Prop(gateMaintenance,"Count")==retainedGateCount&&(string)Prop(gateMaintenance,"Phase")=="Ready","map bake refresh redoes only gate topology, retaining map/owners/candidates");
     // A refresh must still reject genuinely contradictory native membership.
     // In particular, changing a detail to a proxy requires removing its detail
     // declaration as well; scene rediscovery must not silently choose a winner.
@@ -376,30 +376,30 @@ try
     int writersBeforeSampler=(int)gt.GetProperty("WriterGeneration",statics).GetValue(null);
     var ownedBeforeSampler=new HashSet<Renderer>(RendererSet(gate,"Owned"));
     Call(gate,"RefreshPreparedWriters"); // Earlier fixture lifecycle events may already have bumped WriterGeneration; settle once, then require a no-op.
-    Check(!(bool)Call(gate,"RefreshPreparedWriters")&&!((System.Collections.IEnumerable)Get(gate,"preparedSamplers")).Cast<object>().Contains(lateSampler),"prepared writers are current and predate the late sampler");
+    Check(!(bool)Call(gate,"RefreshPreparedWriters")&&!((System.Collections.IEnumerable)Get(gate,"_preparedSamplers")).Cast<object>().Contains(lateSampler),"prepared writers are current and predate the late sampler");
     recordTopology.Invoke(null,new object[]{lateSampler,"Start"});
     Check((int)gt.GetProperty("TopologyGeneration",statics).GetValue(null)==generationBeforeSampler&&(bool)Prop(gate,"TopologyValid"),"sampler Start on an unchanged layout never invalidates map topology");
     Check((int)gt.GetProperty("WriterGeneration",statics).GetValue(null)==writersBeforeSampler+1,"sampler Start marks the prepared camera/sampler arrays stale");
-    Check((bool)Call(gate,"RefreshPreparedWriters")&&((System.Collections.IEnumerable)Get(gate,"preparedSamplers")).Cast<object>().Contains(lateSampler),"stale writer refresh re-discovers the late sampler cheaply");
+    Check((bool)Call(gate,"RefreshPreparedWriters")&&((System.Collections.IEnumerable)Get(gate,"_preparedSamplers")).Cast<object>().Contains(lateSampler),"stale writer refresh re-discovers the late sampler cheaply");
     Check(!(bool)Call(gate,"RefreshPreparedWriters")&&RendererSet(gate,"Owned").SetEquals(ownedBeforeSampler)&&(bool)Prop(gate,"TopologyValid"),"writer refresh is idempotent and leaves bake membership untouched");
     recordTopology.Invoke(null,new object[]{lateSampler,"OnDestroy"});
     Check((int)gt.GetProperty("TopologyGeneration",statics).GetValue(null)==generationBeforeSampler&&(bool)Prop(gate,"TopologyValid"),"sampler OnDestroy never invalidates map topology");
     // Active D: a sampler started during handoff joins snapshot.Writers without touching topology, and the prepared arrays
     // are refreshable before Restore's PauseDrain (which calls RefreshPreparedWriters first) so its later jobs are drained.
-    var activeField=gt.GetField("activeGate",statics);var previousActive=activeField.GetValue(null);
+    var activeField=gt.GetField("_activeGate",statics);var previousActive=activeField.GetValue(null);
     var handoffGate=Activator.CreateInstance(gt,true);Drain((System.Collections.IEnumerator)Call(handoffGate,"PrepareTopology"));
     var activeSnapshot=Activator.CreateInstance(gt.GetNestedType("Snapshot",BindingFlags.NonPublic),true);
     try
     {
-        Set(handoffGate,"snapshot",activeSnapshot);activeField.SetValue(null,handoffGate);
+        Set(handoffGate,"_snapshot",activeSnapshot);activeField.SetValue(null,handoffGate);
         var handoffSamplerHost=Node("sampler started during active D",gateRoot.transform);var handoffSampler=(Behaviour)handoffSamplerHost.AddComponent(worker);
         Call(handoffGate,"RefreshPreparedWriters");
         recordTopology.Invoke(null,new object[]{handoffSampler,"Start"});
         Check(((System.Collections.IDictionary)Get(activeSnapshot,"Writers")).Contains(handoffSampler)&&(bool)Prop(handoffGate,"TopologyValid"),"active-D sampler Start joins snapshot writers without invalidating topology");
-        Check(!((System.Collections.IEnumerable)Get(handoffGate,"preparedSamplers")).Cast<object>().Contains(handoffSampler),"active-D prepared sampler array is stale until refreshed");
-        Check((bool)Call(handoffGate,"RefreshPreparedWriters")&&((System.Collections.IEnumerable)Get(handoffGate,"preparedSamplers")).Cast<object>().Contains(handoffSampler),"refresh before Restore drain includes the active-D sampler");
+        Check(!((System.Collections.IEnumerable)Get(handoffGate,"_preparedSamplers")).Cast<object>().Contains(handoffSampler),"active-D prepared sampler array is stale until refreshed");
+        Check((bool)Call(handoffGate,"RefreshPreparedWriters")&&((System.Collections.IEnumerable)Get(handoffGate,"_preparedSamplers")).Cast<object>().Contains(handoffSampler),"refresh before Restore drain includes the active-D sampler");
     }
-    finally { activeField.SetValue(null,previousActive);Set(handoffGate,"snapshot",null); }
+    finally { activeField.SetValue(null,previousActive);Set(handoffGate,"_snapshot",null); }
     // Genuine membership changes still invalidate: cross-scene group/switcher lifecycle and bake-group renderer lists.
     recordTopology.Invoke(null,new object[]{component,"Start"});
     Check((int)gt.GetProperty("TopologyGeneration",statics).GetValue(null)==generationBeforeSampler+1&&!(bool)Prop(gate,"TopologyValid")&&
@@ -412,12 +412,12 @@ try
     Drain((System.Collections.IEnumerator)Call(gate,"PrepareTopology"));
     Check((bool)Prop(gate,"TopologyValid"),"topology revalidates after a genuine bake-group change");
     var lootPass=Preparation();Call(lootPass,"AddRoot",gateRoot.transform,false);Finish(lootPass);int beforeLoot=(int)Prop(lootPass,"Count");
-    Check(!(bool)Call(lootPass,"BeginLootPass",false)&&!(bool)Get(lootPass,"lootScanned"),"loot scan cannot run before spawn readiness");
+    Check(!(bool)Call(lootPass,"BeginLootPass",false)&&!(bool)Get(lootPass,"_lootScanned"),"loot scan cannot run before spawn readiness");
     Check((bool)Call(lootPass,"BeginLootPass",true)&&!(bool)Prop(lootPass,"Complete"),"post-spawn loot pass resumes completed map preparation");
-    Call(lootPass,"Advance",0d);Check(!(bool)Get(lootPass,"lootScanned"),"loot snapshot/traversal yields with zero budget");
-    Finish(lootPass);Check((bool)Get(lootPass,"lootScanned")&&(int)Prop(lootPass,"Count")>=beforeLoot&&!(bool)Call(lootPass,"BeginLootPass",true),"loot pass completes once, before consumption");
+    Call(lootPass,"Advance",0d);Check(!(bool)Get(lootPass,"_lootScanned"),"loot snapshot/traversal yields with zero budget");
+    Finish(lootPass);Check((bool)Get(lootPass,"_lootScanned")&&(int)Prop(lootPass,"Count")>=beforeLoot&&!(bool)Call(lootPass,"BeginLootPass",true),"loot pass completes once, before consumption");
     var cancelLoot=Preparation();Call(cancelLoot,"BeginLootPass",true);Call(cancelLoot,"Advance",0d);Call(cancelLoot,"Cancel");
-    Check(Get(cancelLoot,"lootWork")==null&&!(bool)Prop(cancelLoot,"OwnersDirty"),"cancel loot phase releases work/journal");
+    Check(Get(cancelLoot,"_lootWork")==null&&!(bool)Prop(cancelLoot,"OwnersDirty"),"cancel loot phase releases work/journal");
 
     // Storage allocation needs a D3D11 Editor device, but never dispatches/renders.
     // Other platforms still exercise every CPU/topology/hook/loot assertion above.
@@ -437,9 +437,9 @@ try
                 Config(h,"PreservedShadowMinDiameter",0f);Config(h,"SmallObjectDiameter",1f);Config(h,"SmallObjectDistance",100f);
                 var p=Preparation();Call(p,"AddRoot",gateRoot.transform,false);Finish(p);
                 var resourceGate=Activator.CreateInstance(gt,true);
-                var staged=Activator.CreateInstance(et,flags,null,new object[]{h,storageCamera,compute,resourceGate,true},null);detached.Add(staged);Set(p,"staged",staged);
-                var router=lt.GetMethod("Prepare",statics).Invoke(null,null);Set(p,"hooks",router);
-                var work=(System.Collections.IEnumerator)Call(staged,"PrepareRuntime",p);Set(p,"runtimeWork",work);
+                var staged=Activator.CreateInstance(et,flags,null,new object[]{h,storageCamera,compute,resourceGate,true},null);detached.Add(staged);Set(p,"_staged",staged);
+                var router=lt.GetMethod("Prepare",statics).Invoke(null,null);Set(p,"_hooks",router);
+                var work=(System.Collections.IEnumerator)Call(staged,"PrepareRuntime",p);Set(p,"_runtimeWork",work);
                 int steps=0;bool reached=false;
                 while(work.MoveNext())
                 {
@@ -452,18 +452,18 @@ try
                 {
                     var replacementObject=Node("replacement gameplay camera");var replacement=replacementObject.AddComponent<Camera>();
                     replacement.enabled=false;replacement.renderingPath=RenderingPath.DeferredShading;
-                    var oldEntries=Get(staged,"entries");var oldBounds=Get(staged,"bounds");var oldBoxes=Get(staged,"boxes");
+                    var oldEntries=Get(staged,"_entries");var oldBounds=Get(staged,"_bounds");var oldBoxes=Get(staged,"_boxes");
                     Check(!(bool)Call(staged,"PreparedCameraObjectMatches",replacement),"different gameplay camera identity detected");
                     Drain((System.Collections.IEnumerator)Call(staged,"RefreshPreparedCameraSteps",replacement));
-                    Check((bool)Call(staged,"PreparedCameraObjectMatches",replacement)&&ReferenceEquals(oldEntries,Get(staged,"entries"))&&ReferenceEquals(oldBounds,Get(staged,"bounds"))&&ReferenceEquals(oldBoxes,Get(staged,"boxes")),"camera replacement refreshes only camera/GPU hierarchy, not registration/storage");
+                    Check((bool)Call(staged,"PreparedCameraObjectMatches",replacement)&&ReferenceEquals(oldEntries,Get(staged,"_entries"))&&ReferenceEquals(oldBounds,Get(staged,"_bounds"))&&ReferenceEquals(oldBoxes,Get(staged,"_boxes")),"camera replacement refreshes only camera/GPU hierarchy, not registration/storage");
                     Check(replacement.GetCommandBuffers(UnityEngine.Rendering.CameraEvent.BeforeReflections).Length==0,"camera refresh remains detached until commit");
                     replacement.cullingMask^=1;
                     Check((bool)Call(staged,"PreparedCameraObjectMatches",replacement)&&!(bool)Call(staged,"PreparedCameraMatches",replacement),"same-camera layout change is distinct from camera replacement");
                 }
                 Call(p,"Cancel");storageChecks++;
-                Check((bool)Get(staged,"disposed")&&Get(staged,"bounds")==null&&Get(staged,"info")==null&&Get(staged,"renderCommands")==null,"cancel "+phase+" releases engine buffers/commands");
-                Check((int)Prop(Get(staged,"levels"),"Count")==0&&Get(router,"_harmony")==null,"cancel "+phase+" releases RTs/router");
-                foreach(var slot in (System.Collections.IEnumerable)Get(staged,"slots"))if(slot!=null)Check(Get(slot,"buffer")==null&&(IntPtr)Get(slot,"packet")==IntPtr.Zero,"cancel "+phase+" releases readback slot");
+                Check((bool)Get(staged,"_disposed")&&Get(staged,"_bounds")==null&&Get(staged,"_info")==null&&Get(staged,"_renderCommands")==null,"cancel "+phase+" releases engine buffers/commands");
+                Check((int)Prop(Get(staged,"_levels"),"Count")==0&&Get(router,"_harmony")==null,"cancel "+phase+" releases RTs/router");
+                foreach(var slot in (System.Collections.IEnumerable)Get(staged,"_slots"))if(slot!=null)Check(Get(slot,"buffer")==null&&(IntPtr)Get(slot,"packet")==IntPtr.Zero,"cancel "+phase+" releases readback slot");
                 Check(PatchSnapshot().SetEquals(patches),"cancel "+phase+" restores patch set");UnchangedGates();
             }
         }

@@ -7,7 +7,7 @@ Full dated record: [docs/history.md](docs/history.md). Decisions D1–D9 are in 
 Cleanup release. Persisted section and key names, A=0 / D=3 mode values and the plugin GUID are unchanged.
 
 ### Removed
-- Settings (17 keys, `RemovedSettings` in `src/FuckThisCulling/Settings.cs`; saved values are dropped on load): `Visibility/StabilizeStationaryVisibilityInD`, `Visibility/StartDFromCurrentPerfectCullingVisibility`, `Experiments/ForceHiddenLodGroups`, `Motion anticipation/LeanMarginMaxPercent`, `Motion anticipation/TurnLeadMaxDegrees`, `Controls/Mode`, `General/Enabled`, `Eligibility/TreesOnlyInB`, `Startup/StartupLoadingBudgetMs`, `Startup/StartupRaidPreparationBudgetMs`, `Startup/StartupRaidHandoffBudgetMs`, `Distant details/LargeObjectVisibleSharePercent`, `Distant details/LargeObjectMinimumDistanceMetres`, `Experiments/QueryCadence`, `Experiments/ChangeDetection`, `Controls/ShadowExperimentScope`, `Instrumentation/OpticDepthProbe`.
+- Settings (17 keys, `RemovedSettings` in `src/FuckThisCulling/Plugin.Settings.cs`; saved values are dropped on load): `Visibility/StabilizeStationaryVisibilityInD`, `Visibility/StartDFromCurrentPerfectCullingVisibility`, `Experiments/ForceHiddenLodGroups`, `Motion anticipation/LeanMarginMaxPercent`, `Motion anticipation/TurnLeadMaxDegrees`, `Controls/Mode`, `General/Enabled`, `Eligibility/TreesOnlyInB`, `Startup/StartupLoadingBudgetMs`, `Startup/StartupRaidPreparationBudgetMs`, `Startup/StartupRaidHandoffBudgetMs`, `Distant details/LargeObjectVisibleSharePercent`, `Distant details/LargeObjectMinimumDistanceMetres`, `Experiments/QueryCadence`, `Experiments/ChangeDetection`, `Controls/ShadowExperimentScope`, `Instrumentation/OpticDepthProbe`.
 - Staged query cadences (D1) and CPU change detection (D2). The GPU word mask stays, with a full-scan resync.
 - Shadow upper-bound experiment (D3) and optic depth probe (D4).
 - Legacy GUID chain and legacy config import (D7). Running the old TarkovHiZ identity beside this plugin is unsafe.
@@ -22,6 +22,7 @@ Cleanup release. Persisted section and key names, A=0 / D=3 mode values and the 
 - Captures are written under `BepInEx/config/FuckThisCulling/captures/`.
 - Packaging: `FuckThisCulling-<semver>-SPT4.1-<treehash12>.zip` with a `<zip>.receipt.json` beside it (no receipt in the payload). Install does not create backups. `-UseExistingBuild` is now `-SkipBuild`.
 - Build environment variables: `TARKOV_SPT_INSTALL`, `TARKOV_UNITY_RECOMP` and `TARKOV_UNITY_SPT_RUNTIME` replace `SPT_INSTALL_PATH` and `FTC_UNITY_PROJECT`.
+- Source reorganized into folders whose namespaces match them (`Engine/`, `PerfectCulling/`, `Diagnostics/`, `Overlay/`, `Native/`, `Interop/`); partial-class files are named `<Class>.<Aspect>.cs`. Behaviour is unchanged.
 
 ### Known
 - A mid-raid enable causes a one-time hitch (D8, accepted).

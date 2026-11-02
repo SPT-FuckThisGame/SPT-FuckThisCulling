@@ -2,7 +2,7 @@
 const string root="@@REPO@@";
 const BindingFlags flags=BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance;
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-var type=assembly.GetType("FuckThisCulling.GpuTiming",true);
+var type=assembly.GetType("FuckThisCulling.Engine.GpuTiming",true);
 var rt=new RenderTexture(32,32,0,RenderTextureFormat.RFloat){enableRandomWrite=true};rt.Create();
 object timing=null;var packet=System.Runtime.InteropServices.Marshal.AllocHGlobal(8);
 var fence=new ComputeBuffer(1,4);fence.SetData(new uint[]{1});var commands=new UnityEngine.Rendering.CommandBuffer{name="FuckThisCulling native timing fixture"};

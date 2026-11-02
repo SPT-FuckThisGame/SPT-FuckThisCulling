@@ -7,7 +7,7 @@ const BindingFlags statics=BindingFlags.Static|BindingFlags.Public|BindingFlags.
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");
 var harmonyAssembly=Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-var gt=assembly.GetType("FuckThisCulling.PcGeometryGate",true);var pt=assembly.GetType("FuckThisCulling.PcDynamicGridPassthrough",true);string ownerId=(string)assembly.GetType("FuckThisCulling.PluginInfo",true).GetField("Guid",statics).GetRawConstantValue()+".pc-static-writers";
+var gt=assembly.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate",true);var pt=assembly.GetType("FuckThisCulling.PerfectCulling.PcDynamicGridPassthrough",true);string ownerId=(string)assembly.GetType("FuckThisCulling.PluginInfo",true).GetField("Guid",statics).GetRawConstantValue()+".pc-static-writers";
 FieldInfo Field(Type t,string n,BindingFlags f)=>t.GetField(n,f)??throw new Exception("Missing fixture field "+t.FullName+"."+n);
 object Get(object o,string n)=>Field(o.GetType(),n,flags).GetValue(o);
 void Set(object o,string n,object v)=>Field(o.GetType(),n,flags).SetValue(o,v);
@@ -74,11 +74,11 @@ object Gate(Behaviour owner)
     var gate=Activator.CreateInstance(gt,true);gates.Add(gate);var saved=Activator.CreateInstance(snapshotType,true);
     Set(saved,"WorkerDisabled",originalWorker);Set(saved,"SwitchersAllowed",originalAllow);
     ((System.Collections.IDictionary)Get(saved,"Writers")).Add(owner,owner.enabled);
-    Set(gate,"snapshot",saved);Set(gate,"preparedLayout",layout);Set(gate,"preparedCameras",Typed(cameraType));Set(gate,"preparedSamplers",Typed(samplerType));return gate;
+    Set(gate,"_snapshot",saved);Set(gate,"_preparedLayout",layout);Set(gate,"_preparedCameras",Typed(cameraType));Set(gate,"_preparedSamplers",Typed(samplerType));return gate;
 }
 void Pause(object gate)
 {
-    gt.GetMethod("PauseDrain",statics).Invoke(null,new object[]{Get(gate,"snapshot"),Typed(cameraType),Typed(samplerType),layout});Call(Get(gate,"dynamicGrid"),"Engage");
+    gt.GetMethod("PauseDrain",statics).Invoke(null,new object[]{Get(gate,"_snapshot"),Typed(cameraType),Typed(samplerType),layout});Call(Get(gate,"_dynamicGrid"),"Engage");
 }
 bool Ready(object gate,double now,Camera camera,double start)=>(bool)Call(gate,"SeedReady",now,camera,start);
 try
@@ -107,7 +107,7 @@ try
     var adaptive=Node("never-active adaptive grid").AddComponent(adaptiveType);
     var mapping=(System.Collections.IList)Activator.CreateInstance(Field(adaptiveType,"_runtimeGroupMapping",flags).FieldType);mapping.Add(owner);Set(adaptive,"_runtimeGroupMapping",mapping);singleton.SetValue(null,adaptive,null);
     var camera=Node("observer camera").AddComponent<Camera>();camera.transform.position=new Vector3(7,2,9);
-    var gate=Gate(owner);Set(gate,"decodeCamera",camera);var passthrough=Get(gate,"dynamicGrid");Call(passthrough,"Observe");Static(pt,"NewObserver");
+    var gate=Gate(owner);Set(gate,"_decodeCamera",camera);var passthrough=Get(gate,"_dynamicGrid");Call(passthrough,"Observe");Static(pt,"NewObserver");
     Field(samplerType,"_cullingCellId",statics).SetValue(null,0);
     Check(!Ready(gate,10,camera,10),"publishing CullingCellId without a decode does not certify readiness");
     // Real native packed-cell decoder and zlib. One cross group, visible bake-array index 1.
@@ -125,14 +125,14 @@ try
     void Decode()=>decode.Invoke(decoder,new object[]{0,callbackDelegate});
     Decode();
     Check((int)Get(a,"updateCounter")!=(int)Get(owner,"int_0")&&(int)Get(b,"updateCounter")== (int)Get(owner,"int_0"),"native compressed callback publishes desired invisible/visible counters");
-    Check(Ready(gate,10.1,camera,10)&&(bool)Get(gate,"desiredSeedRequested"),"successful current observer/cell decode enables desired seeding");
+    Check(Ready(gate,10.1,camera,10)&&(bool)Get(gate,"_desiredSeedRequested"),"successful current observer/cell decode enables desired seeding");
     Field(samplerType,"_cullingCellId",statics).SetValue(null,1);
     Check(!Ready(gate,11,camera,10),"cell change invalidates previous successful generation");
-    Check(Ready(gate,15,camera,10)&&!(bool)Get(gate,"desiredSeedRequested"),"five-second timeout selects applied-flags fallback without taking ownership");
+    Check(Ready(gate,15,camera,10)&&!(bool)Get(gate,"_desiredSeedRequested"),"five-second timeout selects applied-flags fallback without taking ownership");
     Field(samplerType,"_cullingCellId",statics).SetValue(null,0);Check(Ready(gate,15.1,camera,10),"matching decoded cell becomes ready again");
     var components=Typed(ownerType,owner);var switchers=Typed(switcherType,switcher);
-    Call(gate,"Collect",components,switchers,layout);Pause(gate);Set(gate,"useDesiredSeed",true);Call(gate,"CaptureDesiredVisibility",components,switchers,layout);
-    Call(gate,"HandoffGeometry",Get(gate,"snapshot"),components,switchers,layout,true);
+    Call(gate,"Collect",components,switchers,layout);Pause(gate);Set(gate,"_useDesiredSeed",true);Call(gate,"CaptureDesiredVisibility",components,switchers,layout);
+    Call(gate,"HandoffGeometry",Get(gate,"_snapshot"),components,switchers,layout,true);
     // PC details (CanDisable) seed desired-only hides with PC's own enabled=false; only renderers with other enabled writers use forceRenderingOff.
     Check(!hidden.enabled&&!hidden.forceRenderingOff&&(bool)Call(gate,"CanDisable",hidden),"desired-invisible PC detail hidden with enabled=false before native deactivation queue drains");
     Check(!revealed.enabled&&revealed.forceRenderingOff&&(bool)Call(gate,"HasStartupHidden",revealed),"desired-visible detail retains applied-hidden flags and startup claim at handoff");
@@ -143,12 +143,12 @@ try
     Check((bool)Call(gate,"HasStartupHidden",hidden)&&(bool)Call(gate,"HasStartupHidden",revealed)&&(bool)Call(gate,"HasStartupHidden",shared),"Hi-Z owns the union of applied-hidden and desired-hidden seed details");
     var seedStatus=(string)gt.GetProperty("Status",flags).GetValue(gate,null);
     Check(seedStatus.Contains("seed source=pc-desired")&&seedStatus.Contains("details hidden 6, applied-hidden 3, desired-hidden 4, desired-only-hidden 3, shared-group-mixed 1"),"desired seed status reports union, both source counts and mixed shared-group renderers");
-    Check((int)Get(gate,"restoredDetails")==0&&seedStatus.Contains("restoredSuppressedDetails=0, startupHidden=6"),"desired seed never restores applied-hidden details at handoff");
+    Check((int)Get(gate,"_restoredDetails")==0&&seedStatus.Contains("restoredSuppressedDetails=0, startupHidden=6"),"desired seed never restores applied-hidden details at handoff");
     // Native list_0 is null before PrepareStaticContent and after Dispose; handoff capture must treat it as empty.
     var staticList=Field(gridType,"list_0",statics).GetValue(null);Field(gridType,"list_0",statics).SetValue(null,null);
     try { Call(gate,"CaptureDesiredVisibility",components,switchers,layout); }
     finally { Field(gridType,"list_0",statics).SetValue(null,staticList); }
-    var desired=(System.Collections.IDictionary)Get(gate,"desiredVisibility");
+    var desired=(System.Collections.IDictionary)Get(gate,"_desiredVisibility");
     Check(desired.Contains(hidden)&&desired.Contains(switchDetail)&&!(bool)desired[staticDetail]&&!(bool)desired[occludedSwitch],"null native static-content list captures bake/switcher membership without static entries");
     Check(!(bool)desired[hidden]&&(bool)desired[revealed]&&!(bool)desired[shared]&&(bool)desired[switchDetail],"desired reconstruction hides shared bake-group renderers when any group is occluded and keeps switcher-only memberships independently of applied-hidden seed flags");
     int before=(int)Get(owner,"int_0");
@@ -170,7 +170,7 @@ try
     Check(Field(samplerType,"_activeCell",statics).GetValue(null)==null,"exit invalidates cell cache so vanilla rebuilds current desired queues");
     // Empty payload and zlib error must not certify readiness even with the same published cell id.
     var data=(byte[])Get(packed,"_data");Static(pt,"NewObserver");Array.Copy(BitConverter.GetBytes(0),0,data,sizeOffset,4);Decode();
-    Set(gate,"seedWaitStart",double.NaN);Check(!Ready(gate,20,camera,20),"zero-size payload emits no decode readiness");
+    Set(gate,"_seedWaitStart",double.NaN);Check(!Ready(gate,20,camera,20),"zero-size payload emits no decode readiness");
     Array.Copy(BitConverter.GetBytes(compressed.Length),0,data,sizeOffset,4);byte first=data[payloadOffset];data[payloadOffset]=0;Decode();data[payloadOffset]=first;
     Check(!Ready(gate,20.1,camera,20),"ignored native zlib error/old output buffer cannot certify decode readiness");
     Decode();Check(Ready(gate,20.2,camera,20),"valid stream recovers readiness after rejected empty/error streams");
@@ -189,21 +189,21 @@ try
         Static(pt,"DecodePostfix");
         Check(!Ready(gate,20.5+i*0.1,camera,20),"observer fault returns normally and invalidates desired readiness");
     }
-    Check((int)Field(pt,"observerFailureLogged",statics).GetValue(null)==1,"observer warning uses a single latched emission");
+    Check((int)Field(pt,"_observerFailureLogged",statics).GetValue(null)==1,"observer warning uses a single latched emission");
     Decode();Check(Ready(gate,20.8,camera,20),"real native decode recovers after fail-open observer faults");
     Static(pt,"NewObserver");
-    var fallback=Gate(owner);Set(fallback,"decodeCamera",camera);
+    var fallback=Gate(owner);Set(fallback,"_decodeCamera",camera);
     Check(!Ready(fallback,30,camera,30)&&Ready(fallback,35,camera,30),"fallback waits non-blocking until timeout");
-    Call(fallback,"Collect",components,switchers,layout);Pause(fallback);Call(fallback,"HandoffGeometry",Get(fallback,"snapshot"),components,switchers,layout,true);
+    Call(fallback,"Collect",components,switchers,layout);Pause(fallback);Call(fallback,"HandoffGeometry",Get(fallback,"_snapshot"),components,switchers,layout,true);
     Check(hidden.enabled&&!hidden.forceRenderingOff&&!revealed.enabled&&revealed.forceRenderingOff&&(bool)Call(fallback,"HasStartupHidden",revealed),"timeout fallback seeds applied flags rather than stale desired counters");
     var fallbackStatus=(string)gt.GetProperty("Status",flags).GetValue(fallback,null);
     Check(fallbackStatus.Contains("seed source=applied-flags(fallback: ")&&fallbackStatus.Contains("details hidden 3, applied-hidden 3, desired-hidden 0, desired-only-hidden 0"),"fallback status counts only applied-hidden details");
     Call(fallback,"Restore");Call(fallback,"Restore");
     Check(hidden.enabled&&!hidden.forceRenderingOff&&!revealed.enabled&&revealed.forceRenderingOff&&shared.enabled&&!shared.forceRenderingOff,"fallback cancellation/duplicate exit restores exact baseline");
-    var noSeed=Gate(owner);Call(noSeed,"Collect",components,switchers,layout);Pause(noSeed);Set(noSeed,"useDesiredSeed",true);Call(noSeed,"CaptureDesiredVisibility",components,switchers,layout);
-    Call(noSeed,"HandoffGeometry",Get(noSeed,"snapshot"),components,switchers,layout,false);
+    var noSeed=Gate(owner);Call(noSeed,"Collect",components,switchers,layout);Pause(noSeed);Set(noSeed,"_useDesiredSeed",true);Call(noSeed,"CaptureDesiredVisibility",components,switchers,layout);
+    Call(noSeed,"HandoffGeometry",Get(noSeed,"_snapshot"),components,switchers,layout,false);
     Check(hidden.enabled&&!hidden.forceRenderingOff&&revealed.enabled&&!revealed.forceRenderingOff&&shared.enabled&&!shared.forceRenderingOff&&staticDetail.enabled&&!staticDetail.forceRenderingOff&&switchDetail.enabled&&!switchDetail.forceRenderingOff&&occludedSwitch.enabled&&!occludedSwitch.forceRenderingOff,"disabled startup seed reveals all eligible details regardless of applied or desired state");
-    Check((int)Get(noSeed,"restoredDetails")==3&&((ICollection<Renderer>)Get(noSeed,"startupHidden")).Count==0,"disabled seed counts restored applied-hidden details without startup claims");
+    Check((int)Get(noSeed,"_restoredDetails")==3&&((ICollection<Renderer>)Get(noSeed,"_startupHidden")).Count==0,"disabled seed counts restored applied-hidden details without startup claims");
     Call(noSeed,"Restore");
     Check(hidden.enabled&&!hidden.forceRenderingOff&&!revealed.enabled&&revealed.forceRenderingOff&&shared.enabled&&!shared.forceRenderingOff&&!staticDetail.enabled&&staticDetail.forceRenderingOff&&!switchDetail.enabled&&switchDetail.forceRenderingOff&&occludedSwitch.enabled&&!occludedSwitch.forceRenderingOff,"disabled seed restores all exact renderer baselines");
     Check(EditorApplication.isPaused,"Editor remains paused");
@@ -213,7 +213,7 @@ finally
 {
     try
     {
-        foreach(var gate in gates){try{Call(gate,"Restore");}finally{Call(Get(gate,"dynamicGrid"),"StopObserving");}}
+        foreach(var gate in gates){try{Call(gate,"Restore");}finally{Call(Get(gate,"_dynamicGrid"),"StopObserving");}}
     }
     finally
     {

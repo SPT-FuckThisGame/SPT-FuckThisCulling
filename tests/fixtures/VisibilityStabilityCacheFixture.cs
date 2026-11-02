@@ -3,7 +3,7 @@
 const string root="@@REPO@@";
 const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-var type=assembly.GetType("FuckThisCulling.VisibilityDeltaCache",true);
+var type=assembly.GetType("FuckThisCulling.Engine.VisibilityDeltaCache",true);
 var update=type.GetMethod("Update",flags);var reset=type.GetMethod("Reset",flags);var invalidate=type.GetMethod("Invalidate",flags);
 int checks=0;void Check(bool okay,string why){checks++;if(!okay)throw new Exception("Visibility stability cache fixture: "+why);}
 object Cache(int n)=>Activator.CreateInstance(type,flags,null,new object[]{n},null);
@@ -74,7 +74,7 @@ for(int raw=0;raw<4;raw++)for(int lane=0;lane<7;lane++)
 {
     EditorApplication.isPaused=true;
     Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
-    var engineType=assembly.GetType("FuckThisCulling.VisibilityEngine",true);var hostType=assembly.GetType("FuckThisCulling.Plugin",true);
+    var engineType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine",true);var hostType=assembly.GetType("FuckThisCulling.Plugin",true);
     var boxType=engineType.GetNestedType("Box",BindingFlags.NonPublic);var slotType=engineType.GetNestedType("Slot",BindingFlags.NonPublic);
     object Empty(Type t)=>System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t);
     void Set(object o,string name,object value)=>o.GetType().GetField(name,flags).SetValue(o,value);
@@ -84,25 +84,25 @@ for(int raw=0;raw<4;raw++)for(int lane=0;lane<7;lane++)
     object Config<T>(T value){var c=Empty(generic.MakeGenericType(typeof(T)));Set(c,"_typedValue",value);return c;}
     object Engine()
     {
-        var h=Empty(hostType);Set(h,"<Mode>k__BackingField",Enum.Parse(assembly.GetType("FuckThisCulling.TestMode"),"D"));Set(h,"debugSetting",Config(false));
+        var h=Empty(hostType);Set(h,"<Mode>k__BackingField",Enum.Parse(assembly.GetType("FuckThisCulling.TestMode"),"D"));Set(h,"_debugSetting",Config(false));
         foreach(string name in new[]{"CullLoot","CullMovables","CullWindows","IncludePanes"})Set(h,name,Config(true));
         Set(h,"KeepShadows",Config(false));Set(h,"CoverJitterCycle",Config(false));Set(h,"StableQueries",Config(1));
         Set(h,"BoundsScale",Config(1.05f));Set(h,"BoundsPadding",Config(.75f));Set(h,"HideBudget",Config(256));Set(h,"MaxExternalStatusChecksPerFrame",Config(32));
-        var e=Empty(engineType);Set(e,"host",h);Set(e,"pc",Activator.CreateInstance(assembly.GetType("FuckThisCulling.PcGeometryGate"),true));
-        Set(e,"mask",-1);Set(e,"registryReady",true);Set(e,"generation",7);Set(e,"pendingHead",-1);Set(e,"pendingTail",-1);Set(e,"budgetFrame",-1);Set(e,"coverageFrame",-1);
-        foreach(string name in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline"})
+        var e=Empty(engineType);Set(e,"_host",h);Set(e,"_pc",Activator.CreateInstance(assembly.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate"),true));
+        Set(e,"_mask",-1);Set(e,"_registryReady",true);Set(e,"_generation",7);Set(e,"_pendingHead",-1);Set(e,"_pendingTail",-1);Set(e,"_budgetFrame",-1);Set(e,"_coverageFrame",-1);
+        foreach(string name in new[]{"_entries","_owned","_desired","_retry","_waiting","_levels","_rendererIndex","_ownerEntries","_scanSeen","_dynamicEntries","_dirtyBounds","_freeDynamicEntries","_ownerQueue","_queuedOwners","_retiredOwners","_activationDeadline"})
         {var field=engineType.GetField(name,flags);field.SetValue(e,Activator.CreateInstance(field.FieldType));}
         foreach(string name in new[]{"Eligible","InFrustum","Suppressed","AlreadyDisabled"})Set(e,name,new int[3]);
-        Set(e,"boxes",Array.CreateInstance(boxType,260));Set(e,"applyQueue",new int[260]);Set(e,"slots",Array.CreateInstance(slotType,3));
-        Set(e,"deltaCache",Cache(260));Set(e,"compactWords",69);Set(e,"dirtyMaskWords",3);Set(e,"words",73);Set(e,"lastDecodedToken",-1);return e;
+        Set(e,"_boxes",Array.CreateInstance(boxType,260));Set(e,"_applyQueue",new int[260]);Set(e,"_slots",Array.CreateInstance(slotType,3));
+        Set(e,"_deltaCache",Cache(260));Set(e,"_compactWords",69);Set(e,"_dirtyMaskWords",3);Set(e,"_words",73);Set(e,"_lastDecodedToken",-1);return e;
     }
     // Lower/raise/disable/enable share, lower/raise distance alone, then both in one edit.
     var policies=new float[,]{{50,50,10,50},{10,50,75,50},{75,50,0,50},{0,50,75,50},{75,50,75,25},{75,25,75,100},{75,100,10,25}};
     foreach(bool gpuMask in new[]{true})
     for(int policy=0;policy<policies.GetLength(0);policy++)
     {
-        var engine=Engine();var host=Get(engine,"host");var cache=Get(engine,"deltaCache");var objects=new List<GameObject>();
-        var commands=new UnityEngine.Rendering.CommandBuffer{name="visible-share policy fixture"};Set(engine,"renderCommands",commands);
+        var engine=Engine();var host=Get(engine,"_host");var cache=Get(engine,"_deltaCache");var objects=new List<GameObject>();
+        var commands=new UnityEngine.Rendering.CommandBuffer{name="visible-share policy fixture"};Set(engine,"_renderCommands",commands);
         try
         {
             var renderers=new List<MeshRenderer>();
@@ -111,25 +111,25 @@ for(int raw=0;raw<4;raw++)for(int lane=0;lane<7;lane++)
                 var go=GameObject.CreatePrimitive(PrimitiveType.Cube);go.name="HiZ policy cache "+policy+" "+(gpuMask?"GPU mask":"CPU packed")+" lane "+i;objects.Add(go);
                 var renderer=go.GetComponent<MeshRenderer>();renderers.Add(renderer);Call(engine,"AddCandidate",renderer,go.GetComponent<MeshFilter>(),renderer.sharedMaterials);
             }
-            var entries=(System.Collections.IList)Get(engine,"entries");var ownedEntry=entries[0];var queuedEntry=entries[1];var stableEntry=entries[2];
+            var entries=(System.Collections.IList)Get(engine,"_entries");var ownedEntry=entries[0];var queuedEntry=entries[1];var stableEntry=entries[2];
             object Packet(int token)
             {
-                var slot=Activator.CreateInstance(slotType,true);Set(slot,"token",token);Set(slot,"generation",Get(engine,"generation"));
+                var slot=Activator.CreateInstance(slotType,true);Set(slot,"token",token);Set(slot,"generation",Get(engine,"_generation"));
                 Set(slot,"rotation",Quaternion.identity);Set(slot,"queryProjection",Matrix4x4.identity);return slot;
             }
-            var oldPacket=Packet(99);Set(engine,"retained",oldPacket);var oldData=new uint[73];oldData[4]=1;
+            var oldPacket=Packet(99);Set(engine,"_retained",oldPacket);var oldData=new uint[73];oldData[4]=1;
             Call(engine,"ConsumeData",oldData,false);
             Check(renderers[0].forceRenderingOff&&(bool)Get(ownedEntry,"owned"),"policy "+policy+" starts with an actual owned hide");
-            Set(host,"StableQueries",Config(3));Set(engine,"detailMode",2);
+            Set(host,"StableQueries",Config(3));Set(engine,"_detailMode",2);
             Call(cache,"SetTinyHoleFiltering",true);oldData[4]=0x00008501u;Call(cache,"Update",oldData,4);oldData[4]=1;Call(cache,"Update",oldData,4);
-            Check((int)Get(cache,"tinyHeld")==1&&(int)Get(cache,"tinyTouchedCount")>0,"policy "+policy+" seeds contradicted tiny-hole history");
+            Check((int)Get(cache,"tinyHeld")==1&&(int)Get(cache,"_tinyTouchedCount")>0,"policy "+policy+" seeds contradicted tiny-hole history");
             Call(engine,"AddDesired",1);Set(queuedEntry,"admitted",true);Call(engine,"QueueHide",1);
             Call(engine,"AddDesired",2);Call(engine,"AddWaiting",2);
-            Set(engine,"tinyViewValid",true);
+            Set(engine,"_tinyViewValid",true);
             Call(cache,"MarkGpuRepair",0);Call(cache,"AdvanceGpuRepairs");Call(cache,"MarkGpuRepair",4);
-            var slots=(Array)Get(engine,"slots");var busyPacket=Packet(100);Set(oldPacket,"ready",true);Set(busyPacket,"ready",true);Set(busyPacket,"busy",true);
+            var slots=(Array)Get(engine,"_slots");var busyPacket=Packet(100);Set(oldPacket,"ready",true);Set(busyPacket,"ready",true);Set(busyPacket,"busy",true);
             slots.SetValue(oldPacket,0);slots.SetValue(busyPacket,1);
-            Set(engine,"lastDecodedToken",99);Set(engine,"lastConsumed",99);Set(engine,"admissionToken",99);Set(engine,"applied",true);
+            Set(engine,"_lastDecodedToken",99);Set(engine,"_lastConsumed",99);Set(engine,"_admissionToken",99);Set(engine,"_applied",true);
             commands.SetGlobalFloat(Shader.PropertyToID("VisibilityPolicyFixture"),1f);
             Check((bool)Get(queuedEntry,"pending")&&(bool)Get(stableEntry,"waiting")&&commands.sizeInBytes>0,"policy "+policy+" seeds pending hide, proof and queued commands");
             Set(host,"DecalVisibleSharePercent",Config(policies[policy,0]));Set(host,"DecalMinimumDistanceMetres",Config(policies[policy,1]));
@@ -137,48 +137,48 @@ for(int raw=0;raw<4;raw++)for(int lane=0;lane<7;lane++)
             var oldShadow=renderers[0].shadowCastingMode;bool oldEnabled=renderers[0].enabled;int oldCommandBytes=commands.sizeInBytes;
             void Unchanged(string stage)
             {
-                Check((int)Get(engine,"generation")==7&&!(bool)Get(engine,"classificationInvalid")&&ReferenceEquals(Get(engine,"retained"),oldPacket),stage+" keeps packet generation/classification");
-                Check((bool)Get(oldPacket,"ready")&&(bool)Get(busyPacket,"ready")&&(int)Get(engine,"lastDecodedToken")==99&&(int)Get(engine,"lastConsumed")==99&&(bool)Get(engine,"applied"),stage+" keeps ready/predecessor/applied state");
-                Check((bool)Get(queuedEntry,"pending")&&(int)Get(engine,"pendingCount")==1&&(int)Get(cache,"tinyHeld")==1,stage+" keeps pending/tiny-hole evidence");
+                Check((int)Get(engine,"_generation")==7&&!(bool)Get(engine,"_classificationInvalid")&&ReferenceEquals(Get(engine,"_retained"),oldPacket),stage+" keeps packet generation/classification");
+                Check((bool)Get(oldPacket,"ready")&&(bool)Get(busyPacket,"ready")&&(int)Get(engine,"_lastDecodedToken")==99&&(int)Get(engine,"_lastConsumed")==99&&(bool)Get(engine,"_applied"),stage+" keeps ready/predecessor/applied state");
+                Check((bool)Get(queuedEntry,"pending")&&(int)Get(engine,"_pendingCount")==1&&(int)Get(cache,"tinyHeld")==1,stage+" keeps pending/tiny-hole evidence");
                 Check(commands.sizeInBytes==oldCommandBytes,stage+" keeps commands");
             }
             Call(engine,"SyncDecalPolicy");Unchanged("first observation "+policy);
-            Check((bool)Get(engine,"decalPolicyObserved")&&(float)Get(engine,"decalVisibleSharePercent")==policies[policy,0]&&(float)Get(engine,"decalMinimumDistanceMetres")==policies[policy,1],"first observation stores both settings "+policy);
+            Check((bool)Get(engine,"_decalPolicyObserved")&&(float)Get(engine,"_decalVisibleSharePercent")==policies[policy,0]&&(float)Get(engine,"_decalMinimumDistanceMetres")==policies[policy,1],"first observation stores both settings "+policy);
             Call(engine,"SyncDecalPolicy");Unchanged("identical values "+policy);
             Set(host,"DecalVisibleSharePercent",Config(policies[policy,2]));Set(host,"DecalMinimumDistanceMetres",Config(policies[policy,3]));
             Call(engine,"SyncDecalPolicy");
-            Check((int)Get(engine,"generation")==8&&(bool)Get(engine,"classificationInvalid")&&(long)Get(engine,"ClassificationResets")==resets,"policy "+policy+" defers classification reset and increments generation exactly once");
-            Check((float)Get(engine,"decalVisibleSharePercent")==policies[policy,2]&&(float)Get(engine,"decalMinimumDistanceMetres")==policies[policy,3],"policy "+policy+" observes both edited values");
-            Check(Get(engine,"retained")==null&&!(bool)Get(oldPacket,"ready")&&!(bool)Get(busyPacket,"ready")&&(bool)Get(busyPacket,"busy"),"policy "+policy+" retires ready/retained packets without recycling in-flight work");
-            Check((int)Get(engine,"lastDecodedToken")==-1&&(int)Get(engine,"lastConsumed")==-1&&!(bool)Get(engine,"applied")&&commands.sizeInBytes==0,"policy "+policy+" invalidates predecessor/applied state and recorded commands");
-            Check((int)Get(cache,"tinyHeld")==0&&(int)Get(cache,"tinyTouchedCount")==0&&!(bool)Get(engine,"tinyViewValid"),"policy "+policy+" clears sparse tiny-hole history and view");
-            Check((bool)Get(engine,"holdNewOcclusion"),"policy "+policy+" requires fresh coverage");
-            Check(!(bool)Get(queuedEntry,"pending")&&(int)Get(queuedEntry,"pendingPrevious")==-1&&(int)Get(queuedEntry,"pendingNext")==-1&&(int)Get(engine,"pendingCount")==0&&(int)Get(engine,"pendingHead")==-1&&(int)Get(engine,"pendingTail")==-1,"policy "+policy+" cancels the old pending hide");
-            Check(renderers[0].forceRenderingOff&&renderers[0].enabled==oldEnabled&&renderers[0].shadowCastingMode==oldShadow&&(bool)Get(ownedEntry,"owned")&&((List<int>)Get(engine,"owned")).SequenceEqual(new[]{0})&&(long)Get(engine,"StateWrites")==writes&&(long)Get(engine,"RestoreTransitions")==restores,"policy "+policy+" preserves actual renderer flags and ownership without restore writes");
+            Check((int)Get(engine,"_generation")==8&&(bool)Get(engine,"_classificationInvalid")&&(long)Get(engine,"ClassificationResets")==resets,"policy "+policy+" defers classification reset and increments generation exactly once");
+            Check((float)Get(engine,"_decalVisibleSharePercent")==policies[policy,2]&&(float)Get(engine,"_decalMinimumDistanceMetres")==policies[policy,3],"policy "+policy+" observes both edited values");
+            Check(Get(engine,"_retained")==null&&!(bool)Get(oldPacket,"ready")&&!(bool)Get(busyPacket,"ready")&&(bool)Get(busyPacket,"busy"),"policy "+policy+" retires ready/retained packets without recycling in-flight work");
+            Check((int)Get(engine,"_lastDecodedToken")==-1&&(int)Get(engine,"_lastConsumed")==-1&&!(bool)Get(engine,"_applied")&&commands.sizeInBytes==0,"policy "+policy+" invalidates predecessor/applied state and recorded commands");
+            Check((int)Get(cache,"tinyHeld")==0&&(int)Get(cache,"_tinyTouchedCount")==0&&!(bool)Get(engine,"_tinyViewValid"),"policy "+policy+" clears sparse tiny-hole history and view");
+            Check((bool)Get(engine,"_holdNewOcclusion"),"policy "+policy+" requires fresh coverage");
+            Check(!(bool)Get(queuedEntry,"pending")&&(int)Get(queuedEntry,"pendingPrevious")==-1&&(int)Get(queuedEntry,"pendingNext")==-1&&(int)Get(engine,"_pendingCount")==0&&(int)Get(engine,"_pendingHead")==-1&&(int)Get(engine,"_pendingTail")==-1,"policy "+policy+" cancels the old pending hide");
+            Check(renderers[0].forceRenderingOff&&renderers[0].enabled==oldEnabled&&renderers[0].shadowCastingMode==oldShadow&&(bool)Get(ownedEntry,"owned")&&((List<int>)Get(engine,"_owned")).SequenceEqual(new[]{0})&&(long)Get(engine,"StateWrites")==writes&&(long)Get(engine,"RestoreTransitions")==restores,"policy "+policy+" preserves actual renderer flags and ownership without restore writes");
             Call(engine,"SyncDecalPolicy");Call(engine,"SyncDecalPolicy");
-            Check((int)Get(engine,"generation")==8&&(long)Get(engine,"ClassificationResets")==resets,"policy "+policy+" unchanged edited values do not invalidate again");
+            Check((int)Get(engine,"_generation")==8&&(long)Get(engine,"ClassificationResets")==resets,"policy "+policy+" unchanged edited values do not invalidate again");
             Call(engine,"PumpSuppression",false);
             Check(!renderers[1].forceRenderingOff&&!(bool)Get(queuedEntry,"pending"),"policy "+policy+" cannot drain a canceled old-policy hide before a fresh packet");
             void PollPolicy(string stage,bool resetDone)
             {
-                long clock=(long)Get(engine,"confirmationClock");int desiredCount=((List<int>)Get(engine,"desired")).Count,waitingCount=((List<int>)Get(engine,"waiting")).Count,ownedCount=((List<int>)Get(engine,"owned")).Count,pendingCount=(int)Get(engine,"pendingCount");
+                long clock=(long)Get(engine,"_confirmationClock");int desiredCount=((List<int>)Get(engine,"_desired")).Count,waitingCount=((List<int>)Get(engine,"_waiting")).Count,ownedCount=((List<int>)Get(engine,"_owned")).Count,pendingCount=(int)Get(engine,"_pendingCount");
                 Call(engine,"SyncDecalPolicy");Call(engine,"SyncDecalPolicy");
-                Check((int)Get(engine,"generation")==8&&(bool)Get(engine,"classificationInvalid")==!resetDone&&(long)Get(engine,"ClassificationResets")==resets+(resetDone?1:0),stage+" unchanged polling keeps exactly one generation cutover/reset");
-                Check((long)Get(engine,"confirmationClock")==clock&&((List<int>)Get(engine,"desired")).Count==desiredCount&&((List<int>)Get(engine,"waiting")).Count==waitingCount&&((List<int>)Get(engine,"owned")).Count==ownedCount&&(int)Get(engine,"pendingCount")==pendingCount,stage+" unchanged polling preserves proof, admission and ownership");
+                Check((int)Get(engine,"_generation")==8&&(bool)Get(engine,"_classificationInvalid")==!resetDone&&(long)Get(engine,"ClassificationResets")==resets+(resetDone?1:0),stage+" unchanged polling keeps exactly one generation cutover/reset");
+                Check((long)Get(engine,"_confirmationClock")==clock&&((List<int>)Get(engine,"_desired")).Count==desiredCount&&((List<int>)Get(engine,"_waiting")).Count==waitingCount&&((List<int>)Get(engine,"_owned")).Count==ownedCount&&(int)Get(engine,"_pendingCount")==pendingCount,stage+" unchanged polling preserves proof, admission and ownership");
             }
             void FreshPacket(int token,uint packed,int predecessor,uint changedWords)
             {
                 var packet=Packet(token);var data=new uint[73];data[3]=(uint)token;data[4]=packed;data[69]=(uint)predecessor;data[70]=changedWords;
-                Set(packet,"data",data);Call(engine,"SnapshotCoverage",packet);Set(engine,"retained",packet);Set(engine,"budgetFrame",-1);
+                Set(packet,"data",data);Call(engine,"SnapshotCoverage",packet);Set(engine,"_retained",packet);Set(engine,"_budgetFrame",-1);
             }
             void ProofState(int sample,string stage)
             {
                 bool admitted=sample==3;
-                Check((int)Get(engine,"EffectiveConfirmationQueries")==3&&(long)Get(engine,"confirmationClock")==sample&&((List<int>)Get(engine,"desired")).OrderBy(x=>x).SequenceEqual(new[]{0,1,2}),stage+" keeps all occluded lanes desired and advances one of three required samples");
+                Check((int)Get(engine,"EffectiveConfirmationQueries")==3&&(long)Get(engine,"_confirmationClock")==sample&&((List<int>)Get(engine,"_desired")).OrderBy(x=>x).SequenceEqual(new[]{0,1,2}),stage+" keeps all occluded lanes desired and advances one of three required samples");
                 Check((bool)Get(ownedEntry,"desired")&&(bool)Get(ownedEntry,"admitted")&&(bool)Get(ownedEntry,"owned")&&!(bool)Get(ownedEntry,"waiting")&&!(bool)Get(ownedEntry,"pending")&&renderers[0].forceRenderingOff,stage+" preserves the pre-edit owned lane");
                 foreach(var entry in new[]{queuedEntry,stableEntry})
                     Check((bool)Get(entry,"desired")&&(bool)Get(entry,"waiting")==!admitted&&(bool)Get(entry,"admitted")==admitted&&(bool)Get(entry,"owned")==admitted&&!(bool)Get(entry,"pending")&&(int)Get(entry,"occludedSamples")==(admitted?3:1)&&(long)Get(entry,"confirmationDeadline")==3,stage+" reason33/reason39 waits twice and admits only on its third fresh sample");
-                Check(((List<int>)Get(engine,"waiting")).Count==(admitted?0:2)&&((List<int>)Get(engine,"owned")).Count==(admitted?3:1)&&(int)Get(engine,"pendingCount")==0&&(int)Get(engine,"pendingHead")==-1&&(int)Get(engine,"pendingTail")==-1&&renderers[1].forceRenderingOff==admitted&&renderers[2].forceRenderingOff==admitted,stage+" has exact waiting/owned counts and no stranded pending hide");
+                Check(((List<int>)Get(engine,"_waiting")).Count==(admitted?0:2)&&((List<int>)Get(engine,"_owned")).Count==(admitted?3:1)&&(int)Get(engine,"_pendingCount")==0&&(int)Get(engine,"_pendingHead")==-1&&(int)Get(engine,"_pendingTail")==-1&&renderers[1].forceRenderingOff==admitted&&renderers[2].forceRenderingOff==admitted,stage+" has exact waiting/owned counts and no stranded pending hide");
                 Check((long)Get(engine,"StateWrites")==writes+(admitted?2:0)&&(long)Get(engine,"RestoreTransitions")==restores&&(int)Get(cache,"tinyHeld")==0,stage+" neither restores owned geometry nor disproves uncontradicted tiny-hole occlusion");
             }
             long maskQueries=(long)Get(engine,"GpuMaskQueries");
@@ -189,22 +189,22 @@ for(int raw=0;raw<4;raw++)for(int lane=0;lane<7;lane++)
                 string stage="policy "+policy+" "+(gpuMask?"GPU mask":"CPU packed")+" sample "+sample;
                 FreshPacket(100+sample,0x009D8501u,sample==1?99:99+sample,0);
                 PollPolicy(stage+" before consume",sample>1);
-                if(sample==1)Check((bool)Get(engine,"holdNewOcclusion"),stage+" starts with the real cutover hold");
+                if(sample==1)Check((bool)Get(engine,"_holdNewOcclusion"),stage+" starts with the real cutover hold");
                 Call(engine,"ConsumeRetained","");
-                Check(!(bool)Get(engine,"holdNewOcclusion")&&(int)Get(engine,"admissionToken")==100+sample&&(int)Get(engine,"lastDecodedToken")==100+sample&&(int)Get(engine,"lastConsumed")==100+sample,stage+" accepted retained consumption releases the hold and records the fresh token");
+                Check(!(bool)Get(engine,"_holdNewOcclusion")&&(int)Get(engine,"_admissionToken")==100+sample&&(int)Get(engine,"_lastDecodedToken")==100+sample&&(int)Get(engine,"_lastConsumed")==100+sample,stage+" accepted retained consumption releases the hold and records the fresh token");
                 PollPolicy(stage+" after consume",true);ProofState(sample,stage);
                 Check((long)Get(engine,"GpuMaskQueries")==maskQueries+(sample-1),stage+" selects full first decode then consecutive empty-mask proof");
                 if(sample==1)
                 {
                     Check(Value(cache,"ChangedCount")==3&&((byte[])Get(cache,"PreviousStates")).Take(3).All(x=>x==255),stage+" ignores the old predecessor and publishes every eligible lane as fresh");
-                    Check(((uint[])Get(cache,"gpuRepairs")).All(x=>x==0)&&((uint[])Get(cache,"previousGpuRepairs")).All(x=>x==0)&&(int)Get(cache,"tinyHeld")==0,stage+" resets sparse repair and contradicted tiny metadata");
+                    Check(((uint[])Get(cache,"_gpuRepairs")).All(x=>x==0)&&((uint[])Get(cache,"_previousGpuRepairs")).All(x=>x==0)&&(int)Get(cache,"tinyHeld")==0,stage+" resets sparse repair and contradicted tiny metadata");
                 }
                 else Check(Value(cache,"ChangedCount")==0&&(int)Get(engine,"ActionableRenderers")==0&&(!gpuMask||(int)Get(engine,"ScannedWords")==0),stage+" unchanged raw packets advance proof without classification changes or GPU dirty words");
                 PollPolicy(stage+" before duplicate",true);Call(engine,"ConsumeRetained","");PollPolicy(stage+" after duplicate",true);ProofState(sample,stage+" duplicate");
                 Check((long)Get(engine,"GpuMaskQueries")==maskQueries+(sample-1),stage+" retained duplicate neither decodes again nor advances proof");
             }
             FreshPacket(104,0,103,1);PollPolicy("before visible contradiction "+policy,true);Call(engine,"ConsumeRetained","");
-            Check(renderers.All(r=>!r.forceRenderingOff)&&entries.Cast<object>().All(e=>!(bool)Get(e,"owned")&&!(bool)Get(e,"desired")&&!(bool)Get(e,"admitted")&&!(bool)Get(e,"waiting")&&!(bool)Get(e,"pending"))&&((List<int>)Get(engine,"owned")).Count==0&&((List<int>)Get(engine,"desired")).Count==0&&((List<int>)Get(engine,"waiting")).Count==0&&(int)Get(engine,"pendingCount")==0&&(long)Get(engine,"RestoreTransitions")==restores+3,"policy "+policy+" fresh visible contradiction immediately reveals every owned lane and cancels its proof");
+            Check(renderers.All(r=>!r.forceRenderingOff)&&entries.Cast<object>().All(e=>!(bool)Get(e,"owned")&&!(bool)Get(e,"desired")&&!(bool)Get(e,"admitted")&&!(bool)Get(e,"waiting")&&!(bool)Get(e,"pending"))&&((List<int>)Get(engine,"_owned")).Count==0&&((List<int>)Get(engine,"_desired")).Count==0&&((List<int>)Get(engine,"_waiting")).Count==0&&(int)Get(engine,"_pendingCount")==0&&(long)Get(engine,"RestoreTransitions")==restores+3,"policy "+policy+" fresh visible contradiction immediately reveals every owned lane and cancels its proof");
             Call(engine,"PumpSuppression",false);PollPolicy("after visible contradiction "+policy,true);
             Check(renderers.All(r=>!r.forceRenderingOff)&&(int)Get(cache,"tinyHeld")==1,"policy "+policy+" visible contradiction stays revealed and deliberately disproves reason33 for this view");
             FreshPacket(105,0x009D8501u,104,1);PollPolicy("before contradicted reocclusion "+policy,true);Call(engine,"ConsumeRetained","");PollPolicy("after contradicted reocclusion "+policy,true);

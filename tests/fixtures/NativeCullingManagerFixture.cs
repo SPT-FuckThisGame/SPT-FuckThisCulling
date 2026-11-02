@@ -7,7 +7,7 @@ const BindingFlags statics=BindingFlags.Static|BindingFlags.Public|BindingFlags.
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-var runtime=assembly.GetType("FuckThisCulling.NativeCullingManager",true);
+var runtime=assembly.GetType("FuckThisCulling.Native.NativeCullingManager",true);
 FieldInfo Field(Type type,string name,BindingFlags binding)=>type.GetField(name,binding)??throw new Exception("Missing native culling fixture field: "+type.FullName+"."+name);
 MethodInfo Method(string name,params Type[] parameters)=>runtime.GetMethod(name,statics,null,parameters,null)??throw new Exception("Missing native culling contract: "+name);
 object Value(string name)

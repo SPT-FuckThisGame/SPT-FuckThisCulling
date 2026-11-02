@@ -82,7 +82,7 @@ FPS G-buffer, by pixel shader, H1 / P1:
   - Renderers whose proof is still pending at confirmation or jitter-cycle gates.
   - Renderers that PC hides through `ScreenDistanceSwitcher` or static LOD cells and that Hi-Z deliberately reveals at handoff.
   - Conservative bounds-box tests: large boxes around thin, occluded geometry.
-- Next step: run the culling census (`CullingCensus.cs`, `estimated_query_colour_draws`) at this pose in D and in A. Attribute these shader buckets to coverage category, LOD state and static-batch membership. Check `Vert Paint Shader Solid` and `Cutout/Bumped Diffuse` first, because PC hides most of them.
+- Next step: run the culling census (`src/FuckThisCulling/Engine/Diagnostics/VisibilityEngine.CullingCensus.cs`, `estimated_query_colour_draws`) at this pose in D and in A. Attribute these shader buckets to coverage category, LOD state and static-batch membership. Check `Vert Paint Shader Solid` and `Cutout/Bumped Diffuse` first, because PC hides most of them.
 
 ### 2. Unity instanced batches
 

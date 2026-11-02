@@ -17,7 +17,7 @@ try{
 var plugin=go.AddComponent(type);
 baseType.GetField("<Config>k__BackingField",flags).SetValue(plugin,cfg);
 go.SetActive(true);
-if(type.GetField("benchmark",flags).GetValue(plugin)==null)throw new InvalidOperationException("Actual Awake did not finish");
+if(type.GetField("_benchmark",flags).GetValue(plugin)==null)throw new InvalidOperationException("Actual Awake did not finish");
 AppDomain.CurrentDomain.SetData("FuckThisCulling.MeasurementPlugin",new Dictionary<string,object>{{"plugin",plugin},{"go",go},{"assembly",a},{"status","ready"}});
 return "Actual research plugin loaded; source="+a.Location+" mvid="+a.ManifestModule.ModuleVersionId+"; config is installed snapshot, SaveOnConfigSet=false; starts A";
 }catch{Object.DestroyImmediate(go);throw;}

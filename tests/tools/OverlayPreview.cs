@@ -4,7 +4,7 @@ const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.
 if(AppDomain.CurrentDomain.GetData(key)!=null)throw new Exception("Inspect/close existing overlay preview before recreating");
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");
 var a=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-var ht=a.GetType("FuckThisCulling.OverlayHistory",true);var it=ht.GetNestedType("Input",flags);var pt=a.GetType("FuckThisCulling.OverlayPanel",true);
+var ht=a.GetType("FuckThisCulling.Overlay.OverlayHistory",true);var it=ht.GetNestedType("Input",flags);var pt=a.GetType("FuckThisCulling.Overlay.OverlayPanel",true);
 var history=Activator.CreateInstance(ht,true);var panel=Activator.CreateInstance(pt,true);object input=Activator.CreateInstance(it);
 void Set(string n,object value){var f=it.GetField(n,flags);f.SetValue(input,Convert.ChangeType(value,f.FieldType));}
 double total=0,gpu=0;long writes=0,hides=0,reveals=0,samples=0;

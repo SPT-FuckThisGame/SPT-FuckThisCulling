@@ -2,7 +2,7 @@
 EditorApplication.isPaused=true;
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-var engineType=assembly.GetType("FuckThisCulling.VisibilityEngine",true);var hostType=assembly.GetType("FuckThisCulling.Plugin",true);
+var engineType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine",true);var hostType=assembly.GetType("FuckThisCulling.Plugin",true);
 const BindingFlags flags=BindingFlags.Instance|BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
 object Empty(Type type)=>System.Runtime.Serialization.FormatterServices.GetUninitializedObject(type);
 void Set(object value,string name,object field)=>value.GetType().GetField(name,flags).SetValue(value,field);
@@ -18,25 +18,25 @@ object Engine(int capacity)
     foreach(string name in new[]{"CullLoot","CullMovables","CullWindows","IncludePanes"})Set(host,name,Config(true));
     Set(host,"KeepShadows",Config(false));Set(host,"CoverJitterCycle",Config(false));Set(host,"StableQueries",Config(1));
     Set(host,"BoundsScale",Config(1f));Set(host,"BoundsPadding",Config(.1f));Set(host,"StaticBoundsPadding",Config(-1f));
-    var engine=Empty(engineType);Set(engine,"host",host);Set(engine,"pc",Activator.CreateInstance(assembly.GetType("FuckThisCulling.PcGeometryGate"),true));
-    Set(engine,"mask",-1);Set(engine,"registryReady",true);Set(engine,"generation",1);Set(engine,"pendingHead",-1);Set(engine,"pendingTail",-1);
-    Set(engine,"boxSettingsCaptured",true);Set(engine,"boxScale",1f);Set(engine,"boxPadding",.1f);Set(engine,"staticBoxPadding",-1f);
-    foreach(string name in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline"})
+    var engine=Empty(engineType);Set(engine,"_host",host);Set(engine,"_pc",Activator.CreateInstance(assembly.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate"),true));
+    Set(engine,"_mask",-1);Set(engine,"_registryReady",true);Set(engine,"_generation",1);Set(engine,"_pendingHead",-1);Set(engine,"_pendingTail",-1);
+    Set(engine,"_boxSettingsCaptured",true);Set(engine,"_boxScale",1f);Set(engine,"_boxPadding",.1f);Set(engine,"_staticBoxPadding",-1f);
+    foreach(string name in new[]{"_entries","_owned","_desired","_retry","_waiting","_levels","_rendererIndex","_ownerEntries","_scanSeen","_dynamicEntries","_dirtyBounds","_freeDynamicEntries","_ownerQueue","_queuedOwners","_retiredOwners","_activationDeadline"})
     {var field=engineType.GetField(name,flags);field.SetValue(engine,Activator.CreateInstance(field.FieldType));}
     foreach(string name in new[]{"Eligible","InFrustum","Suppressed","AlreadyDisabled"})Set(engine,name,new int[3]);
-    Set(engine,"boxes",Array.CreateInstance(engineType.GetNestedType("Box",BindingFlags.NonPublic),capacity));
-    Set(engine,"slots",Array.CreateInstance(engineType.GetNestedType("Slot",BindingFlags.NonPublic),3));Set(engine,"applyQueue",new int[capacity]);
-    Set(engine,"deltaCache",Activator.CreateInstance(assembly.GetType("FuckThisCulling.VisibilityDeltaCache"),flags,null,new object[]{capacity},null));return engine;
+    Set(engine,"_boxes",Array.CreateInstance(engineType.GetNestedType("Box",BindingFlags.NonPublic),capacity));
+    Set(engine,"_slots",Array.CreateInstance(engineType.GetNestedType("Slot",BindingFlags.NonPublic),3));Set(engine,"_applyQueue",new int[capacity]);
+    Set(engine,"_deltaCache",Activator.CreateInstance(assembly.GetType("FuckThisCulling.Engine.VisibilityDeltaCache"),flags,null,new object[]{capacity},null));return engine;
 }
 MeshRenderer Renderer(string name,params Material[] shared)
 {
     var go=GameObject.CreatePrimitive(PrimitiveType.Cube);go.name=name;objects.Add(go);var renderer=go.GetComponent<MeshRenderer>();renderer.sharedMaterials=shared;return renderer;
 }
 Material MaterialFor(Shader shader){var material=new Material(shader);materials.Add(material);return material;}
-uint Tag(object engine,int index)=>(uint)Get(((Array)Get(engine,"boxes")).GetValue(index),"tag");
-object Entry(object engine,int index)=>((System.Collections.IList)Get(engine,"entries"))[index];
+uint Tag(object engine,int index)=>(uint)Get(((Array)Get(engine,"_boxes")).GetValue(index),"tag");
+object Entry(object engine,int index)=>((System.Collections.IList)Get(engine,"_entries"))[index];
 void Add(object engine,MeshRenderer renderer)=>Call(engine,"AddCandidate",renderer,renderer.GetComponent<MeshFilter>(),renderer.sharedMaterials);
-void Refresh(object engine,int index){Set(engine,"coveragePass",(int)Get(engine,"coveragePass")+1);Call(engine,"RefreshDynamicEntry",index);}
+void Refresh(object engine,int index){Set(engine,"_coveragePass",(int)Get(engine,"_coveragePass")+1);Call(engine,"RefreshDynamicEntry",index);}
 void Classifies(Material[] shared,bool expected,string why)
 {
     object[] args={shared,false};byte kind=(byte)engineType.GetMethod("MaterialKind",flags).Invoke(null,args);
@@ -70,16 +70,16 @@ try
     Check((Tag(engine,1)&1024u)==0&&(Tag(engine,2)&1024u)==0,"mixed and non-Decal registrations leave bit1024 clear");
     Check((byte)Get(entry,"kind")==0&&(Tag(engine,0)&255u)==0,"decal classification does not change material kind");
     // Independent tag flags compose, including nonzero kinds; no decal-specific kind is introduced.
-    Set(engine,"smallDistanceEnabled",true);Set(engine,"smallDiameter",100f);Set(engine,"staticBoxPadding",.1f);Set(entry,"dynamic",false);
+    Set(engine,"_smallDistanceEnabled",true);Set(engine,"_smallDiameter",100f);Set(engine,"_staticBoxPadding",.1f);Set(entry,"dynamic",false);
     foreach(byte kind in new byte[]{0,1,2})
     {
         Set(entry,"kind",kind);var box=Call(engine,"MakeBox",entry,all.bounds);uint tag=(uint)Get(box,"tag");
         Check(tag==((uint)kind|1024u|256u|(kind==1?0u:512u)),"decal tag composes with kind "+kind+", small-object and static-padding flags");
     }
-    Set(entry,"kind",(byte)0);Set(entry,"dynamic",true);Set(engine,"smallDistanceEnabled",false);Set(engine,"staticBoxPadding",-1f);
+    Set(entry,"kind",(byte)0);Set(entry,"dynamic",true);Set(engine,"_smallDistanceEnabled",false);Set(engine,"_staticBoxPadding",-1f);
     all.transform.position+=Vector3.right*20;Refresh(engine,0);
     Check((bool)Get(entry,"decal")&&(Tag(engine,0)&1024u)!=0,"decal tag survives geometry refresh and box rebuild");
-    Check((Vector3)Get(((Array)Get(engine,"boxes")).GetValue(0),"center")==all.bounds.center,"refresh rebuilt the box at the moved bounds");
+    Check((Vector3)Get(((Array)Get(engine,"_boxes")).GetValue(0),"center")==all.bounds.center,"refresh rebuilt the box at the moved bounds");
     var parent=new GameObject("Decal classification refresh parent");objects.Add(parent);all.transform.SetParent(parent.transform,true);Refresh(engine,0);
     Check((bool)Get(entry,"decal")&&(Tag(engine,0)&1024u)!=0,"decal tag survives owner rebind and box rebuild");
     all.sharedMaterials=new[]{decal,ordinary};all.transform.SetParent(null,true);Refresh(engine,0);

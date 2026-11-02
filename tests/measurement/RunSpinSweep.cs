@@ -16,7 +16,7 @@ if(!EditorApplication.isPlaying)throw new InvalidOperationException("Play Mode r
 var loader=AppDomain.CurrentDomain.GetData("FuckThisCulling.MeasurementPlugin") as Dictionary<string,object>;
 if(loader==null)throw new InvalidOperationException("LoadMeasurementPlugin.cs first");
 var plugin=loader["plugin"];var pt=plugin.GetType();
-var engineField=pt.GetField("engine",F);
+var engineField=pt.GetField("_engine",F);
 var args=new Dictionary<string,string>();
 if(System.IO.File.Exists(root+"/spin-sweep.args"))foreach(var line in System.IO.File.ReadAllLines(root+"/spin-sweep.args")){var l=line.Trim();if(l.Length==0||l[0]=='#')continue;int eq=l.IndexOf('=');if(eq>0)args[l.Substring(0,eq).Trim()]=l.Substring(eq+1).Trim();}
 string Arg(string k,string d)=>args.TryGetValue(k,out var v)?v:d;
@@ -66,7 +66,7 @@ void Settle(){yaw=baseYaw;SetYaw(yaw);Begin(patterns[patternIndex]+"-settle");}
 // Diagnostics on demand: census (renderer-state snapshot) at the settled baseline and the end of every settle; a churn trace from each pattern start.
 void Census(string tag){if(!census||cachedEngine==null)return;var r=cachedEngine.GetType().GetMethod("ExportCullingCensus",F,null,Type.EmptyTypes,null).Invoke(cachedEngine,null);notes.Append("census."+tag+"="+r+"\n");}
 void Trace(string tag){if(!traces||cachedEngine==null)return;try{cachedEngine.GetType().GetMethod("StartTrace",F).Invoke(cachedEngine,new object[]{label+"-"+tag,256});notes.Append("trace."+tag+"=armed\n");}catch(Exception ex){notes.Append("trace."+tag+"=failed "+(ex.InnerException??ex).Message+"\n");}}
-void TracePump(){if(!traces||cachedEngine==null)return;var et=cachedEngine.GetType();if(et.GetField("trace",F).GetValue(cachedEngine)!=null&&(bool)et.GetProperty("TraceComplete",F).GetValue(cachedEngine))notes.Append("trace.export="+et.GetMethod("ExportTrace",F).Invoke(cachedEngine,null)+"\n");}
+void TracePump(){if(!traces||cachedEngine==null)return;var et=cachedEngine.GetType();if(et.GetField("_trace",F).GetValue(cachedEngine)!=null&&(bool)et.GetProperty("TraceComplete",F).GetValue(cachedEngine))notes.Append("trace.export="+et.GetMethod("ExportTrace",F).Invoke(cachedEngine,null)+"\n");}
 void NextPattern()
 {
     if(patternIndex<0)Census("baseline");else Census(patterns[patternIndex]+"-settle");
@@ -136,8 +136,8 @@ tick=()=>
         rows.Append(Time.frameCount).Append(',').Append(Time.realtimeSinceStartup.ToString("F4",inv)).Append(',').Append(dt.ToString("F5",inv)).Append(',').Append(phase).Append(',').Append(patternIndex>=0&&patternIndex<patterns.Length?patterns[patternIndex]:"").Append(',')
             .Append(yaw.ToString("F2",inv)).Append(',').Append((cam!=null?cam.eulerAngles.y:-1f).ToString("F2",inv)).Append(',').Append(p.x.ToString("F3",inv)).Append(',').Append(p.y.ToString("F3",inv)).Append(',').Append(p.z.ToString("F3",inv)).Append(',').Append(e!=null?1:0).Append(',')
             .Append(hidden).Append(',').Append(eligible).Append(',').Append(V(get?.Invoke("HideTransitions"))).Append(',').Append(V(get?.Invoke("RestoreTransitions"))).Append(',').Append(V(get?.Invoke("StateWrites"))).Append(',')
-            .Append(V(get?.Invoke("LastNewHides"))).Append(',').Append(V(get?.Invoke("LastNewRestores"))).Append(',').Append(V(get?.Invoke("pendingCount"))).Append(',').Append(V(get?.Invoke("BehindHiddenCount"))).Append(',').Append(V(get?.Invoke("BehindQueuedCount"))).Append(',')
-            .Append(V(get?.Invoke("ResultAge"))).Append(',').Append(V(get?.Invoke("ConsumeMs"))).Append(',').Append(V(get?.Invoke("ChangedRenderers"))).Append(',').Append(V(get?.Invoke("ActionableRenderers"))).Append(',').Append(Gpu(get?.Invoke("timing"))).AppendLine();
+            .Append(V(get?.Invoke("LastNewHides"))).Append(',').Append(V(get?.Invoke("LastNewRestores"))).Append(',').Append(V(get?.Invoke("_pendingCount"))).Append(',').Append(V(get?.Invoke("BehindHiddenCount"))).Append(',').Append(V(get?.Invoke("BehindQueuedCount"))).Append(',')
+            .Append(V(get?.Invoke("ResultAge"))).Append(',').Append(V(get?.Invoke("ConsumeMs"))).Append(',').Append(V(get?.Invoke("ChangedRenderers"))).Append(',').Append(V(get?.Invoke("ActionableRenderers"))).Append(',').Append(Gpu(get?.Invoke("_timing"))).AppendLine();
         state["frames"]=(int)state["frames"]+1;
     }
     catch(Exception ex){state["error"]=ex.ToString();Finish("error");}

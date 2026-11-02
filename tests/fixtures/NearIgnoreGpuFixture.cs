@@ -7,7 +7,7 @@ var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.
 var bundle=AssetBundle.LoadFromFile("@@ASSETS@@/fuckthisculling");if(bundle==null)throw new Exception("Packaged bundle unavailable");
 var shader=bundle.LoadAsset<ComputeShader>("Assets/Editor/FuckThisCullingBuild/Visibility.compute");
 if(shader==null){bundle.Unload(true);throw new Exception("Packaged compute unavailable");}
-var engineType=assembly.GetType("FuckThisCulling.VisibilityEngine");
+var engineType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine");
 var boxType=engineType.GetNestedType("Box",BindingFlags.NonPublic);
 var tryIgnore=engineType.GetMethod("TryNearIgnore",BindingFlags.NonPublic|BindingFlags.Static);
 var depthTerms=engineType.GetMethod("DepthProjectionTerms",BindingFlags.NonPublic|BindingFlags.Static);

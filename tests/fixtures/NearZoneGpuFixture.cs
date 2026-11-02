@@ -7,7 +7,7 @@ var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.
 var bundle=AssetBundle.LoadFromFile("@@ASSETS@@/fuckthisculling");if(bundle==null)throw new Exception("Packaged bundle unavailable");
 var shader=bundle.LoadAsset<ComputeShader>("Assets/Editor/FuckThisCullingBuild/Visibility.compute");
 if(shader==null){bundle.Unload(true);throw new Exception("Packaged compute unavailable");}
-var boxType=assembly.GetType("FuckThisCulling.VisibilityEngine").GetNestedType("Box",BindingFlags.NonPublic);
+var boxType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine").GetNestedType("Box",BindingFlags.NonPublic);
 // Camera at (0,1.6,0) looking +Z; 60 degree vertical FOV, 65x37 aspect, so the real half-width is about 45 degrees.
 var names=new[]{"near","beyondDistance","belowBand","aboveBand","belowBandEdge","aboveBandEdge","sideRight","sideLeft","behind","justInside","justBeyond"};
 var centers=new[]{new Vector3(0,1.6f,4),new Vector3(0,1.6f,12),new Vector3(0,-1f,6),new Vector3(0,3.2f,6),new Vector3(0,-.5f,6),new Vector3(0,2.8f,6),new Vector3(5,1.6f,4),new Vector3(-5,1.6f,4),new Vector3(0,1.6f,-3),new Vector3(0,1.6f,7.65f),new Vector3(0,1.6f,7.85f)};

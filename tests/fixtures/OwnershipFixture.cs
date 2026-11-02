@@ -5,7 +5,7 @@ const BindingFlags flags=BindingFlags.Public|BindingFlags.NonPublic|BindingFlags
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
 var pluginType=assembly.GetType("FuckThisCulling.Plugin",true);
-var engineType=assembly.GetType("FuckThisCulling.VisibilityEngine",true);
+var engineType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
 object Empty(Type t)=>System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t);
 void Set(object obj,string name,object value)=>obj.GetType().GetField(name,flags).SetValue(obj,value);
 object Get(object obj,string name)=>obj.GetType().GetField(name,flags).GetValue(obj);
@@ -19,9 +19,9 @@ var configEntry=AppDomain.CurrentDomain.GetAssemblies().Select(a=>a.GetType("Bep
 object Bind(Type type,string name,object value){var entry=Empty(configEntry.MakeGenericType(type));Set(entry,"_typedValue",value);return entry;}
 var keep=Bind(typeof(bool),"Shadows",true);Set(host,"KeepShadows",keep);
 Set(host,"MotionDistance",Bind(typeof(float),"Translation",1.5f));Set(host,"MotionAngle",Bind(typeof(float),"Rotation",8f));Set(host,"MaxAge",Bind(typeof(int),"Age",6));
-Set(engine,"host",host);Set(engine,"Suppressed",new int[3]);Set(engine,"owned",new List<int>());
+Set(engine,"_host",host);Set(engine,"Suppressed",new int[3]);Set(engine,"_owned",new List<int>());
 var entryType=engineType.GetNestedType("Entry",BindingFlags.NonPublic);
-var entries=(System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(entryType));Set(engine,"entries",entries);
+var entries=(System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(entryType));Set(engine,"_entries",entries);
 var cube=GameObject.CreatePrimitive(PrimitiveType.Cube);cube.name="FuckThisCulling ownership fixture";cube.layer=31;cube.transform.position=new Vector3(30000,10000,0);
 var renderer=cube.GetComponent<MeshRenderer>();var entry=Activator.CreateInstance(entryType,true);Set(entry,"renderer",renderer);Set(entry,"kind",(byte)1);entries.Add(entry);
 var cameraObject=new GameObject("FuckThisCulling fixture camera");var camera=cameraObject.AddComponent<Camera>();camera.enabled=false;camera.cullingMask=1<<31;camera.transform.position=new Vector3(30000,10000,-5);camera.clearFlags=CameraClearFlags.SolidColor;camera.backgroundColor=Color.black;camera.nearClipPlane=.1f;camera.farClipPlane=10;
@@ -46,12 +46,12 @@ try
     Set(keep,"_typedValue",false);Call(engine,"Hide",0);Check(renderer.forceRenderingOff&&renderer.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.On,"explicit shadow suppression policy");Check(Pixels()==0,"forceRenderingOff removes colour output");Call(engine,"RestoreAll");Check(!renderer.forceRenderingOff,"force flag restored");
     Set(keep,"_typedValue",true);Call(engine,"Hide",0);renderer.enabled=false;Call(engine,"RestoreAll");Check(!renderer.enabled,"external disable preserved during restore");renderer.enabled=true;
     Call(engine,"Hide",0);renderer.forceRenderingOff=true;Call(engine,"RestoreAll");Check(renderer.forceRenderingOff,"external force flag preserved during ShadowsOnly ownership");renderer.forceRenderingOff=false;
-    Check(((List<int>)Get(engine,"owned")).Count==0&&((int[])Get(engine,"Suppressed"))[1]==0,"ownership empty after restoration");
+    Check(((List<int>)Get(engine,"_owned")).Count==0&&((int[])Get(engine,"Suppressed"))[1]==0,"ownership empty after restoration");
     // PC details FTC hides use PC's own enabled=false (off Unity's culling scene) unless ShadowsOnly preservation or another known enabled writer applies.
-    var gateType=assembly.GetType("FuckThisCulling.PcGeometryGate",true);var gate=Activator.CreateInstance(gateType,true);
-    var gateDetails=(HashSet<Renderer>)Get(gate,"details");var gateExternal=(HashSet<Renderer>)Get(gate,"externalEnabledWriters");
+    var gateType=assembly.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate",true);var gate=Activator.CreateInstance(gateType,true);
+    var gateDetails=(HashSet<Renderer>)Get(gate,"_details");var gateExternal=(HashSet<Renderer>)Get(gate,"_externalEnabledWriters");
     var shadowOn=UnityEngine.Rendering.ShadowCastingMode.On;
-    Set(engine,"pc",gate);Set(keep,"_typedValue",false);renderer.enabled=true;renderer.forceRenderingOff=false;renderer.shadowCastingMode=shadowOn;
+    Set(engine,"_pc",gate);Set(keep,"_typedValue",false);renderer.enabled=true;renderer.forceRenderingOff=false;renderer.shadowCastingMode=shadowOn;
     Check(!(bool)Call(gate,"CanDisable",renderer)&&!(bool)Call(gate,"CanDisable",(Renderer)null),"CanDisable rejects renderers outside PC details and null");
     gateDetails.Add(renderer);Set(entry,"pc",true);Check((bool)Call(gate,"CanDisable",renderer),"CanDisable accepts a PC detail without external enabled writers");
     long pcWrites=(long)Get(engine,"StateWrites");Call(engine,"Hide",0);
@@ -61,7 +61,7 @@ try
     Check((long)Get(engine,"StateWrites")==pcWrites+2&&Pixels()==visiblePixels,"PC detail restore is one write and colour output returns");
     Call(engine,"Hide",0);renderer.enabled=true;pcWrites=(long)Get(engine,"StateWrites");Call(engine,"RestoreAll");
     Check(renderer.enabled&&!renderer.forceRenderingOff&&!(bool)Get(entry,"disabledHide")&&!(bool)Get(entry,"owned"),"externally re-enabled PC detail is relinquished, not disabled again");
-    Check((long)Get(engine,"StateWrites")==pcWrites&&((List<int>)Get(engine,"owned")).Count==0,"relinquished PC detail restore performs no writes");
+    Check((long)Get(engine,"StateWrites")==pcWrites&&((List<int>)Get(engine,"_owned")).Count==0,"relinquished PC detail restore performs no writes");
     gateExternal.Add(renderer);Check(!(bool)Call(gate,"CanDisable",renderer),"CanDisable rejects PC detail with a known external enabled writer");
     Call(engine,"Hide",0);Check((bool)Get(entry,"owned")&&renderer.enabled&&renderer.forceRenderingOff&&!(bool)Get(entry,"disabledHide"),"externally written PC detail keeps forceRenderingOff hide");
     Call(engine,"RestoreAll");Check(renderer.enabled&&!renderer.forceRenderingOff,"force-off hide of externally written PC detail restores");gateExternal.Remove(renderer);
@@ -71,8 +71,8 @@ try
     gateDetails.Add(renderer);Set(entry,"pc",true);Set(keep,"_typedValue",true);renderer.shadowCastingMode=shadowOn;
     Call(engine,"Hide",0);Check((bool)Get(entry,"owned")&&renderer.enabled&&!renderer.forceRenderingOff&&!(bool)Get(entry,"disabledHide")&&renderer.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly,"shadow-preserving PC detail uses ShadowsOnly, not enabled=false");
     Call(engine,"RestoreAll");Check(renderer.enabled&&!renderer.forceRenderingOff&&renderer.shadowCastingMode==shadowOn,"ShadowsOnly PC detail restores");
-    gateDetails.Clear();Set(entry,"pc",false);Set(engine,"pc",null);
-    Set(engine,"width",64);Set(engine,"height",64);Set(engine,"mask",camera.cullingMask);Set(engine,"generation",1);
+    gateDetails.Clear();Set(entry,"pc",false);Set(engine,"_pc",null);
+    Set(engine,"_width",64);Set(engine,"_height",64);Set(engine,"_mask",camera.cullingMask);Set(engine,"_generation",1);
     var slot=Activator.CreateInstance(engineType.GetNestedType("Slot",BindingFlags.NonPublic),true);Set(slot,"frame",Time.frameCount);Set(slot,"generation",1);Set(slot,"position",camera.transform.position);Set(slot,"rotation",camera.transform.rotation);Set(slot,"projection",camera.projectionMatrix);
     Check((string)Call(engine,"Stale",slot,camera)=="","current pose accepted");
     camera.transform.position+=Vector3.right*.5f;Check((string)Call(engine,"Stale",slot,camera)=="","permissive translation accepted");

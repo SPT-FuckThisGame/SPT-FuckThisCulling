@@ -5,7 +5,7 @@ const string root="@@REPO@@";
 const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var a=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-var et=a.GetType("FuckThisCulling.VisibilityEngine",true);var ht=a.GetType("FuckThisCulling.Plugin",true);var gt=a.GetType("FuckThisCulling.PcGeometryGate",true);
+var et=a.GetType("FuckThisCulling.Engine.VisibilityEngine",true);var ht=a.GetType("FuckThisCulling.Plugin",true);var gt=a.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate",true);
 var entryType=et.GetNestedType("Entry",BindingFlags.NonPublic);var boxType=et.GetNestedType("Box",BindingFlags.NonPublic);
 object Empty(Type t)=>System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t);
 void Set(object o,string n,object v)=>o.GetType().GetField(n,flags).SetValue(o,v);
@@ -25,27 +25,27 @@ object Gate()
 {
     var gate=Activator.CreateInstance(gt,true);gates.Add(gate);
     var snapshot=Activator.CreateInstance(gt.GetNestedType("Snapshot",BindingFlags.NonPublic),true);
-    Set(snapshot,"WorkerDisabled",StaticValue(worker,"disableWorkThread"));Set(snapshot,"SwitchersAllowed",StaticValue(switcher,"AllowRuntimeUpdate"));Set(gate,"snapshot",snapshot);return gate;
+    Set(snapshot,"WorkerDisabled",StaticValue(worker,"disableWorkThread"));Set(snapshot,"SwitchersAllowed",StaticValue(switcher,"AllowRuntimeUpdate"));Set(gate,"_snapshot",snapshot);return gate;
 }
 void SaveHidden(object gate,MeshRenderer r,bool enabled,bool forced)
 {
     r.enabled=enabled;r.forceRenderingOff=forced;
     var saved=Activator.CreateInstance(gt.GetNestedType("Flags",BindingFlags.NonPublic));Set(saved,"Enabled",enabled);Set(saved,"Forced",forced);
-    ((System.Collections.IDictionary)Get(Get(gate,"snapshot"),"Renderers")).Add(r,saved);
-    ((HashSet<Renderer>)Get(gate,"startupHidden")).Add(r);
+    ((System.Collections.IDictionary)Get(Get(gate,"_snapshot"),"Renderers")).Add(r,saved);
+    ((HashSet<Renderer>)Get(gate,"_startupHidden")).Add(r);
 }
 object Engine(object gate,bool shadows)
 {
     var h=Empty(ht);Set(h,"KeepShadows",Config(shadows));
-    var engine=Empty(et);Set(engine,"host",h);Set(engine,"pc",gate);engines.Add(engine);
-    foreach(string n in new[]{"entries","owned","desired"}){var f=et.GetField(n,flags);f.SetValue(engine,Activator.CreateInstance(f.FieldType));}
-    Set(engine,"Suppressed",new int[3]);Set(engine,"boxes",Array.CreateInstance(boxType,1));return engine;
+    var engine=Empty(et);Set(engine,"_host",h);Set(engine,"_pc",gate);engines.Add(engine);
+    foreach(string n in new[]{"_entries","_owned","_desired"}){var f=et.GetField(n,flags);f.SetValue(engine,Activator.CreateInstance(f.FieldType));}
+    Set(engine,"Suppressed",new int[3]);Set(engine,"_boxes",Array.CreateInstance(boxType,1));return engine;
 }
 object Entry(object engine,MeshRenderer r,bool valid=true)
 {
     var e=Activator.CreateInstance(entryType,true);Set(e,"renderer",r);Set(e,"startupCandidate",true);
-    ((System.Collections.IList)Get(engine,"entries")).Add(e);
-    var boxes=(Array)Get(engine,"boxes");var box=Activator.CreateInstance(boxType);Set(box,"valid",valid?1u:0u);boxes.SetValue(box,0);return e;
+    ((System.Collections.IList)Get(engine,"_entries")).Add(e);
+    var boxes=(Array)Get(engine,"_boxes");var box=Activator.CreateInstance(boxType);Set(box,"valid",valid?1u:0u);boxes.SetValue(box,0);return e;
 }
 try
 {
@@ -56,17 +56,17 @@ try
         var shadow=shadowOff?UnityEngine.Rendering.ShadowCastingMode.Off:UnityEngine.Rendering.ShadowCastingMode.On;r.shadowCastingMode=shadow;
         SaveHidden(gate,r,enabled,forced);var engine=Engine(gate,preserve);var e=Entry(engine,r);
         Check((bool)Call(gate,"HasStartupHidden",r),"gate tracks hidden candidate");Call(engine,"SeedStartupVisibility",0);
-        Check((bool)Get(e,"owned")&&((List<int>)Get(engine,"owned")).Count==1&&((int[])Get(engine,"Suppressed"))[0]==1,"seed takes normal ownership/counts");
+        Check((bool)Get(e,"owned")&&((List<int>)Get(engine,"_owned")).Count==1&&((int[])Get(engine,"Suppressed"))[0]==1,"seed takes normal ownership/counts");
         Check(!(bool)Call(gate,"HasStartupHidden",r)&&!(bool)Call(gate,"ClaimStartupHidden",r),"claim is unique and pending set drained");
         if(preserve&&!shadowOff)Check(r.enabled&&!r.forceRenderingOff&&r.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly,"shadow preservation safely replaces native hide");
         else Check(r.enabled==enabled&&r.forceRenderingOff==forced&&r.shadowCastingMode==shadow,"native colour-hidden flags retained without shadows");
         long writes=(long)Get(engine,"StateWrites");Call(engine,"SeedStartupVisibility",0);
-        Check((long)Get(engine,"StateWrites")==writes&&((List<int>)Get(engine,"owned")).Count==1,"duplicate seed causes no writes/count changes");
+        Check((long)Get(engine,"StateWrites")==writes&&((List<int>)Get(engine,"_owned")).Count==1,"duplicate seed causes no writes/count changes");
         Call(gate,"RestoreUnclaimedStartupVisibility");
         Check((bool)Get(e,"owned"),"unclaimed cleanup leaves claimed ownership intact");
         Call(engine,"Restore",0);
         Check(r.enabled&&!r.forceRenderingOff&&r.shadowCastingMode==shadow,"HiZ reveal restores visible baseline and shadow mode");
-        Check(!(bool)Get(e,"owned")&&((List<int>)Get(engine,"owned")).Count==0&&((int[])Get(engine,"Suppressed"))[0]==0,"reveal releases ownership/counts");
+        Check(!(bool)Get(e,"owned")&&((List<int>)Get(engine,"_owned")).Count==0&&((int[])Get(engine,"Suppressed"))[0]==0,"reveal releases ownership/counts");
         writes=(long)Get(engine,"StateWrites");Call(engine,"Restore",0);Check((long)Get(engine,"StateWrites")==writes,"duplicate restore is a no-op");
         Call(gate,"Restore");Check(r.enabled==enabled&&r.forceRenderingOff==forced&&r.shadowCastingMode==shadow,"mode A restores exact saved native flags");
     }
@@ -92,7 +92,7 @@ try
 }
 finally
 {
-    foreach(var engine in engines){var list=(System.Collections.IList)Get(engine,"entries");if(list.Count>0)Call(engine,"Restore",0);}
+    foreach(var engine in engines){var list=(System.Collections.IList)Get(engine,"_entries");if(list.Count>0)Call(engine,"Restore",0);}
     foreach(var gate in gates)Call(gate,"Restore");
     foreach(var obj in objects)if(obj!=null)Object.DestroyImmediate(obj);
 }

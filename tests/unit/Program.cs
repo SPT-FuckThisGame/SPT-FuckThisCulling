@@ -1,35 +1,44 @@
 using System;
 using System.Diagnostics;
 
-namespace FuckThisCulling.UnitTests
+namespace FuckThisCulling.UnitTests;
+
+internal static class Program
 {
-    internal static class Program
+    private static long _checks;
+    private static int _groups;
+    internal static string Context = "seed=none step=none count=none";
+    internal static void Check(bool condition, string message)
     {
-        static long checks;static int groups;
-        internal static string Context="seed=none step=none count=none";
-        internal static void Check(bool condition,string message)
+        _checks++;
+        if (!condition)
+            throw new InvalidOperationException(Context + " " + message);
+    }
+    internal static void Group(Action tests)
+    {
+        tests();
+        _groups++;
+    }
+    private static int Main()
+    {
+        var elapsed = Stopwatch.StartNew();
+        try
         {
-            checks++;
-            if(!condition)throw new InvalidOperationException(Context+" "+message);
+            Group(DeltaCacheTests.Randomized);
+            Group(DeltaCacheTests.TinyHoles);
+            Group(DeltaCacheTests.OwnedOutsideFlips);
+            Group(DeltaCacheTests.BehindLanes);
+            Group(DeltaCacheTests.VisibleReasons);
+            Group(DeltaCacheTests.Bounds);
+            Group(StepCostHistogramTests.Run);
+            Group(ProfileAggregationTests.Run);
+            Console.WriteLine($"UNIT_TESTS_PASS groups={_groups} checks={_checks} elapsedMs={elapsed.ElapsedMilliseconds}");
+            return 0;
         }
-        internal static void Group(Action tests) { tests();groups++; }
-        static int Main()
+        catch (Exception error)
         {
-            var elapsed=Stopwatch.StartNew();
-            try
-            {
-                Group(DeltaCacheTests.Randomized);
-                Group(DeltaCacheTests.TinyHoles);
-                Group(DeltaCacheTests.OwnedOutsideFlips);
-                Group(DeltaCacheTests.BehindLanes);
-                Group(DeltaCacheTests.VisibleReasons);
-                Group(DeltaCacheTests.Bounds);
-                Group(StepCostHistogramTests.Run);
-                Group(ProfileAggregationTests.Run);
-                Console.WriteLine($"UNIT_TESTS_PASS groups={groups} checks={checks} elapsedMs={elapsed.ElapsedMilliseconds}");
-                return 0;
-            }
-            catch(Exception error) { Console.Error.WriteLine(error);return 1; }
+            Console.Error.WriteLine(error);
+            return 1;
         }
     }
 }

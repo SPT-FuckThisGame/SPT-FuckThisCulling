@@ -2,7 +2,6 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
-    <LangVersion>latest</LangVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>disable</Nullable>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
@@ -11,11 +10,26 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="*.cs" />
-    <Compile Include="../../src/FuckThisCulling/VisibilityDeltaCache.cs" Link="VisibilityDeltaCache.cs" />
-    <Compile Include="../../src/FuckThisCulling/GpuChangeScan.cs" Link="GpuChangeScan.cs" />
-    <Compile Include="../../src/FuckThisCulling/TinyHoleCache.cs" Link="TinyHoleCache.cs" />
-    <Compile Include="../../src/FuckThisCulling/VisibleReason.cs" Link="VisibleReason.cs" />
-    <Compile Include="../../src/FuckThisCulling/StepCostHistogram.cs" Link="StepCostHistogram.cs" />
+    <Compile Include="../../src/FuckThisCulling/Engine/Changes/VisibilityDeltaCache.cs" Link="VisibilityDeltaCache.cs" />
+    <Compile Include="../../src/FuckThisCulling/Engine/Changes/VisibilityDeltaCache.GpuChangeScan.cs" Link="VisibilityDeltaCache.GpuChangeScan.cs" />
+    <Compile Include="../../src/FuckThisCulling/Engine/Changes/VisibilityDeltaCache.TinyHoleCache.cs" Link="VisibilityDeltaCache.TinyHoleCache.cs" />
+    <Compile Include="../../src/FuckThisCulling/Engine/VisibleReason.cs" Link="VisibleReason.cs" />
+    <Compile Include="../../src/FuckThisCulling/Diagnostics/StepCostHistogram.cs" Link="StepCostHistogram.cs" />
     <Compile Include="../analysis/NativeProfile/ProfileAggregation.cs" Link="ProfileAggregation.cs" />
+    <Compile Include="../analysis/NativeProfile/JitProcessIdentity.cs" Link="JitProcessIdentity.cs" />
+    <Compile Include="../analysis/NativeProfile/JitTraceIdentity.cs" Link="JitTraceIdentity.cs" />
+    <Compile Include="../analysis/NativeProfile/JitSymbol.cs" Link="JitSymbol.cs" />
+    <Compile Include="../analysis/NativeProfile/JitSymbolMap.cs" Link="JitSymbolMap.cs" />
+    <Compile Include="../analysis/NativeProfile/Sample.cs" Link="Sample.cs" />
+    <Compile Include="../analysis/NativeProfile/Arm.cs" Link="Arm.cs" />
+    <Compile Include="../analysis/NativeProfile/Bucket.cs" Link="Bucket.cs" />
+    <Compile Include="../analysis/NativeProfile/ScopeStats.cs" Link="ScopeStats.cs" />
+    <Compile Include="../analysis/NativeProfile/ArmStats.cs" Link="ArmStats.cs" />
+    <Compile Include="../analysis/NativeProfile/CompareRow.cs" Link="CompareRow.cs" />
+    <Compile Include="../analysis/NativeProfile/PairRow.cs" Link="PairRow.cs" />
+    <Compile Include="../analysis/NativeProfile/ProfileReport.cs" Link="ProfileReport.cs" />
+    <Compile Include="../analysis/NativeProfile/FullTreeNode.cs" Link="FullTreeNode.cs" />
+    <Compile Include="../analysis/NativeProfile/FullBreakdownReport.cs" Link="FullBreakdownReport.cs" />
+    <Compile Include="../analysis/NativeProfile/CoverageReport.cs" Link="CoverageReport.cs" />
   </ItemGroup>
 </Project>

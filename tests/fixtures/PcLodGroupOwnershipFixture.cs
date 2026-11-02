@@ -6,7 +6,7 @@ const BindingFlags statics=BindingFlags.Static|BindingFlags.Public|BindingFlags.
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-var gt=assembly.GetType("FuckThisCulling.PcGeometryGate",true);
+var gt=assembly.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate",true);
 var layout=Activator.CreateInstance(gt.GetNestedType("Layout",BindingFlags.NonPublic),true);
 object Get(object o,string n)=>o.GetType().GetField(n,flags).GetValue(o);
 void Set(object o,string n,object v)=>o.GetType().GetField(n,flags).SetValue(o,v);
@@ -47,7 +47,7 @@ object Gate()
     var gate=Activator.CreateInstance(gt,true);gates.Add(gate);
     var saved=Activator.CreateInstance(gt.GetNestedType("Snapshot",BindingFlags.NonPublic),true);
     Set(saved,"WorkerDisabled",originalWorker);Set(saved,"SwitchersAllowed",originalAllow);
-    Set(gate,"snapshot",saved);return gate;
+    Set(gate,"_snapshot",saved);return gate;
 }
 string Status(object gate)=>(string)gt.GetProperty("Status",flags).GetValue(gate,null);
 try
@@ -57,7 +57,7 @@ try
     Content(Cell(disabled,enabled,external,destroyed),Cell(disabled),Cell((LODGroup[])null),null);
     var gate=Gate();Drain(Call(gate,"SnapshotSteps"));
     Check(!disabled.enabled&&enabled.enabled&&!external.enabled,"snapshot captures without writing");
-    Check(((System.Collections.IDictionary)Get(gate,"lodGroupOriginals")).Count==4,"shared cell groups are deduplicated and null entries/lists ignored");
+    Check(((System.Collections.IDictionary)Get(gate,"_lodGroupOriginals")).Count==4,"shared cell groups are deduplicated and null entries/lists ignored");
     Drain(Call(gate,"ReconcileSteps",true));
     Check(disabled.enabled&&enabled.enabled&&external.enabled&&destroyed.enabled,"D handoff enables disabled groups and retains original enables");
     Check(Status(gate).Contains("lodGroups owned 3, restored 0, relinquished 0"),"only original disables are owned");

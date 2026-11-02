@@ -7,14 +7,14 @@ const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.
 const BindingFlags staticFlags=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-var gt=assembly.GetType("FuckThisCulling.PcGeometryGate",true);var snapshotType=gt.GetNestedType("Snapshot",BindingFlags.NonPublic);
+var gt=assembly.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate",true);var snapshotType=gt.GetNestedType("Snapshot",BindingFlags.NonPublic);
 var layoutType=gt.GetNestedType("Layout",BindingFlags.NonPublic);var layout=Activator.CreateInstance(layoutType,true);
 object Get(object o,string n)=>o.GetType().GetField(n,flags).GetValue(o);
 void Set(object o,string n,object value)=>o.GetType().GetField(n,flags).SetValue(o,value);
 MethodInfo Method(Type t,string n,BindingFlags binding,params Type[] types)=>t.GetMethod(n,binding,null,types,null)??throw new Exception("Missing exact fixture reflection surface: "+t.FullName+"."+n);
 object Call(object o,string n)=>Method(o.GetType(),n,flags,Type.EmptyTypes).Invoke(o,null);
-var componentArrayType=gt.GetField("preparedComponents",flags).FieldType;var componentType=componentArrayType.GetElementType();
-var switcherArrayType=gt.GetField("preparedSwitchers",flags).FieldType;var switcherType=switcherArrayType.GetElementType();
+var componentArrayType=gt.GetField("_preparedComponents",flags).FieldType;var componentType=componentArrayType.GetElementType();
+var switcherArrayType=gt.GetField("_preparedSwitchers",flags).FieldType;var switcherType=switcherArrayType.GetElementType();
 var groupType=componentType.GetField("bakeGroups",flags).FieldType.GetElementType();
 var collect=Method(gt,"Collect",flags,componentArrayType,switcherArrayType,layoutType);
 var handoff=Method(gt,"HandoffGeometry",flags,snapshotType,componentArrayType,switcherArrayType,layoutType,typeof(bool));
@@ -102,7 +102,7 @@ void SuspendVisibility(CullingObject light,bool eligible)
     Check(NativeWorker(light)!=null,"controlled eligibility retains a native continuation");
 }
 void SuspendEnable(CullingObject light)=>SuspendVisibility(light,true);
-bool Written(object gate,CullingObject light)=>((System.Collections.IEnumerable)Get(Get(gate,"snapshot"),"WrittenLights")).Cast<CullingObject>().Contains(light);
+bool Written(object gate,CullingObject light)=>((System.Collections.IEnumerable)Get(Get(gate,"_snapshot"),"WrittenLights")).Cast<CullingObject>().Contains(light);
 (Renderer renderer,bool enabled,bool forced,UnityEngine.Rendering.ShadowCastingMode shadow)[] RendererState(Renderer[] renderers)=>renderers.Select(r=>(renderer:r,enabled:r.enabled,forced:r.forceRenderingOff,shadow:r.shadowCastingMode)).ToArray();
 void CheckRenderers((Renderer renderer,bool enabled,bool forced,UnityEngine.Rendering.ShadowCastingMode shadow)[] expected,string why)
 {
@@ -111,10 +111,10 @@ void CheckRenderers((Renderer renderer,bool enabled,bool forced,UnityEngine.Rend
 object Gate(Array components,Behaviour[] writers)
 {
     var gate=Activator.CreateInstance(gt,true);var saved=Activator.CreateInstance(snapshotType,true);
-    Set(saved,"WorkerDisabled",WorkerFlag());Set(saved,"SwitchersAllowed",SwitcherFlag());Set(gate,"snapshot",saved);gates.Add(gate);
+    Set(saved,"WorkerDisabled",WorkerFlag());Set(saved,"SwitchersAllowed",SwitcherFlag());Set(gate,"_snapshot",saved);gates.Add(gate);
     collect.Invoke(gate,new object[]{components,Array.CreateInstance(switcherType,0),layout});
-    Set(gate,"preparedComponents",components);Set(gate,"preparedSwitchers",Array.CreateInstance(switcherType,0));Set(gate,"preparedLayout",layout);
-    Set(gate,"preparedGeneration",gt.GetProperty("TopologyGeneration",staticFlags).GetValue(null,null));
+    Set(gate,"_preparedComponents",components);Set(gate,"_preparedSwitchers",Array.CreateInstance(switcherType,0));Set(gate,"_preparedLayout",layout);
+    Set(gate,"_preparedGeneration",gt.GetProperty("TopologyGeneration",staticFlags).GetValue(null,null));
     // Reproduce only fixture-owned static writers and the screen-switch gate. Dynamic workers stay live.
     // Do NOT invoke PauseDrain here: it also visits live PC jobs; PcDynamicGridFixture covers that boundary.
     var savedWriters=(System.Collections.IDictionary)Get(saved,"Writers");
@@ -134,7 +134,7 @@ void Snapshot(object gate,Renderer[] renderers)
 {
     var before=RendererState(renderers);var work=Cursor(gate,"SnapshotSteps");
     try{while(work.MoveNext())CheckRenderers(before,"Snapshot never writes a renderer before capture");}finally{DisposeCursor(work);}
-    var captured=(System.Collections.IDictionary)Get(Get(gate,"snapshot"),"Renderers");
+    var captured=(System.Collections.IDictionary)Get(Get(gate,"_snapshot"),"Renderers");
     foreach(var r in renderers)Check(captured.Contains(r),"Snapshot includes bake-owned, native-only, proxy and shadow renderer baselines");
 }
 void Reconcile(object gate,bool keep)
@@ -179,7 +179,7 @@ try
         var oldGroups=legacy.groups.Select(x=>(bool)Get(x,"isGroupEnabled")).ToArray();var newGroups=chunked.groups.Select(x=>(bool)Get(x,"isGroupEnabled")).ToArray();
         var oldWriters=legacy.writers.Select(x=>x.enabled).ToArray();var newWriters=chunked.writers.Select(x=>x.enabled).ToArray();
         var oldGate=Gate(legacy.components,legacy.writers);
-        handoff.Invoke(oldGate,new object[]{Get(oldGate,"snapshot"),legacy.components,Array.CreateInstance(switcherType,0),layout,keep});
+        handoff.Invoke(oldGate,new object[]{Get(oldGate,"_snapshot"),legacy.components,Array.CreateInstance(switcherType,0),layout,keep});
         // Avoid overlapping global snapshots: restore old gate after collecting its complete outcome.
         var oldLightResult=legacy.lights.Select(LightState).ToArray();var oldRendererResult=RendererState(legacy.renderers);
         CheckRestored(oldGate,legacy.lights,oldLights,oldRenderers,legacy.groups,oldGroups,legacy.writers,oldWriters,"legacy parity rollback");
@@ -199,7 +199,7 @@ try
         }
         CheckRestored(newGate,chunked.lights,newLights,newRenderers,chunked.groups,newGroups,chunked.writers,newWriters,"chunked parity rollback");
         // Reactivate independently so each gate's saved global bits describe the true initial state.
-        oldGate=Gate(legacy.components,legacy.writers);handoff.Invoke(oldGate,new object[]{Get(oldGate,"snapshot"),legacy.components,Array.CreateInstance(switcherType,0),layout,keep});
+        oldGate=Gate(legacy.components,legacy.writers);handoff.Invoke(oldGate,new object[]{Get(oldGate,"_snapshot"),legacy.components,Array.CreateInstance(switcherType,0),layout,keep});
         var nativeTrace=new List<(bool eligible,bool visible,bool enabled,float intensity,float multiplier)>();
         foreach(var light in legacy.lights)
         {
@@ -227,7 +227,7 @@ try
         var f=Fixture();var originals=f.lights.Select(x=>x.IsAutocullVisible).ToArray();var originalRenderers=RendererState(f.renderers);
         var originalGroups=f.groups.Select(x=>(bool)Get(x,"isGroupEnabled")).ToArray();var originalWriters=f.writers.Select(x=>x.enabled).ToArray();
         var gate=Gate(f.components,f.writers);Snapshot(gate,f.renderers);Exhaust(Cursor(gate,"LightSteps"));Reconcile(gate,keep);
-        var follower=Get(gate,"lightRefresh");
+        var follower=Get(gate,"_lightRefresh");
         foreach(int i in new[]{0,2,3})Set(f.groups[i],"updateCounter",17);Set(f.groups[1],"updateCounter",16);
         void Refresh()
         {

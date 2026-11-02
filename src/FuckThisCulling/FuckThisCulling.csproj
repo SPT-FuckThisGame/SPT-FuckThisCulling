@@ -3,14 +3,12 @@
     <TargetFramework>netstandard2.1</TargetFramework>
     <AssemblyName>FuckThisCulling</AssemblyName>
     <RootNamespace>FuckThisCulling</RootNamespace>
-    <LangVersion>latest</LangVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
-    <Deterministic>true</Deterministic>
   </PropertyGroup>
   <ItemDefinitionGroup><Reference><Private>false</Private></Reference></ItemDefinitionGroup>
   <ItemGroup>
-    <Compile Include="*.cs" />
+    <Compile Include="**/*.cs" Exclude="bin/**;obj/**" />
     <Reference Include="BepInEx"><HintPath>$(SptInstallPath)/BepInEx/core/BepInEx.dll</HintPath></Reference>
     <Reference Include="0Harmony"><HintPath>$(SptInstallPath)/BepInEx/core/0Harmony.dll</HintPath></Reference>
     <Reference Include="Assembly-CSharp"><HintPath>$(SptInstallPath)/EscapeFromTarkov_Data/Managed/Assembly-CSharp.dll</HintPath></Reference>

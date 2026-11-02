@@ -8,7 +8,7 @@ try
     Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");
     Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
     var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-    var scheduleType=assembly.GetType("FuckThisCulling.MatchedArmSchedule",true);
+    var scheduleType=assembly.GetType("FuckThisCulling.Diagnostics.MatchedArmSchedule",true);
     var modeType=assembly.GetType("FuckThisCulling.TestMode",true);
     var modeA=Enum.Parse(modeType,"A");
     var modeD=Enum.Parse(modeType,"D");
@@ -138,7 +138,7 @@ try
         State(schedule,"D1",false,false,description+" next arm");
         Check(!Warmup(schedule,20),description+": next arm remains pending");
     }
-    var cpuType=assembly.GetType("FuckThisCulling.ThreadCpuRecorders",true);
+    var cpuType=assembly.GetType("FuckThisCulling.Diagnostics.ThreadCpuRecorders",true);
     var staticFlags=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
     var sampleMethod=cpuType.GetMethod("Sample",flags);
     var testStartMethod=cpuType.GetMethod("StartForTesting",flags);
@@ -262,12 +262,12 @@ try
         cpuType.GetMethod("WriteRow",staticFlags).Invoke(null,new object[]{writer,-1L,0L,123456789L,long.MaxValue});
         Check(writer.ToString()==",-1,0,123456789,9223372036854775807","cycle row uses invariant integer formatting and leading delimiter");
         writer.GetStringBuilder().Clear();
-        var benchmarkType=assembly.GetType("FuckThisCulling.Benchmark",true);
+        var benchmarkType=assembly.GetType("FuckThisCulling.Diagnostics.Benchmark",true);
         benchmarkType.GetMethod("WriteTailHeader",staticFlags).Invoke(null,new object[]{writer});
         Check(writer.ToString()==",armLabel,armWarmup,mainThreadKcycles,renderThreadKcycles,jobWorkerKcycles,processKcycles,uiOpen,behindHidden,behindQueued,behindApplied,behindRevealed,pcGateHidden","CSV appends exact cycle sequence after existing arm columns, followed by uiOpen, the off-screen behind counters and the PC-gate-held detail count");
     }
 
-    var progressType=assembly.GetType("FuckThisCulling.BenchmarkProgress",true);
+    var progressType=assembly.GetType("FuckThisCulling.Diagnostics.BenchmarkProgress",true);
     string Progress(string method,params object[] values)=>(string)progressType.GetMethod(method,staticFlags).Invoke(null,values);
     Check(Progress("Matched","D2",3,8,7.0,60,10)=="arm D2 (3/8) warm-up 7/10 s","matched progress identifies arm ordinal and warmup");
     Check(Progress("Matched","D2",3,8,34.0,60,10)=="arm D2 (3/8) 34/60 s","matched progress identifies elapsed arm duration");
@@ -282,7 +282,7 @@ try
     Check(Progress("Matched","A1",1,4,1000.0,60,10)=="arm A1 (1/4) 60/60 s","arm progress clamps elapsed duration");
     Check(Progress("Plain",42.999,123)=="Capturing: 42 s, 123 rows","plain progress floors fractional elapsed seconds");
 
-    var clockType=assembly.GetType("FuckThisCulling.BenchmarkCaptureClock",true);
+    var clockType=assembly.GetType("FuckThisCulling.Diagnostics.BenchmarkCaptureClock",true);
     object NewClock()=>Activator.CreateInstance(clockType,flags,null,new object[0],null);
     void ClockTick(object clock,double now,bool menuOpen)=>clockType.GetMethod("Tick",flags).Invoke(clock,new object[]{now,menuOpen});
     bool ClockFlag(object clock,string name)=>(bool)Property(clock,name);

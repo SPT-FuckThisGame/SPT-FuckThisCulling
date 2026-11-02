@@ -46,7 +46,7 @@ Func<T> FieldReader<T>(FieldInfo field,object owner){
     return System.Linq.Expressions.Expression.Lambda<Func<T>>(System.Linq.Expressions.Expression.Convert(access,typeof(T))).Compile();
 }
 var type=plugin.GetType();var host=System.Linq.Expressions.Expression.Constant(plugin,type);
-var benchmark=type.GetField("benchmark",flags).GetValue(plugin);
+var benchmark=type.GetField("_benchmark",flags).GetValue(plugin);
 if(benchmark==null)throw new InvalidOperationException("Actual Plugin Awake incomplete");
 var benchmarkActive=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),benchmark,benchmark.GetType().GetProperty("Active",flags).GetGetMethod(true));
 var readMetrics=FieldReader<object>(type.GetField("ActiveRuntimeMeasurement",statics),null);
@@ -58,7 +58,7 @@ foreach(var a in AppDomain.CurrentDomain.GetAssemblies()){
 var setModeMethod=type.GetMethod("SetMode",flags);var modeArg=System.Linq.Expressions.Expression.Parameter(typeof(int),"mode");
 var setMode=System.Linq.Expressions.Expression.Lambda<Action<int>>(System.Linq.Expressions.Expression.Call(host,setModeMethod,System.Linq.Expressions.Expression.Convert(modeArg,setModeMethod.GetParameters()[0].ParameterType)),modeArg).Compile();
 var readMode=System.Linq.Expressions.Expression.Lambda<Func<int>>(System.Linq.Expressions.Expression.Convert(System.Linq.Expressions.Expression.Property(host,type.GetProperty("Mode",flags)),typeof(int))).Compile();
-var engineField=type.GetField("engine",flags);var readEngine=FieldReader<object>(engineField,plugin);
+var engineField=type.GetField("_engine",flags);var readEngine=FieldReader<object>(engineField,plugin);
 var engineType=engineField.FieldType;
 var startMetrics=(Func<string,string,object,object>)Bind(type.GetMethod("StartRuntimeMeasurement",statics),typeof(Func<string,string,object,object>));
 var sampleMetrics=(Func<int,int,object,double,int>)Bind(type.GetMethod("SampleRuntimeMeasurement",statics),typeof(Func<int,int,object,double,int>));
@@ -66,12 +66,12 @@ var stopMetrics=(Func<object,string>)Bind(type.GetMethod("StopRuntimeMeasurement
 var metricsType=type.GetField("ActiveRuntimeMeasurement",statics).FieldType;
 var metricsCount=(Func<object,int>)Bind(metricsType.GetProperty("Count",flags).GetGetMethod(true),typeof(Func<object,int>));
 var stopOwnedSession=(Func<object,object,string>)Bind(metricsType.GetMethod("Stop",flags),typeof(Func<object,object,string>));
-var metricsIdField=metricsType.GetField("Id",flags);var metricsStartedField=metricsType.GetField("started",flags);
+var metricsIdField=metricsType.GetField("Id",flags);var metricsStartedField=metricsType.GetField("_started",flags);
 var config=type.BaseType.GetProperty("Config",flags).GetValue(plugin,null);
 var saveProperty=config.GetType().GetProperty("SaveOnConfigSet");
 if((bool)saveProperty.GetValue(config,null))throw new InvalidOperationException("Loader Config.SaveOnConfigSet must already be false");
 var readSave=System.Linq.Expressions.Expression.Lambda<Func<bool>>(System.Linq.Expressions.Expression.Property(System.Linq.Expressions.Expression.Constant(config),saveProperty)).Compile();
-var names=new[]{"overlaySetting","debugSetting","GpuTimers"};
+var names=new[]{"_overlaySetting","_debugSetting","GpuTimers"};
 var entries=new object[names.Length];var properties=new PropertyInfo[names.Length];var originals=new object[names.Length];
 for(int i=0;i<names.Length;i++){entries[i]=type.GetField(names[i],flags).GetValue(plugin);properties[i]=entries[i].GetType().GetProperty("Value");originals[i]=properties[i].GetValue(entries[i],null);}
 if((bool)originals[1])throw new InvalidOperationException("Installed policy must disable geometry-visibility debug");
@@ -234,7 +234,7 @@ try{
     setMode(3);expectedEngine=readEngine();
     if(readMode()!=3||expectedEngine==null)throw new InvalidOperationException("Actual mode D engine missing");
     engineInvalid=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),expectedEngine,engineType.GetProperty("Invalid",flags).GetGetMethod(true));
-    var gate=type.GetField("gate",flags).GetValue(plugin);
+    var gate=type.GetField("_gate",flags).GetValue(plugin);
     gateOff=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),gate,gate.GetType().GetProperty("IsOff",flags).GetGetMethod(true));
     if(engineInvalid()||!gateOff())throw new InvalidOperationException("Mode D did not establish the actual geometry gate");
     for(int i=0;i<4;i++)readers[i]=FieldReader<double>(engineType.GetField(cumulativeNames[i],flags),expectedEngine);

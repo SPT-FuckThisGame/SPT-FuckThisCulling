@@ -5,14 +5,14 @@ const string root="@@REPO@@";
 const BindingFlags instance=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
 const BindingFlags statics=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
 string dll="@@BIN@@/FuckThisCulling.dll";
-string recorderSource=root+"/src/FuckThisCulling/RuntimeMetrics.cs";
+string recorderSource=root+"/src/FuckThisCulling/Diagnostics/RuntimeMetrics.cs";
 int checks=0;
 void Check(bool value,string reason){checks++;if(!value)throw new Exception("Runtime metrics fixture: "+reason);}
 bool Near(double left,double right)=>Math.Abs(left-right)<1e-8;
 string Hash(byte[] bytes){using(var sha=System.Security.Cryptography.SHA256.Create())return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();}
 Check(System.IO.File.Exists(dll),"Release DLL exists");
 Check(System.IO.File.GetLastWriteTimeUtc(dll)>=System.IO.File.GetLastWriteTimeUtc(recorderSource),"Release DLL is not older than recorder source; rebuild before fixture");
-var newerSources=System.IO.Directory.EnumerateFiles(root+"/src/FuckThisCulling","*.cs",System.IO.SearchOption.TopDirectoryOnly).Concat(System.IO.Directory.EnumerateFiles(root,"*.cs",System.IO.SearchOption.TopDirectoryOnly)).Where(p=>System.IO.File.GetLastWriteTimeUtc(p)>System.IO.File.GetLastWriteTimeUtc(dll)).ToArray();
+var newerSources=System.IO.Directory.EnumerateFiles(root+"/src/FuckThisCulling","*.cs",System.IO.SearchOption.AllDirectories).Where(p=>!p.Replace((char)92,(char)47).Contains("/obj/")&&!p.Replace((char)92,(char)47).Contains("/bin/")).Concat(System.IO.Directory.EnumerateFiles(root,"*.cs",System.IO.SearchOption.TopDirectoryOnly)).Where(p=>System.IO.File.GetLastWriteTimeUtc(p)>System.IO.File.GetLastWriteTimeUtc(dll)).ToArray();
 Check(newerSources.Length==0,"Release DLL is current against project C# sources: "+string.Join(";",newerSources));
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");
 byte[] image=System.IO.File.ReadAllBytes(dll);string dllHash=Hash(image);
@@ -20,8 +20,8 @@ var assembly=Assembly.Load(image);
 var debugAttribute=assembly.GetCustomAttributes(typeof(System.Diagnostics.DebuggableAttribute),false).Cast<System.Diagnostics.DebuggableAttribute>().FirstOrDefault();
 Check(debugAttribute==null||!debugAttribute.IsJITOptimizerDisabled,"verified Release image is not a JIT-optimization-disabled debug build");
 var plugin=assembly.GetType("FuckThisCulling.Plugin",true);
-var metrics=assembly.GetType("FuckThisCulling.RuntimeMetrics",true);
-var engineType=assembly.GetType("FuckThisCulling.VisibilityEngine",true);
+var metrics=assembly.GetType("FuckThisCulling.Diagnostics.RuntimeMetrics",true);
+var engineType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
 var counterType=metrics.GetNestedType("Counter",BindingFlags.Public|BindingFlags.NonPublic);
 Check(counterType!=null,"recorder counter contract exists");
 var active=plugin.GetField("ActiveRuntimeMeasurement",statics);
@@ -49,7 +49,7 @@ var callback=(Func<object,bool>)Bind(metrics.GetMethod("CallbackThread",instance
 var csvRow=(Func<object,int,string>)Bind(metrics.GetMethod("CsvRow",instance),typeof(Func<object,int,string>));
 var count=(Func<object,int>)Bind(metrics.GetProperty("Count",instance).GetGetMethod(true),typeof(Func<object,int>));
 var header=(Func<string>)Bind(metrics.GetProperty("CsvHeader",statics).GetGetMethod(true),typeof(Func<string>));
-var renderType=assembly.GetType("FuckThisCulling.RenderRecorders",true);
+var renderType=assembly.GetType("FuckThisCulling.Diagnostics.RenderRecorders",true);
 var renderSample=(Action<object,int>)Bind(renderType.GetMethod("Sample",instance),typeof(Action<object,int>));
 var renderHeader=(Action<object,System.IO.TextWriter>)Bind(renderType.GetMethod("WriteHeader",instance),typeof(Action<object,System.IO.TextWriter>));
 var renderRow=(Action<object,System.IO.TextWriter,int>)Bind(renderType.GetMethod("WriteRow",instance),typeof(Action<object,System.IO.TextWriter,int>));

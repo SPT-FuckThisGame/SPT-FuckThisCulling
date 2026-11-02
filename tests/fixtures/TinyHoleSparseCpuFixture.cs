@@ -4,12 +4,12 @@ EditorApplication.isPaused=true;
 const string root="@@REPO@@";
 const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
-var a=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));var et=a.GetType("FuckThisCulling.VisibilityEngine",true);var ht=a.GetType("FuckThisCulling.Plugin",true);var boxType=et.GetNestedType("Box",BindingFlags.NonPublic);var slotType=et.GetNestedType("Slot",BindingFlags.NonPublic);
+var a=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));var et=a.GetType("FuckThisCulling.Engine.VisibilityEngine",true);var ht=a.GetType("FuckThisCulling.Plugin",true);var boxType=et.GetNestedType("Box",BindingFlags.NonPublic);var slotType=et.GetNestedType("Slot",BindingFlags.NonPublic);
 object Empty(Type t)=>System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t);
 void Set(object o,string n,object v)=>o.GetType().GetField(n,flags).SetValue(o,v);
 object Get(object o,string n)=>o.GetType().GetField(n,flags).GetValue(o);
 // Each explicit refresh models a fresh game frame; shared-frame budgets have a separate fixture.
-object Call(object o,string n,params object[] args){if(n=="RefreshCoverage")Set(o,"coverageFrame",-1);return o.GetType().GetMethod(n,flags).Invoke(o,args);}
+object Call(object o,string n,params object[] args){if(n=="RefreshCoverage")Set(o,"_coverageFrame",-1);return o.GetType().GetMethod(n,flags).Invoke(o,args);}
 var generic=AppDomain.CurrentDomain.GetAssemblies().Select(x=>x.GetType("BepInEx.Configuration.ConfigEntry`1")).First(x=>x!=null);
 object Config<T>(T value){var c=Empty(generic.MakeGenericType(typeof(T)));Set(c,"_typedValue",value);return c;}
 int checks=0;void Check(bool okay,string why){checks++;if(!okay)throw new Exception("Coverage geometry fixture: "+why);}
@@ -18,13 +18,13 @@ GameObject Cube(string name){var go=GameObject.CreatePrimitive(PrimitiveType.Cub
 object Engine(int capacity)
 {
     var h=Empty(ht);Set(h,"<Mode>k__BackingField",Enum.Parse(a.GetType("FuckThisCulling.TestMode"),"D"));
-    Set(h,"debugSetting",Config(false));Set(h,"<Directory>k__BackingField","@@OUT@@/coverage-trace-fixture");
+    Set(h,"_debugSetting",Config(false));Set(h,"<Directory>k__BackingField","@@OUT@@/coverage-trace-fixture");
     foreach(string n in new[]{"CullLoot","CullMovables","CullWindows","IncludePanes"})Set(h,n,Config(true));
     Set(h,"KeepShadows",Config(false));Set(h,"CoverJitterCycle",Config(false));Set(h,"StableQueries",Config(1));Set(h,"BoundsScale",Config(1.05f));Set(h,"BoundsPadding",Config(.75f));Set(h,"HideBudget",Config(256));Set(h,"MaxExternalStatusChecksPerFrame",Config(32));
-    var engine=Empty(et);Set(engine,"host",h);Set(engine,"pc",Activator.CreateInstance(a.GetType("FuckThisCulling.PcGeometryGate"),true));Set(engine,"mask",-1);Set(engine,"registryReady",true);Set(engine,"generation",1);Set(engine,"pendingHead",-1);Set(engine,"pendingTail",-1);Set(engine,"budgetFrame",-1);Set(engine,"coverageFrame",-1);
-    foreach(string n in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline"}){var f=et.GetField(n,flags);f.SetValue(engine,Activator.CreateInstance(f.FieldType));}
+    var engine=Empty(et);Set(engine,"_host",h);Set(engine,"_pc",Activator.CreateInstance(a.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate"),true));Set(engine,"_mask",-1);Set(engine,"_registryReady",true);Set(engine,"_generation",1);Set(engine,"_pendingHead",-1);Set(engine,"_pendingTail",-1);Set(engine,"_budgetFrame",-1);Set(engine,"_coverageFrame",-1);
+    foreach(string n in new[]{"_entries","_owned","_desired","_retry","_waiting","_levels","_rendererIndex","_ownerEntries","_scanSeen","_dynamicEntries","_dirtyBounds","_freeDynamicEntries","_ownerQueue","_queuedOwners","_retiredOwners","_activationDeadline"}){var f=et.GetField(n,flags);f.SetValue(engine,Activator.CreateInstance(f.FieldType));}
     foreach(string n in new[]{"Eligible","InFrustum","Suppressed","AlreadyDisabled"})Set(engine,n,new int[3]);
-    Set(engine,"boxes",Array.CreateInstance(boxType,capacity));Set(engine,"applyQueue",new int[capacity]);Set(engine,"slots",Array.CreateInstance(slotType,3));Set(engine,"deltaCache",Activator.CreateInstance(a.GetType("FuckThisCulling.VisibilityDeltaCache"),flags,null,new object[]{capacity},null));return engine;
+    Set(engine,"_boxes",Array.CreateInstance(boxType,capacity));Set(engine,"_applyQueue",new int[capacity]);Set(engine,"_slots",Array.CreateInstance(slotType,3));Set(engine,"_deltaCache",Activator.CreateInstance(a.GetType("FuckThisCulling.Engine.VisibilityDeltaCache"),flags,null,new object[]{capacity},null));return engine;
 }
 
 var outcomes=new List<string>();
@@ -32,18 +32,18 @@ try
 {
     foreach(bool gpu in new[]{true})
     {
-        var engine=Engine(260);var host=Get(engine,"host");Set(host,"StableQueries",Config(3));Set(host,"StabilizeTinyHoles",Config(true));Set(engine,"detailMode",2);
-        Set(engine,"compactWords",69);Set(engine,"dirtyMaskWords",3);Set(engine,"words",73);Set(engine,"lastDecodedToken",-1);
+        var engine=Engine(260);var host=Get(engine,"_host");Set(host,"StableQueries",Config(3));Set(host,"StabilizeTinyHoles",Config(true));Set(engine,"_detailMode",2);
+        Set(engine,"_compactWords",69);Set(engine,"_dirtyMaskWords",3);Set(engine,"_words",73);Set(engine,"_lastDecodedToken",-1);
         var go=Cube("HiZ tiny-hole memory cube "+gpu);var renderer=go.GetComponent<MeshRenderer>();Call(engine,"AddCandidate",renderer,go.GetComponent<MeshFilter>(),renderer.sharedMaterials);
-        int token=0;uint previousRaw=0;var cache=Get(engine,"deltaCache");
+        int token=0;uint previousRaw=0;var cache=Get(engine,"_deltaCache");
         object Packet(byte raw,Vector3 position=default(Vector3),bool mask=true)
         {
             var slot=Activator.CreateInstance(slotType,true);int prior=token;Set(slot,"token",++token);Set(slot,"generation",1);
             var data=new uint[gpu?73:69];data[4]=raw;if(gpu){data[69]=(uint)prior;data[70]=mask?1u:0;}
             Set(slot,"data",data);Set(slot,"position",position);Set(slot,"rotation",Quaternion.identity);Set(slot,"queryProjection",Matrix4x4.identity);
-            Call(engine,"SnapshotCoverage",slot);((Array)Get(engine,"slots")).SetValue(slot,0);previousRaw=raw;return slot;
+            Call(engine,"SnapshotCoverage",slot);((Array)Get(engine,"_slots")).SetValue(slot,0);previousRaw=raw;return slot;
         }
-        void Consume(object slot){Set(engine,"retained",slot);Set(engine,"budgetFrame",-1);Call(engine,"ConsumeRetained","");}
+        void Consume(object slot){Set(engine,"_retained",slot);Set(engine,"_budgetFrame",-1);Call(engine,"ConsumeRetained","");}
         void Step(byte raw,Vector3 position=default(Vector3)){Consume(Packet(raw,position));}
         int Held()=>(int)et.GetProperty("TinyHoleHeldVisible",flags).GetValue(engine);
         int State()=>(byte)Call(cache,"GetRawState",0);
@@ -65,14 +65,14 @@ try
             long writes=(long)Get(engine,"StateWrites"),resets=(long)Get(engine,"ClassificationResets");
             for(int n=0;n<64;n++){Step((byte)((n&1)==0?133:0));Check((int)Get(engine,"ActionableRenderers")==0,"alternating hole no longer requeues proof "+gpu+" "+n);}
             Check((long)Get(engine,"StateWrites")==writes&&(long)Get(engine,"ClassificationResets")==resets,"stationary memory never rewrites flags or resets registry "+gpu);
-            Check(((System.Collections.IList)Get(engine,"waiting")).Count==0,"stationary disproved hole has no waiting proof "+gpu);
+            Check(((System.Collections.IList)Get(engine,"_waiting")).Count==0,"stationary disproved hole has no waiting proof "+gpu);
             // Raw GPU state stays 1 while reason33 changes to definite depth1.
             Step(133);Step(1);Step(1);Step(1);
             Check(Held()==0&&renderer.forceRenderingOff,"definite depth immediately clears memory and normal proof hides "+gpu);
             Step(0);Check(!renderer.forceRenderingOff,"ordinary visible still immediately restores "+gpu);
             // The initial reason-only definite1 -> approximate1 must be observed in full scans too.
             Step(1);Step(133);Step(0);Step(133);
-            Check(Held()==1&&!renderer.forceRenderingOff&&((System.Collections.IList)Get(engine,"waiting")).Count==0,"reason-only approximate claim and contradiction are remembered "+gpu);
+            Check(Held()==1&&!renderer.forceRenderingOff&&((System.Collections.IList)Get(engine,"_waiting")).Count==0,"reason-only approximate claim and contradiction are remembered "+gpu);
             var moved=new Vector3(.02f,0,0);writes=(long)Get(engine,"StateWrites");Step(133,moved);
             Check(Held()==0&&(long)Get(engine,"StateWrites")==writes,"moving resets only sparse tiny memory without restoring renderer state "+gpu);
             Step(133,moved);Step(133,moved);Check(renderer.forceRenderingOff,"new pose allows fresh approximate proof "+gpu);
@@ -89,7 +89,7 @@ try
         }
         finally{Call(engine,"RestoreAll");}
     }
-    var ct=a.GetType("FuckThisCulling.VisibilityDeltaCache");var sparse=Activator.CreateInstance(ct,flags,null,new object[]{260},null);
+    var ct=a.GetType("FuckThisCulling.Engine.VisibilityDeltaCache");var sparse=Activator.CreateInstance(ct,flags,null,new object[]{260},null);
     for(int i=0;i<260;i++)Call(sparse,"Configure",i,(byte)(i%3),true);Call(sparse,"EnableActionFiltering");Call(sparse,"PrimeOutside");
     var data=new uint[73];for(int i=4;i<69;i++)data[i]=0x01010101u;Call(sparse,"Update",data,4);
     // The same word occurs in all four sources. It must be processed once, preserving tail/other lanes.

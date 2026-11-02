@@ -11,7 +11,7 @@ var shader=bundle.LoadAsset<ComputeShader>("Assets/Editor/FuckThisCullingBuild/V
 if(shader==null){bundle.Unload(true);throw new Exception("Packaged compute unavailable");}
 var maskShader=bundle.LoadAsset<Shader>("Assets/Editor/FuckThisCullingBuild/ActorMask.shader");
 if(maskShader==null||!maskShader.isSupported){bundle.Unload(true);throw new Exception("Packaged actor mask shader unavailable");}
-var engineType=assembly.GetType("FuckThisCulling.VisibilityEngine");
+var engineType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine");
 var boxType=engineType.GetNestedType("Box",BindingFlags.NonPublic);
 var tryIgnore=engineType.GetMethod("TryNearIgnore",BindingFlags.NonPublic|BindingFlags.Static);
 var depthTerms=engineType.GetMethod("DepthProjectionTerms",BindingFlags.NonPublic|BindingFlags.Static);

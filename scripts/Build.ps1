@@ -108,7 +108,9 @@ if (-not $BuildOnly) {
 
 # --- build ------------------------------------------------------------------------------------------------
 $output = Join-Path $root 'src/FuckThisCulling/bin/Release/netstandard2.1'
-$sourceFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src/FuckThisCulling'), (Join-Path $root 'native') -File)
+$srcRoot = Join-Path $root 'src/FuckThisCulling'
+$sourceFiles = @(Get-ChildItem -LiteralPath $srcRoot -File -Recurse | Where-Object { $_.FullName.Substring($srcRoot.Length + 1) -notmatch '^(bin|obj)[\\/]' })
+$sourceFiles += @(Get-ChildItem -LiteralPath (Join-Path $root 'native') -File)
 $sourceFiles += @(Get-ChildItem -LiteralPath $root -File | Where-Object { $_.Name -in 'Directory.Build.props', 'Directory.Build.targets' })
 $sourceHashes = @($sourceFiles | Sort-Object FullName | ForEach-Object { [pscustomobject]@{ file = $_.FullName.Substring($root.Length + 1).Replace('\', '/'); sha256 = (Get-FileHash -LiteralPath $_.FullName).Hash } })
 

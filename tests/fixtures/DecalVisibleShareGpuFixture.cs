@@ -9,7 +9,7 @@ if(shader==null){bundle.Unload(true);throw new Exception("Packaged compute unava
 const int size=128,scenarioCount=32,caseCount=scenarioCount*2,lanes=4,controlCount=6;
 const int mainCallbacks=caseCount*3*lanes,controlCallbacks=2*controlCount*2*lanes,expectedCallbacks=mainCallbacks+controlCallbacks;
 const int expectedChecks=mainCallbacks*2+caseCount*28+controlCallbacks*3;
-var boxType=assembly.GetType("FuckThisCulling.VisibilityEngine").GetNestedType("Box",BindingFlags.NonPublic);
+var boxType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine").GetNestedType("Box",BindingFlags.NonPublic);
 var buffers=new List<ComputeBuffer>();var textures=new List<Texture2D>();var targets=new List<RenderTexture>();var failures=new List<string>();
 var samples=new Dictionary<string,uint[]>();var strictResults=new uint[caseCount][];var labels=new string[caseCount];
 var visibleCells=new int[caseCount];var percentages=new float[caseCount];var eligible=new bool[caseCount];var heldBoxes=new bool[caseCount];

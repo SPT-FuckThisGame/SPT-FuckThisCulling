@@ -4,7 +4,7 @@ EditorApplication.isPaused=true;
 const string root="@@REPO@@";
 const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
-var a=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));var et=a.GetType("FuckThisCulling.VisibilityEngine",true);var ht=a.GetType("FuckThisCulling.Plugin",true);var boxType=et.GetNestedType("Box",BindingFlags.NonPublic);var slotType=et.GetNestedType("Slot",BindingFlags.NonPublic);
+var a=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));var et=a.GetType("FuckThisCulling.Engine.VisibilityEngine",true);var ht=a.GetType("FuckThisCulling.Plugin",true);var boxType=et.GetNestedType("Box",BindingFlags.NonPublic);var slotType=et.GetNestedType("Slot",BindingFlags.NonPublic);
 object Empty(Type t)=>System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t);
 void Set(object o,string n,object v)=>o.GetType().GetField(n,flags).SetValue(o,v);
 object Get(object o,string n)=>o.GetType().GetField(n,flags).GetValue(o);
@@ -19,16 +19,16 @@ object Engine(int capacity)
     var h=Empty(ht);Set(h,"<Mode>k__BackingField",Enum.Parse(a.GetType("FuckThisCulling.TestMode"),"D"));
     foreach(string n in new[]{"CullLoot","CullMovables","CullWindows","IncludePanes"})Set(h,n,Config(true));
     Set(h,"KeepShadows",Config(false));Set(h,"CoverJitterCycle",Config(false));Set(h,"StableQueries",Config(1));Set(h,"BoundsScale",Config(1.05f));Set(h,"BoundsPadding",Config(.75f));Set(h,"HideBudget",Config(256));Set(h,"MaxExternalStatusChecksPerFrame",Config(32));
-    var engine=Empty(et);Set(engine,"host",h);Set(engine,"pc",Activator.CreateInstance(a.GetType("FuckThisCulling.PcGeometryGate"),true));Set(engine,"mask",-1);Set(engine,"registryReady",true);Set(engine,"generation",1);Set(engine,"pendingHead",-1);Set(engine,"pendingTail",-1);Set(engine,"budgetFrame",-1);Set(engine,"coverageFrame",-1);
-    foreach(string n in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline"}){var f=et.GetField(n,flags);f.SetValue(engine,Activator.CreateInstance(f.FieldType));}
+    var engine=Empty(et);Set(engine,"_host",h);Set(engine,"_pc",Activator.CreateInstance(a.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate"),true));Set(engine,"_mask",-1);Set(engine,"_registryReady",true);Set(engine,"_generation",1);Set(engine,"_pendingHead",-1);Set(engine,"_pendingTail",-1);Set(engine,"_budgetFrame",-1);Set(engine,"_coverageFrame",-1);
+    foreach(string n in new[]{"_entries","_owned","_desired","_retry","_waiting","_levels","_rendererIndex","_ownerEntries","_scanSeen","_dynamicEntries","_dirtyBounds","_freeDynamicEntries","_ownerQueue","_queuedOwners","_retiredOwners","_activationDeadline"}){var f=et.GetField(n,flags);f.SetValue(engine,Activator.CreateInstance(f.FieldType));}
     foreach(string n in new[]{"Eligible","InFrustum","Suppressed","AlreadyDisabled"})Set(engine,n,new int[3]);
-    Set(engine,"boxes",Array.CreateInstance(boxType,capacity));Set(engine,"applyQueue",new int[capacity]);Set(engine,"slots",Array.CreateInstance(slotType,3));Set(engine,"deltaCache",Activator.CreateInstance(a.GetType("FuckThisCulling.VisibilityDeltaCache"),flags,null,new object[]{capacity},null));return engine;
+    Set(engine,"_boxes",Array.CreateInstance(boxType,capacity));Set(engine,"_applyQueue",new int[capacity]);Set(engine,"_slots",Array.CreateInstance(slotType,3));Set(engine,"_deltaCache",Activator.CreateInstance(a.GetType("FuckThisCulling.Engine.VisibilityDeltaCache"),flags,null,new object[]{capacity},null));return engine;
 }
 try
 {
     var template=GameObject.CreatePrimitive(PrimitiveType.Cube);objects.Add(template);
     var mesh=template.GetComponent<MeshFilter>().sharedMesh;var material=template.GetComponent<MeshRenderer>().sharedMaterial;
-    const int count=10507;var engine=Engine(count);var host=Get(engine,"host");
+    const int count=10507;var engine=Engine(count);var host=Get(engine,"_host");
     Set(host,"MaxUnownedDynamicRefreshesPerFrame",Config(128));Set(host,"MaxDynamicAuditMilliseconds",Config(2f));
     for(int i=0;i<count;i++)
     {
@@ -36,7 +36,7 @@ try
         var filter=go.AddComponent<MeshFilter>();filter.sharedMesh=mesh;var renderer=go.AddComponent<MeshRenderer>();renderer.sharedMaterial=material;
         Call(engine,"AddCandidate",renderer,filter,renderer.sharedMaterials);
     }
-    var entries=(System.Collections.IList)Get(engine,"entries");var owned=(List<int>)Get(engine,"owned");
+    var entries=(System.Collections.IList)Get(engine,"_entries");var owned=(List<int>)Get(engine,"_owned");
     for(int i=0;i<count;i++)
     {
         var e=entries[i];var r=(MeshRenderer)Get(e,"renderer");Set(e,"oldShadow",r.shadowCastingMode);Set(e,"appliedShadow",r.shadowCastingMode);
@@ -55,7 +55,7 @@ try
     // Force the cursor to the last entry to check the bounded fallback for an
     // unknown transform write, including while the visibility snapshot is held.
     var last=entries[count-2];int lastVersion=(int)Get(last,"version");objects[count-1].transform.position+=Vector3.one*10;
-    Set(engine,"refreshCursor",count-2);Set(engine,"coverageFrame",-1);Set(engine,"<Frozen>k__BackingField",true);Call(engine,"RefreshCoverage");
+    Set(engine,"_refreshCursor",count-2);Set(engine,"_coverageFrame",-1);Set(engine,"<Frozen>k__BackingField",true);Call(engine,"RefreshCoverage");
     Check(!(bool)Get(last,"owned")&&(int)Get(last,"version")>lastVersion,"bounded fallback releases unhooked motion while frozen");
     Set(engine,"<Frozen>k__BackingField",false);Set(host,"MaxDynamicAuditMilliseconds",Config(.15f));
     var rigid=objects[1].AddComponent<Rigidbody>();rigid.isKinematic=true;Set(entries[0],"body",rigid);
@@ -66,7 +66,7 @@ try
     var timings=new List<double>();int maxChecks=0;
     for(int i=0;i<40;i++)
     {
-        Set(engine,"coverageFrame",-1);var timer=System.Diagnostics.Stopwatch.StartNew();
+        Set(engine,"_coverageFrame",-1);var timer=System.Diagnostics.Stopwatch.StartNew();
         Call(engine,"RefreshCoverage");timer.Stop();
         if(i>=8)timings.Add(timer.Elapsed.TotalMilliseconds);
         maxChecks=Math.Max(maxChecks,(int)Get(engine,"CoverageAuditChecks"));
@@ -77,7 +77,7 @@ try
     var loot=lootRoot.AddComponent<EFT.Interactive.LootItem>();
     for(int i=0;i<count;i++){Set(entries[i],"loot",loot);Call(engine,"SyncCoverageAudit",i);}
     Check((int)et.GetProperty("AuditedDynamicCount",flags).GetValue(engine)==0,"10507 settled loot entries have no periodic audit membership");
-    Set(engine,"coverageFrame",-1);Call(engine,"RefreshCoverage");
+    Set(engine,"_coverageFrame",-1);Call(engine,"RefreshCoverage");
     Check((int)Get(engine,"CoverageAuditChecks")==0,"settled loot causes zero periodic geometry checks");
     Set(entries[0],"loot",null);Call(engine,"SyncCoverageAudit",0);
     Check((int)et.GetProperty("AuditedDynamicCount",flags).GetValue(engine)==1,"unknown owner re-enters bounded fallback");

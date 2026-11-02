@@ -29,7 +29,7 @@ The target engine never changes. The installed `UnityPlayer.dll` is Unity 2022.3
    - Measure: reveal latency and missed pixels in scripted motion, GPU time, matched A/D frames.
 
 2. **Optic turn anticipation (Correctness 2, open, blocked; kata `9h9x`).**
-   - Still open: a keep-visible region on the side the optic turns towards, in the optic margin and merge (`OpticCamera.cs`, `Visibility.compute`).
+   - Still open: a keep-visible region on the side the optic turns towards, in the optic margin and merge (`src/FuckThisCulling/Engine/Policies/VisibilityEngine.OpticCamera.cs`, `Visibility.compute`).
    - The FPS turn lead was removed in 0.3.0 (kata `h9wb`).
    - Measure: pop-in during fast scoped sweeps and reversals, optic GPU cost.
 

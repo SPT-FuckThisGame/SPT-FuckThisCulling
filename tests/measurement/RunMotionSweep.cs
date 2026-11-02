@@ -158,7 +158,7 @@ Func<T> FieldReader<T>(FieldInfo field,object owner){
     return System.Linq.Expressions.Expression.Lambda<Func<T>>(System.Linq.Expressions.Expression.Convert(access,typeof(T))).Compile();
 }
 var type=plugin.GetType();var host=System.Linq.Expressions.Expression.Constant(plugin,type);
-var benchmark=type.GetField("benchmark",flags).GetValue(plugin);
+var benchmark=type.GetField("_benchmark",flags).GetValue(plugin);
 if(benchmark==null)throw new InvalidOperationException("Actual Plugin Awake incomplete");
 var benchmarkActive=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),benchmark,benchmark.GetType().GetProperty("Active",flags).GetGetMethod(true));
 var readMetrics=FieldReader<object>(type.GetField("ActiveRuntimeMeasurement",statics),null);
@@ -166,7 +166,7 @@ if(benchmarkActive()||readMetrics()!=null)throw new InvalidOperationException("B
 var setModeMethod=type.GetMethod("SetMode",flags);var modeArg=System.Linq.Expressions.Expression.Parameter(typeof(int),"mode");
 var setMode=System.Linq.Expressions.Expression.Lambda<Action<int>>(System.Linq.Expressions.Expression.Call(host,setModeMethod,System.Linq.Expressions.Expression.Convert(modeArg,setModeMethod.GetParameters()[0].ParameterType)),modeArg).Compile();
 var readMode=System.Linq.Expressions.Expression.Lambda<Func<int>>(System.Linq.Expressions.Expression.Convert(System.Linq.Expressions.Expression.Property(host,type.GetProperty("Mode",flags)),typeof(int))).Compile();
-var engineField=type.GetField("engine",flags);var readEngine=FieldReader<object>(engineField,plugin);var engineType=engineField.FieldType;
+var engineField=type.GetField("_engine",flags);var readEngine=FieldReader<object>(engineField,plugin);var engineType=engineField.FieldType;
 var entryType=engineType.GetNestedType("Entry",flags);if(entryType==null)throw new MissingMemberException("VisibilityEngine.Entry absent");
 Func<object,T> EntryReader<T>(string fieldName){
     var field=entryType.GetField(fieldName,flags);if(field==null)throw new MissingFieldException("Entry."+fieldName+" absent in this build");
@@ -178,13 +178,13 @@ var entryDisabledHide=EntryReader<bool>("disabledHide");var entryRetired=EntryRe
 var config=type.BaseType.GetProperty("Config",flags).GetValue(plugin,null);var saveProperty=config.GetType().GetProperty("SaveOnConfigSet");
 if((bool)saveProperty.GetValue(config,null))throw new InvalidOperationException("Loader Config.SaveOnConfigSet must already be false");
 var readSave=System.Linq.Expressions.Expression.Lambda<Func<bool>>(System.Linq.Expressions.Expression.Property(System.Linq.Expressions.Expression.Constant(config),saveProperty)).Compile();
-var names=new[]{"overlaySetting","debugSetting","GpuTimers"};
+var names=new[]{"_overlaySetting","_debugSetting","GpuTimers"};
 var entries=new object[names.Length];var properties=new PropertyInfo[names.Length];var originals=new object[names.Length];
 for(int n=0;n<names.Length;n++){entries[n]=type.GetField(names[n],flags).GetValue(plugin);properties[n]=entries[n].GetType().GetProperty("Value");originals[n]=properties[n].GetValue(entries[n],null);}
 if((bool)originals[1])throw new InvalidOperationException("Installed runtime policy must already disable geometry-visibility debug; runner does not override that policy");
 var overrideEntries=new List<object>();var overrideProperties=new List<PropertyInfo>();var overrideOriginals=new List<object>();var overrideValues=new List<object>();var overrideNames=new List<string>();
 foreach(var pair in overrides){
-    if(new[]{"overlaySetting","debugSetting","GpuTimers"}.Contains(pair.Key))throw new ArgumentException("override."+pair.Key+" is controlled by the runner");
+    if(new[]{"_overlaySetting","_debugSetting","GpuTimers"}.Contains(pair.Key))throw new ArgumentException("override."+pair.Key+" is controlled by the runner");
     var field=type.GetField(pair.Key,flags);
     if(field==null||!field.FieldType.IsGenericType||field.FieldType.GetGenericTypeDefinition().FullName!="BepInEx.Configuration.ConfigEntry`1")throw new ArgumentException("override."+pair.Key+" is not a Plugin ConfigEntry field");
     var entry=field.GetValue(plugin);var property=field.FieldType.GetProperty("Value");
@@ -220,7 +220,7 @@ metadata.AppendLine("sourceAssembly="+assembly.Location).AppendLine("mvid="+asse
 metadata.AppendLine("runtime.fuckthisculling.sha256="+hash("@@ASSETS@@/fuckthisculling")).AppendLine("runtime.FuckThisCullingTiming.dll.sha256="+hash("@@BIN@@/FuckThisCullingTiming.dll"));
 metadata.AppendLine("snapshot.path="+root+"/installed-config-before.cfg").AppendLine("snapshot.sha256="+hash(root+"/installed-config-before.cfg"));
 metadata.AppendLine("loadedConfig.path="+config.GetType().GetProperty("ConfigFilePath").GetValue(config,null)).AppendLine("loadedConfig.SaveOnConfigSet=false; never Save/Reload").AppendLine("installedConfig.sha256="+hash("@@SPT@@/BepInEx/config/"+assembly.GetType("FuckThisCulling.PluginInfo",true).GetField("Guid").GetRawConstantValue()+".cfg"));
-foreach(string file in System.IO.Directory.GetFiles("@@REPO@@/src/FuckThisCulling","*.cs").OrderBy(x=>x))metadata.AppendLine("source."+System.IO.Path.GetFileName(file)+".sha256="+hash(file));
+foreach(string file in System.IO.Directory.GetFiles("@@REPO@@/src/FuckThisCulling","*.cs",System.IO.SearchOption.AllDirectories).Where(p=>!p.Replace((char)92,(char)47).Contains("/obj/")&&!p.Replace((char)92,(char)47).Contains("/bin/")).OrderBy(x=>x))metadata.AppendLine("source."+System.IO.Path.GetFileName(file)+".sha256="+hash(file));
 metadata.AppendLine("unity="+Application.unityVersion).AppendLine("device="+SystemInfo.graphicsDeviceType+";"+SystemInfo.graphicsDeviceName).AppendLine("location="+world.LocationId).AppendLine("game="+game.Status).AppendLine("playerAlive="+player.HealthController.IsAlive);
 metadata.AppendLine("camera="+camera.name+";id="+camera.GetInstanceID()+";pixels="+camera.pixelWidth+"x"+camera.pixelHeight+";fov="+number(camera.fieldOfView)).AppendLine("originalPosition="+position.ToString("R")).AppendLine("originalRotation="+rotation.ToString("R")).AppendLine("originalEuler="+rotation.eulerAngles.ToString("R"));
 metadata.AppendLine("player.rotation="+originalRotation.ToString("R")).AppendLine("player.tilt="+number(originalTilt)).AppendLine("player.aiming="+originalAiming).AppendLine("player.firearm="+(firearm==null?"none":firearm.Item.StringTemplateId));
@@ -505,15 +505,15 @@ try{
     setMode(3);expectedEngine=readEngine();
     if(readMode()!=3||expectedEngine==null)throw new InvalidOperationException("Actual mode D engine missing");
     engineInvalid=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),expectedEngine,engineType.GetProperty("Invalid",flags).GetGetMethod(true));
-    var gate=type.GetField("gate",flags).GetValue(plugin);
+    var gate=type.GetField("_gate",flags).GetValue(plugin);
     gateOff=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),gate,gate.GetType().GetProperty("IsOff",flags).GetGetMethod(true));
     if(engineInvalid()||!gateOff())throw new InvalidOperationException("Mode D did not establish the actual geometry gate");
-    ownedList=(List<int>)engineType.GetField("owned",flags).GetValue(expectedEngine);entryList=(System.Collections.IList)engineType.GetField("entries",flags).GetValue(expectedEngine);
+    ownedList=(List<int>)engineType.GetField("_owned",flags).GetValue(expectedEngine);entryList=(System.Collections.IList)engineType.GetField("_entries",flags).GetValue(expectedEngine);
     if(ownedList==null||entryList==null)throw new MissingFieldException("Engine owned/entries lists absent");
     readAge=FieldReader<int>(engineType.GetField("ResultAge",flags),expectedEngine);readRejection=FieldReader<string>(engineType.GetField("Rejection",flags),expectedEngine);
     readHides=FieldReader<long>(engineType.GetField("HideTransitions",flags),expectedEngine);readRestores=FieldReader<long>(engineType.GetField("RestoreTransitions",flags),expectedEngine);
     readSubmitted=FieldReader<long>(engineType.GetField("Submitted",flags),expectedEngine);readAccepted=FieldReader<long>(engineType.GetField("Accepted",flags),expectedEngine);readRejected=FieldReader<long>(engineType.GetField("Rejected",flags),expectedEngine);
-    opticLiveNow=FieldReader<bool>(engineType.GetField("opticLive",flags),expectedEngine);readOpticCamera=FieldReader<Camera>(engineType.GetField("opticCamera",flags),expectedEngine);
+    opticLiveNow=FieldReader<bool>(engineType.GetField("_opticLive",flags),expectedEngine);readOpticCamera=FieldReader<Camera>(engineType.GetField("_opticCamera",flags),expectedEngine);
     lastHides=readHides();lastRestores=readRestores();lastSubmitted=readSubmitted();lastAccepted=readAccepted();lastRejected=readRejected();
     Ensure(entryList.Count+256);
     var guards=new List<Func<bool>>();
