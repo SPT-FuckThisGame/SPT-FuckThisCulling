@@ -62,6 +62,8 @@ namespace FuckThisCulling
         private static readonly Dictionary<PerfectCullingCrossSceneGroup,int> decodedGroups = new Dictionary<PerfectCullingCrossSceneGroup,int>();
         private static readonly FieldInfo groupCounter = typeof(PerfectCullingCrossSceneGroup).GetField("int_0", Methods);
         private static readonly FieldInfo visibilityLock = typeof(PerfectCullingCrossSceneGroup).GetField("lockUpdateVisibilityQueues", Methods);
+        // Typed counter read for DecodeCallbackPostfix, which runs on PC's native decode workers: no boxing, no Unity API. Compiled in Observe.
+        private static volatile Func<PerfectCullingCrossSceneGroup,int> groupCounterOf;
         private static readonly Type recomputeType = typeof(PerfectCullingCrossSceneSampler.RecomputeVisibilityJob);
         private static readonly FieldInfo activeCell = typeof(PerfectCullingCrossSceneSampler).GetField("_activeCell", Methods);
         private static int observerEpoch, decodedEpoch, decodedCell = -1;
@@ -79,6 +81,7 @@ namespace FuckThisCulling
             if(observerHarmony!=null)return;
             if(groupCounter==null||groupCounter.FieldType!=typeof(int)||activeCell==null||visibilityLock==null)
                 throw new NotSupportedException("Unsupported PC desired visibility counters/observer");
+            groupCounterOf=PcGeometryGate.CompileGroupCounter(groupCounter);
             var callback=Require(recomputeType,"DecompressCallback",false,typeof(TemporaryCullingCellData));
             var decompressor=typeof(PerfectCullingCrossSceneSampler).Assembly.GetType("Koenigz.PerfectCulling.EFT.PackedCullingGridData+IndexDataDecompressor",true);
             MethodInfo decode=null;
@@ -128,8 +131,7 @@ namespace FuckThisCulling
             }
             catch(Exception) { }
             if(System.Threading.Interlocked.Exchange(ref observerFailureLogged,1)==0)
-                try { Debug.LogWarning("Hi-Z PC decode observer failed open at "+stage+": "+error.GetType().Name+": "+error.Message+"; native PC data continues, desired seed waits or falls back to applied flags."); }
-                catch(Exception) { }
+                Log.Warning("Hi-Z PC decode observer failed open at "+stage+": "+error.GetType().Name+": "+error.Message+"; native PC data continues, desired seed waits or falls back to applied flags.");
         }
 
         internal static void DecodePrefix(int __0,Delegate __1)
@@ -173,7 +175,7 @@ namespace FuckThisCulling
                     for(int i=0;i<indices.Count;i++)
                         if(indices.Buffer[i]>=group.bakeGroups.Length||group.bakeGroups[indices.Buffer[i]]==null)
                         { decodeValid=false;return; }
-                lock(visibilityLock.GetValue(group))readingGroups[group]=(int)groupCounter.GetValue(group);
+                lock(visibilityLock.GetValue(group))readingGroups[group]=groupCounterOf(group);
             }
             catch(Exception error) { ObserverFailure("data callback postfix",error); }
         }

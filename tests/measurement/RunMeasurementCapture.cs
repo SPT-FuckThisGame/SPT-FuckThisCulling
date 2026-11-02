@@ -1,6 +1,6 @@
 // Method-body snippet. Execute only on explicit request through Invoke-Bridge.ps1 -Snippet <this path>.
 // First SetData("FuckThisCulling.MeasurementNext", new Dictionary<string,object> {
-// {"label","a-cpu-1-stationary"},{"mode","A"},{"detector","CpuPackedScan"},{"cadence",1},
+// {"label","a-1-stationary"},{"mode","A"},
 // {"overlay",false},{"gpuTimers",false},{"scenario","stationary"},
 // {"durationSeconds",35.0},{"warmupSeconds",5.0}}). Required keys: first seven; duration/warmup optional.
 // Optional metrics=true only. false requires a supported recorder-off Benchmark API (not present).
@@ -24,13 +24,11 @@ if(world==null||game==null||game.Status.ToString()!="Started"||world.MainPlayer=
 var player=world.MainPlayer;var startedStatus=game.Status;
 var args=AppDomain.CurrentDomain.GetData("FuckThisCulling.MeasurementNext") as Dictionary<string,object>;
 if(args==null)throw new InvalidOperationException("Set FuckThisCulling.MeasurementNext arguments first");
-foreach(string key in args.Keys)if(!new[]{"label","mode","detector","cadence","overlay","gpuTimers","scenario","durationSeconds","warmupSeconds","metrics"}.Contains(key))throw new ArgumentException("Unknown capture argument: "+key);
-string label=(string)args["label"],mode=(string)args["mode"],detector=(string)args["detector"],scenario=(string)args["scenario"];
+foreach(string key in args.Keys)if(!new[]{"label","mode","overlay","gpuTimers","scenario","durationSeconds","warmupSeconds","metrics"}.Contains(key))throw new ArgumentException("Unknown capture argument: "+key);
+string label=(string)args["label"],mode=(string)args["mode"],scenario=(string)args["scenario"];
 if(string.IsNullOrWhiteSpace(label)||label=="."||label==".."||label.Length>100||label.Trim()!=label||label.IndexOfAny(System.IO.Path.GetInvalidFileNameChars())>=0||label.Contains("/")||label.Contains("\\"))throw new ArgumentException("Invalid local capture label");
 if(mode!="A"&&mode!="D")throw new ArgumentException("mode must be A or D");
-if(detector!="CpuPackedScan"&&detector!="ExperimentalGpuWordMask")throw new ArgumentException("Unsupported detector");
-int cadence=Convert.ToInt32(args["cadence"]);bool overlay=(bool)args["overlay"],gpuTimers=(bool)args["gpuTimers"];
-if(cadence!=1&&cadence!=2)throw new ArgumentException("cadence must be 1 or 2");
+bool overlay=(bool)args["overlay"],gpuTimers=(bool)args["gpuTimers"];
 if(!new[]{"stationary","slow-rotation","fast-rotation","camera-translation"}.Contains(scenario))throw new ArgumentException("Unsupported diagnostic scenario");
 double duration=args.ContainsKey("durationSeconds")?Convert.ToDouble(args["durationSeconds"],System.Globalization.CultureInfo.InvariantCulture):35;
 double warmup=args.ContainsKey("warmupSeconds")?Convert.ToDouble(args["warmupSeconds"],System.Globalization.CultureInfo.InvariantCulture):5;
@@ -55,7 +53,7 @@ var countField=bt.GetField("count",flags);
 var readCount=System.Linq.Expressions.Expression.Lambda<Func<int>>(System.Linq.Expressions.Expression.Field(System.Linq.Expressions.Expression.Constant(benchmark,bt),countField)).Compile();
 var config=type.BaseType.GetProperty("Config",flags).GetValue(plugin,null);var saveProperty=config.GetType().GetProperty("SaveOnConfigSet");
 if((bool)saveProperty.GetValue(config,null))throw new InvalidOperationException("Loader Config.SaveOnConfigSet must already be false");
-var names=new[]{"overlaySetting","debugSetting","ChangeDetection","Cadence","GpuTimers"};
+var names=new[]{"overlaySetting","debugSetting","GpuTimers"};
 var entries=new object[names.Length];var properties=new PropertyInfo[names.Length];var originals=new object[names.Length];
 for(int i=0;i<names.Length;i++){entries[i]=type.GetField(names[i],flags).GetValue(plugin);properties[i]=entries[i].GetType().GetProperty("Value");originals[i]=properties[i].GetValue(entries[i],null);}
 if((bool)originals[1])throw new InvalidOperationException("Installed runtime policy must already disable geometry-visibility debug; runner does not override that policy");
@@ -66,7 +64,7 @@ string metadataPath=directory+"/capture.metadata.txt";
 var metadata=new System.Text.StringBuilder(16000);
 Func<string,string> hash=path=>{if(!System.IO.File.Exists(path))return "unavailable";using(var sha=System.Security.Cryptography.SHA256.Create())using(var stream=System.IO.File.OpenRead(path))return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","").ToLowerInvariant();};
 metadata.AppendLine("classification=editor-real-map-no-bots").AppendLine("claims=diagnostic Editor real-map capture; not normal-client timing, real walking, presentation FPS, or performance-win evidence");
-metadata.AppendLine("label="+label).AppendLine("mode="+mode).AppendLine("detector="+detector).AppendLine("cadence="+cadence).AppendLine("overlay="+overlay).AppendLine("gpuTimers="+gpuTimers).AppendLine("scenario="+scenario);
+metadata.AppendLine("label="+label).AppendLine("mode="+mode).AppendLine("overlay="+overlay).AppendLine("gpuTimers="+gpuTimers).AppendLine("scenario="+scenario);
 metadata.AppendLine("durationSeconds="+duration.ToString("R",System.Globalization.CultureInfo.InvariantCulture)).AppendLine("warmupSeconds="+warmup.ToString("R",System.Globalization.CultureInfo.InvariantCulture));
 metadata.AppendLine("motion=diagnostic camera only; no player locomotion; stationary locks original world pose; slow yaw +/-15deg period240frames; fast yaw +/-70deg period60frames; translation +/-0.8m original camera-right period240frames; frame-indexed sinusoid begins at first warmup FPS preCull");
 metadata.AppendLine("sampleBoundary=actual Plugin.LateUpdate Benchmark.Sample before rendering; FPS postRender observed separately; no manual Update/LateUpdate/OnGUI calls");
@@ -164,7 +162,7 @@ AppDomain.CurrentDomain.SetData("FuckThisCulling.MeasurementCapture",state);
 try{
     // Explicit arm overrides only. All eligibility/shadows/jitter/detail policy values stay installed.
     setMode(0);properties[0].SetValue(entries[0],overlay,null);
-    properties[2].SetValue(entries[2],Enum.Parse(properties[2].PropertyType,detector),null);properties[3].SetValue(entries[3],Enum.ToObject(properties[3].PropertyType,cadence),null);properties[4].SetValue(entries[4],gpuTimers,null);
+    properties[2].SetValue(entries[2],gpuTimers,null);
     Camera.onPreCull+=pre; // MUST precede engine registration, including repeated arms.
     setMode(mode=="D"?3:0);expectedEngine=readEngine();
     if(mode=="D"&&expectedEngine==null)throw new InvalidOperationException("Actual mode D engine missing");

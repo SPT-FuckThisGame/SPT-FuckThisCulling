@@ -31,7 +31,7 @@ object Engine(int capacity=32,int budget=128)
 {
     var host=Empty(plugin);Set(host,"<Mode>k__BackingField",Enum.Parse(image.GetType("FuckThisCulling.TestMode"),"D"));
     foreach(string n in new[]{"CullLoot","CullMovables","CullWindows","IncludePanes"})Set(host,n,Config(true));
-    Set(host,"KeepShadows",Config(false));Set(host,"CoverJitterCycle",Config(false));Set(host,"StableQueries",Config(1));Set(host,"BoundsScale",Config(1.05f));Set(host,"BoundsPadding",Config(.75f));Set(host,"HideBudget",Config(256));Set(host,"DisabledCheckBudget",Config(32));Set(host,"DynamicRefreshBudget",Config(budget));Set(host,"DynamicAuditMs",Config(1000f));
+    Set(host,"KeepShadows",Config(false));Set(host,"CoverJitterCycle",Config(false));Set(host,"StableQueries",Config(1));Set(host,"BoundsScale",Config(1.05f));Set(host,"BoundsPadding",Config(.75f));Set(host,"HideBudget",Config(256));Set(host,"MaxExternalStatusChecksPerFrame",Config(32));Set(host,"MaxUnownedDynamicRefreshesPerFrame",Config(budget));Set(host,"MaxDynamicAuditMilliseconds",Config(1000f));
     // This census/conservation fixture exercises the explicit fast A/B policy; ColdRecoveryFixture covers paced recovery.
     Set(host,"SlowUnsupportedRecovery",Config(false));
     var e=Empty(engineType);engines.Add(e);Set(e,"host",host);Set(e,"pc",Activator.CreateInstance(image.GetType("FuckThisCulling.PcGeometryGate"),true));Set(e,"mask",-1);Set(e,"registryReady",true);Set(e,"generation",1);Set(e,"pendingHead",-1);Set(e,"pendingTail",-1);Set(e,"budgetFrame",-1);Set(e,"coverageFrame",-1);
@@ -49,7 +49,7 @@ void Packet(object e,int index)
 }
 void Start(string name,object e)
 {
-    Check(capture==null,"one fixture capture");capture=plugin.GetMethod("StartRuntimeMeasurement",statics).Invoke(null,new object[]{run+"/"+name+".csv","non-live AuditPopulationFixture; native CPU objects; no render; synthetic budget=128,DynamicAuditMs=1000(nonbinding fixture only); production config unchanged",null});
+    Check(capture==null,"one fixture capture");capture=plugin.GetMethod("StartRuntimeMeasurement",statics).Invoke(null,new object[]{run+"/"+name+".csv","non-live AuditPopulationFixture; native CPU objects; no render; synthetic budget=128,MaxDynamicAuditMilliseconds=1000(nonbinding fixture only); production config unchanged",null});
     Call(capture,"Sample",Time.frameCount,3,e,double.NaN);
 }
 void Stop(){plugin.GetMethod("StopRuntimeMeasurement",statics).Invoke(null,new object[]{null});capture=null;}
@@ -70,7 +70,7 @@ try
         var e=Engine();var steady=Cube("steady,\"quoted\"\nrenderer");Driver(steady.gameObject);steady.gameObject.AddComponent<Animator>();steady.gameObject.AddComponent<Animation>();int si=Register(e,steady);
         var unvisited=Cube("unvisited");Driver(unvisited.gameObject);Register(e,unvisited);var inactive=Cube("inactive");Driver(inactive.gameObject);inactive.gameObject.SetActive(false);Register(e,inactive);
         var onlyDeferred=Cube("only deferred");Driver(onlyDeferred.gameObject);int di=Register(e,onlyDeferred);Set(Entry(e,di),"coldAuditRemaining",(byte)3);
-        Start("population",e);Set(Get(e,"host"),"DynamicRefreshBudget",Config(1));for(int i=0;i<100;i++){Set(e,"refreshCursor",0);Tick(e);}Set(e,"refreshCursor",3);Tick(e);
+        Start("population",e);Set(Get(e,"host"),"MaxUnownedDynamicRefreshesPerFrame",Config(1));for(int i=0;i<100;i++){Set(e,"refreshCursor",0);Tick(e);}Set(e,"refreshCursor",3);Tick(e);
         var added=Cube("added after start");Driver(added.gameObject);Register(e,added);Stop();var rows=Rows("population");Check(rows.Count==5,"one row per actual unique subject, not per visit");
         var s=rows.Single(r=>r["rendererPath"].Contains("quoted"));Check(L(s,"visits")==100&&L(s,"initialDriverFlags")==7&&s["initialReason"]=="UnknownDriver"&&L(s,"everPolicyEligible")==0,"many visits one unique driver combination, no recovery");Check(s["rendererPath"].Contains("\"quoted\"\n"),"CSV quoting survives comma quote newline");
         Check(rows.Single(r=>r["rendererPath"]=="unvisited")["neverObservedChange"]=="0","unvisited never classified unchanged");var deferred=rows.Single(r=>r["rendererPath"]=="only deferred");Check(L(deferred,"deferredVisits")==1&&L(deferred,"fullChecks")==0&&deferred["neverObservedChange"]=="0","deferral is not full eligibility observation");

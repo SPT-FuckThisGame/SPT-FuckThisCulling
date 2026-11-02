@@ -2,15 +2,9 @@
 #pragma kernel ReduceDepth
 #pragma kernel TestBounds
 #pragma kernel TestCompact
-#pragma kernel TestCompactLegacy
 #pragma kernel FixtureDepth
-#pragma kernel ProbeOrientation
 #pragma kernel MarkChangedWords
-#pragma kernel CopyDepthSnapshot
-#pragma kernel TestCompactRange
-#pragma kernel MarkChangedWordsRange
 #pragma kernel MergeOptic
-#pragma kernel MergeOpticRange
 
 Texture2D<float> Source;
 RWTexture2D<float> Destination;
@@ -26,11 +20,11 @@ int NearIgnoreEnabled;float NearIgnoreRawDepth;int4 NearIgnoreRect;
 // Actor mask (R8, 1 = EFT character/hands stencil, from the engine's actor pass or FuckTheseFX): a masked full-resolution sample reads as far, exactly like the near ignore.
 // IgnoreActors==0 (the dummy mask is bound then) leaves every sample untouched. Loads outside the mask return 0, so a size mismatch is simply unmasked.
 Texture2D<float> ActorMask;int IgnoreActors;
-// Hidden-only actor hold. With ActorChain!=0 an actor pixel is stored as the NEAR depth with the float sign bit set (the "actor flag") in level 0 and in the retained SnapshotDepth,
+// Hidden-only actor hold. With ActorChain!=0 an actor pixel is stored as the NEAR depth with the float sign bit set (the "actor flag") in level 0,
 // and every reduced cell stores the farthest depth of its pixels with actor pixels counted as near, plus the OR of its children's flags. Two readings of one stored cell follow:
 // a normal lane sees a flagged cell as far (exactly the former "actor pixel reads as far" pyramid: far is the farthest value, so it wins the reduction) and a lane the engine
 // currently holds hidden (gHoldLane, HeldMask bit 1) sees the stored depth, so actor pixels can never reveal it. ActorChain==0 stores and reads plain depths (bit-identical to before).
-// It is bound 1 only for queries whose pyramid/snapshot was built with the mask (also for later staged slices that bind no mask) and 0 for every other dispatch, including the optic.
+// It is bound 1 only for queries whose pyramid was built with the mask and 0 for every other dispatch, including the optic.
 int ActorChain;
 static bool gHoldLane=false;
 
@@ -91,56 +85,7 @@ void CopyDepth(uint3 t:SV_DispatchThreadID) { if(all(t.xy < (uint2)DestinationSi
 [numthreads(8,8,1)]
 void ReduceDepth(uint3 t:SV_DispatchThreadID) { if(all(t.xy < (uint2)DestinationSize)) Destination[t.xy]=ReduceAt(t.xy,false); }
 
-// This UAV is referenced only by the staged first-reduce kernel. The N=1
-// copy/reduce kernels require no additional texture allocation or binding.
-RWTexture2D<float> SnapshotDepth;
-[numthreads(8,8,1)]
-void CopyDepthSnapshot(uint3 t:SV_DispatchThreadID)
-{
-    if(any(t.xy >= (uint2)DestinationSize))return;
-    uint sw,sh,dw,dh;Source.GetDimensions(sw,sh);SnapshotDepth.GetDimensions(dw,dh);
-    bool sourceValid=all(uint2(sw,sh)==(uint2)SourceSize);
-    if(RecordSource!=0&&all(t.xy==0))
-    {
-        DepthInfo[0]=sw;DepthInfo[1]=sh;DepthInfo[2]=!sourceValid||any(uint2(dw,dh)!=(uint2)SourceSize)?1u:0u;DepthInfo[3]=(uint)SourceToken;
-    }
-    float z=Reversed!=0?1.0:0.0;bool anyActor=false;
-    [unroll]for(uint y=0;y<2;y++)[unroll]for(uint x=0;x<2;x++)
-    {
-        uint2 p=t.xy*2+uint2(x,y);
-        bool actor=false;
-        float raw=sourceValid&&all(p<(uint2)SourceSize)?IgnoreOccluders(Source.Load(int3(p,0)),(int2)p,actor):FarDepth();
-        // Preserve raw invalid values for full-resolution refinement, while
-        // sharing this load with the conservative first-level reduction. An actor pixel is stored flagged (ActorChain).
-        if(all(p<(uint2)SourceSize)&&all(p<uint2(dw,dh)))SnapshotDepth[p]=actor?WithActorFlag(raw):raw;
-        float reduced=raw;if(!isfinite(reduced)||reduced<0||reduced>1)reduced=FarDepth();
-        z=Farthest(z,reduced);anyActor=anyActor||actor;
-    }
-    Destination[t.xy]=sourceValid?(anyActor?WithActorFlag(z):z):FarDepth();
-}
-
-// Explicit diagnostic only. Read both row mappings from the same bound source
-// frame. Keep every sample for independent CPU eye-depth comparison; no decision
-// here can change runtime visibility. Header + nine float4s per world reference.
-StructuredBuffer<float4> OrientationPoints;
-RWStructuredBuffer<float4> OrientationSamples;
-int OrientationCount;
-[numthreads(64,1,1)]
-void ProbeOrientation(uint3 t:SV_DispatchThreadID)
-{
-    uint sw,sh;Source.GetDimensions(sw,sh);
-    if(t.x==0)OrientationSamples[0]=float4(sw,sh,SourceToken,Reversed);
-    if(t.x>=(uint)OrientationCount||sw==0||sh==0)return;
-    float2 uv=OrientationPoints[t.x].xy;
-    int2 p=(int2)floor(uv*float2(sw,sh));
-    [unroll]for(int y=-1;y<=1;y++)[unroll]for(int x=-1;x<=1;x++){
-        int2 a=clamp(p+int2(x,y),int2(0,0),int2(sw,sh)-1);
-        int2 b=int2(a.x,(int)sh-1-a.y);
-        OrientationSamples[1+t.x*9+(y+1)*3+x+1]=float4(Source.Load(int3(a,0)),Source.Load(int3(b,0)),a);
-    }
-}
-
-// Synthetic asymmetric depth includes a sky hole, one-pixel hole and NPOT edges.
+// Fixture-only reference lane kept in the shipped asset (fixtures load this compute shader from the runtime bundle): synthetic asymmetric depth with a sky hole, a one-pixel hole and NPOT edges.
 [numthreads(8,8,1)]
 void FixtureDepth(uint3 t:SV_DispatchThreadID)
 {
@@ -219,8 +164,8 @@ float DecalVisibleSharePercent;
 float DecalMinimumDistanceMetres;
 float4x4 RasterVP;
 Texture2D<float> FullDepth;
-// Every full-resolution read applies the same near ignore and actor mask as level 0, so refinement agrees with the pyramid. A retained staged snapshot already stores actor pixels
-// flagged (ActorChain); a hidden lane reads them as near (never non-occluding), every other lane as far.
+// Every full-resolution read applies the same near ignore and actor mask as level 0, so refinement agrees with the pyramid. A stored actor flag (ActorChain) reads as near for a hidden lane
+// (never non-occluding) and as far for every other lane.
 float LoadFullDepth(int2 pixel)
 {
     bool actor;float s=SplitActor(FullDepth.Load(int3(pixel,0)),actor);
@@ -664,6 +609,7 @@ Result RefineHeldGlimpse(uint i,Box box,int2 p0,int2 p1,float nearest,Result r,f
 // 37 held glimpse (held box, visible area within HeldGlimpseMaxArea),
 // 39 decal visible-share tolerance (whole-cell visible share within configured budget),
 // 40 near zone (state 0 keep drawn: near, same-floor band, widened side frustum).
+// 41 and 42 retired (FPS lean margin and turn lead, removed in 0.3.0): never reuse the numbers.
 // 19,23..29 state 0 visible diagnostics (VR_* above): 19 invalid oriented projection fail-open, 23 coarse only (level 0), 24/25 exact walk reached a
 // nonoccluding level-0 cell / exhausted its read budget, 26 held-glimpse visible beyond tolerance, 27 held-glimpse read cap,
 // 28 decal share exceeded, 29 tiny-hole visible. EvaluateBox state 0 never carries reason 0 (state 1 reason 0 = coarse occlusion).
@@ -822,10 +768,11 @@ Result EvaluateBox(uint i,bool vpFinite,bool fullRefinement)
     return r;
 }
 Result Evaluate(uint i){return EvaluateBox(i,VPFinite(),true);}
+// Fixture-only reference lane kept in the shipped asset (fixtures load this compute shader from the runtime bundle): plain per-box Evaluate into Results; the runtime always dispatches TestCompact.
 [numthreads(64,1,1)]
 void TestBounds(uint3 t:SV_DispatchThreadID){if(t.x<(uint)BoxCount)Results[t.x]=Evaluate(t.x);}
 RWStructuredBuffer<uint> Compact;
-// TestCompact/TestCompactRange: one box per thread; four adjacent threads build one packed word through groupshared.
+// TestCompact: one box per thread; four adjacent threads build one packed word through groupshared.
 // Group-wide uniform facts are computed once by thread 0: bit0 = Hi-Z source metadata matches this query, bit1 = VP finite.
 groupshared uint gsFlags;
 groupshared uint gsBytes[64];
@@ -854,28 +801,6 @@ void TestCompact(uint3 t:SV_DispatchThreadID,uint gi:SV_GroupIndex)
     gsBytes[gi]=b;
     GroupMemoryBarrierWithGroupSync();
     if((gi&3)==0&&live)Compact[word+4]=CompactWord(gi);
-}
-
-int RangeFirstWord,RangeWordCount,RangeGroupStride,ResultToken;
-[numthreads(64,1,1)]
-void TestCompactRange(uint3 t:SV_DispatchThreadID,uint gi:SV_GroupIndex)
-{
-    uint capacity,stride;Compact.GetDimensions(capacity,stride);
-    bool ok=capacity>=4;
-    if(gi==0)gsFlags=CompactGroupFlags();
-    GroupMemoryBarrierWithGroupSync();
-    uint flags=gsFlags;
-    if(ok&&t.x==0){Compact[0]=DepthInfo[0];Compact[1]=DepthInfo[1];Compact[2]=(flags&1u)!=0?0u:(DepthInfo[2]|1u);Compact[3]=(uint)ResultToken;}
-    uint slot=t.x>>2;
-    bool active=ok&&slot<(uint)RangeWordCount&&slot+4<capacity;
-    uint word=(uint)RangeFirstWord+(slot/32)*32*(uint)RangeGroupStride+(slot&31);
-    uint box=word*4+(t.x&3);
-    uint b=0;
-    [branch]if(active&&box<(uint)BoxCount)b=CompactByte(box,flags);
-    gsBytes[gi]=b;
-    GroupMemoryBarrierWithGroupSync();
-    // The word is written even when every box of it is past BoxCount (all-zero bytes), as before.
-    if((gi&3)==0&&active)Compact[4+slot]=CompactWord(gi);
 }
 
 // The engine rebinds Evaluate globals to the optic view for these merge passes.
@@ -921,70 +846,8 @@ void MergeOptic(uint3 t:SV_DispatchThreadID)
     bool sourceValid=DepthInfo[0]==(uint)FullSize.x&&DepthInfo[1]==(uint)FullSize.y&&DepthInfo[2]==0;
     Compact[t.x+4]=MergeOpticWord(Compact[t.x+4],start,sourceValid);
 }
-[numthreads(64,1,1)]
-void MergeOpticRange(uint3 t:SV_DispatchThreadID)
-{
-    uint capacity,stride;Compact.GetDimensions(capacity,stride);
-    if(capacity<4)return;
-    if(t.x>=(uint)RangeWordCount||t.x+4>=capacity)return;
-    uint word=(uint)RangeFirstWord+(t.x/32)*32*(uint)RangeGroupStride+(t.x&31);
-    bool sourceValid=DepthInfo[0]==(uint)FullSize.x&&DepthInfo[1]==(uint)FullSize.y&&DepthInfo[2]==0;
-    Compact[4+t.x]=MergeOpticWord(Compact[4+t.x],word*4,sourceValid);
-}
-// state: 0 visible/not proven occluded, 1 fully occluded, 2 uncertain, 3 outside.
-Result EvaluateLegacy(uint i)
-{
-    
-    Box box=Boxes[i];Result r=(Result)0;r.state=2;
-    if(box.valid!=1){r.reason=box.valid==0?1:box.valid;return r;}
-    if(all(abs(CameraPosition-box.center)<=box.extent)){r.reason=2;return r;}
-    float2 lo=1e20,hi=-1e20;
-    float nearest=Reversed!=0?0.0:1.0;
-    float minZ=1e20,maxZ=-1e20;
-    [unroll] for(int n=0;n<8;n++) {
-        float3 p=box.center+box.extent*float3((n&1)?1:-1,(n&2)?1:-1,(n&4)?1:-1);
-        float4 c=mul(VP,float4(p,1));
-        // Perspective clip W is eye depth for the supported camera. Near crossings fail open.
-        if(!all(isfinite(c)) || c.w<=NearPlane+0.001){r.reason=3;return r;}
-        float3 ndc=c.xyz/c.w;
-        if(!all(isfinite(ndc))){r.reason=3;return r;}
-        lo=min(lo,ndc.xy);hi=max(hi,ndc.xy);minZ=min(minZ,ndc.z);maxZ=max(maxZ,ndc.z);
-        nearest=Reversed!=0?max(nearest,ndc.z):min(nearest,ndc.z);
-    }
-    if(hi.x < -1 || lo.x > 1 || hi.y < -1 || lo.y > 1 || maxZ < 0 || minZ > 1){r.state=3;r.reason=4;return r;}
-    if(minZ < 0 || maxZ > 1){r.reason=5;return r;}
-    float2 a=saturate(lo*0.5+0.5),b=saturate(hi*0.5+0.5);
-    if(TopOrigin!=0){float old=a.y;a.y=1-b.y;b.y=1-old;}
-    // Outward rounding and a two-full-resolution-pixel guard cover raster boundaries.
-    int2 p0=clamp((int2)floor(a*FullSize)-2,int2(0,0),FullSize-1);
-    int2 p1=clamp((int2)ceil(b*FullSize)+1,int2(0,0),FullSize-1);
-    r.rect=float4(p0,p1);r.nearest=nearest;
-    int level=0;
-    [loop] while(level<LevelCount-1 && any((p1>>(level+1))-(p0>>(level+1))+1>4))level++;
-    int2 q0=p0>>(level+1),q1=p1>>(level+1);
-    r.mip=level;float farthest=Reversed!=0?1.0:0.0;
-    [loop]for(int y=q0.y;y<=q1.y;y++)[loop]for(int x=q0.x;x<=q1.x;x++) {
-        float z=ReadLevel(level,int2(x,y));r.cells++;
-        if(!isfinite(z)||z<0||z>1){r.reason=6;return r;}
-        farthest=Farthest(farthest,z);
-    }
-    r.farthest=farthest;
-    bool hidden=DepthOccludes(nearest,farthest,EffectiveDepthBias(nearest));
-    r.state=hidden?1:0;return r;
-}
-
-[numthreads(64,1,1)]
-void TestCompactLegacy(uint3 t:SV_DispatchThreadID)
-{
-    uint capacity,stride;Compact.GetDimensions(capacity,stride);if(capacity<4)return;
-    if(t.x==0){Compact[0]=DepthInfo[0];Compact[1]=DepthInfo[1];Compact[2]=DepthInfo[2];Compact[3]=DepthInfo[3];}
-    uint start=t.x*4;if(start>=(uint)BoxCount || t.x+4>=capacity)return;uint packed=0;
-    [unroll]for(uint lane=0;lane<4;lane++)if(start+lane<(uint)BoxCount){Result r=EvaluateLegacy(start+lane);packed|=((r.state&3)|((r.reason&63)<<2))<<(lane*8);}
-    Compact[t.x+4]=packed;
-}
-
-// Opt-in metadata pass, dispatched AFTER TestCompact on the same ordered GPU
-// queue. Compact retains the complete raw packet for CPU fallback/diagnostics.
+// Change-mask metadata pass, dispatched AFTER TestCompact on the same ordered GPU
+// queue. Compact retains the complete raw packet for the CPU resync step.
 // PackedWordCount is capacity, excluding header; initialized reserved words are
 // included so no query-count-dependent mask layout or previous-state indexing
 // is required. DirtyMaskOffset MUST equal 4 + PackedWordCount.
@@ -1015,35 +878,6 @@ void MarkChangedWords(uint3 t:SV_DispatchThreadID,uint3 group:SV_GroupID,uint la
         if(changed)InterlockedOr(ChangedWordBits,1u<<lane);
         // Retain full reasons for the exact GPU predecessor and diagnostics.
         PreviousVisibility[1+t.x]=current;
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if(lane==0)Compact[DirtyMaskOffset+1+group.x]=ChangedWordBits;
-}
-
-// Local payload, global previous-visibility baseline. Only the submitted words
-// change; the single predecessor token describes dispatch order across slices.
-[numthreads(32,1,1)]
-void MarkChangedWordsRange(uint3 t:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
-{
-    if(lane==0)ChangedWordBits=0;
-    GroupMemoryBarrierWithGroupSync();
-    if(group.x==0&&lane==0)
-    {
-        Compact[DirtyMaskOffset]=PreviousVisibility[0];
-        PreviousVisibility[0]=(uint)ResultToken;
-    }
-    if(t.x<(uint)RangeWordCount)
-    {
-        uint word=(uint)RangeFirstWord+(t.x/32)*32*(uint)RangeGroupStride+(t.x&31);
-        uint current=Compact[4+t.x],previous=PreviousVisibility[1+word];
-        bool changed=((current^previous)&0x03030303u)!=0;
-        [unroll]for(uint q=0;q<4;q++)
-        {
-            uint a=(current>>(q*8))&255u,b=(previous>>(q*8))&255u;
-            changed=changed||((a!=b)&&((a>>2)==33u||(b>>2)==33u))||BehindClass(a)!=BehindClass(b);
-        }
-        if(changed)InterlockedOr(ChangedWordBits,1u<<lane);
-        PreviousVisibility[1+word]=current;
     }
     GroupMemoryBarrierWithGroupSync();
     if(lane==0)Compact[DirtyMaskOffset+1+group.x]=ChangedWordBits;

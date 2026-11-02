@@ -94,13 +94,13 @@ FPS G-buffer, by pixel shader, H1 / P1:
 
 Hi-Z already does much better than PC here: 1,182 draws against 2,309, with 931 zero-pixel against 2,047. Decals are still the second-largest zero-pixel bucket. They are cheap per draw on the GPU, but every one costs a CPU draw.
 
-**[hypothesis]** Decal renderers depend on small boxes near surfaces and fail depth only marginally. Check whether their query bounds are padded more than needed, and whether the coverage registry admits all of them.
+**Partly implemented:** `Distant details/DecalVisibleSharePercent` (default 50) and `DecalMinimumDistanceMetres` hide partly visible decals beyond the minimum distance. This is a visual policy, not occlusion. **Open:** whether decal query bounds are padded more than needed, and whether the coverage registry admits all decals.
 
 ### 4. Tiny draws that do write pixels
 
 - In H1, 581 of the 1,115 FPS G-buffer draws that write pixels write fewer than 64 samples, and 351 fewer than 16.
 - P1 hides 132 more of these tiny draws than H1. That is how PC reaches 952 drawn renderers to H1's 1,115, while total G-buffer samples stay equal (6.86 M against 6.85 M).
-- A screen-size (contribution) threshold would trim draws, but it is a **visual policy** decision, not occlusion. It needs explicit opt-in and must stay separate from the immediate-reveal safety rules.
+- **Implemented as a visual policy:** `Distant details/MaximumBoundsDiameterPixels` (default 16) and `MaximumVisibleAreaPixels` (default 8). It must stay separate from the immediate-reveal safety rules. **Open:** matched A/D validation of the policy (kata `0q19`).
 
 ### 5. Possible over-culling to verify
 
@@ -140,30 +140,3 @@ The two frames are not pixel-identical: GPU Instancer foliage, which neither cul
 
 Use the [fixed-pose A/D measurement protocol](development.md#fixed-pose-ad-measurement-protocol) to export matched A/D censuses, run the **Matched A/D benchmark** action and analyze them with `tests/analysis/CompareCensus.py` and `CompareBenchmark.py`. The census supplies shader/coverage/LOD/instancing attribution; the benchmark supplies matched arm distributions and D−A timing/counter deltas. Renderer state and material-slot estimates are not GPU draw counts, missing recorders are unavailable, and overlapping CPU/GPU spans must not be summed. This pointer adds a reproducible follow-up workflow; it does not revise the historical Nsight observations above or establish a performance result.
 
-## In-game matched A/D results (2026-10-29)
-
-Matched **Matched A/D benchmark** runs (arm order A1,D1,D2,A2,A3,D3,D4,A4; 30 s arms with 5 s warm-up unless stated; warm-up rows excluded) analysed with `CompareBenchmark.py`. Values are pooled per-frame medians per mode. In every run all four adjacent A/D pairs agreed in direction; 90% bootstrap intervals of the D−A median were at most about 0.6 ms wide for frame time and about 1.1 ms wide for whole-process CPU. CPU times are busy cycles from `QueryThreadCycleTime`/`QueryProcessCycleTime` converted at the nominal 4.2 GHz TSC: not wall time; the main thread includes plugin overhead; whole-process sums all threads (job workers, driver, other plugins) and is not frame time. Machine: RTX 4090, 32 logical processors, 3840×2160 output, 2560×1440 internal, unscoped FPS view unless stated. Each row is one pose in one session; poses and settings differ between rows, so compare A with D within a row, not rows with each other.
-
-| Map, D configuration | Draw calls A→D | SetPass A→D | Main thread ms A→D | Render thread ms A→D | Job workers ms A→D | Whole process ms A→D | Frame ms A→D (p99) |
-|---|---|---|---|---|---|---|---|
-| Customs, `DepthBias=1E-08`, no cap, 60 s arms | 6,423→2,935 | 2,768→1,575 | 5.49→4.62 | 5.46→4.27 | 12.89→9.35 | 28.98→23.38 (−19%) | 7.62→7.08 (11.43→7.79) |
-| Customs, `DepthBiasMaxMetres=0.5` | 6,397→2,947 | 2,733→1,583 | 5.73→4.77 | 5.58→4.52 | 13.25→9.56 | 29.87→23.98 (−20%) | 7.78→7.08 (11.75→8.38) |
-| Customs, cap + `OrientedBounds` (overlay and GPU timestamps on in both arms) | 6,456→2,902 | 2,819→1,608 | 5.89→4.86 | 5.66→4.37 | 13.51→9.33 | 30.32→23.63 (−22%) | 7.96→7.05 (12.28→7.85) |
-| Customs, cap + oriented + `DecalVisibleSharePercent=100` | 6,429→2,532 | 2,786→1,534 | 5.77→4.78 | 5.68→4.44 | 13.04→9.10 | 29.81→23.50 (−21%) | 8.09→7.50 (11.68→8.14) |
-| Streets, cap + oriented + decals 50%, `QueryCadence=EveryFrame` | 5,492→2,535 | 4,078→1,807 | 8.69→7.52 | 7.52→3.66 | 19.23→12.34 | 43.15→27.67 (−36%) | 10.86→7.72 (14.27→10.14) |
-
-- **Customs is GPU-bound in D:** the render thread is busy about 4.4 ms of a 7.5 ms frame and waits about 1.2 ms for present, so most of the ~6 ms whole-process CPU saving becomes idle time; frame time improves 0.5–0.9 ms, mostly in the tail (p99 −3.5 to −4.4 ms).
-- **Streets is CPU-bound in D:** wait-for-present drops from 1.78 ms in A to ≈0 in D and the main thread is busy 7.5 of 7.7 ms; frame time improves 3.14 ms (−29%). PC never culls Streets' forward-rendered windows; D's census at that pose set 8,649 instead of 15,523 window renderers to draw (estimated window draws 985→81), and about 40% of D's extra hides beyond PC there came from the approximate tiny-detail policies (`MaximumBoundsDiameterPixels=16`).
-- **Earlier scoped Customs run** (35° FOV, before thread-cycle recording): draw calls 6,817→6,146, SetPass 3,360→2,799, frame 9.12→9.09 ms; GPU-bound, CPU not measurable then.
-
-### Census deltas per change (same session and pose, D only)
-
-| Change | Effect at one unscoped Customs pose |
-|---|---|
-| `DepthBiasMaxMetres` 0 → 0.5 | 444 more renderers hidden (median 204 m, 2 under 50 m), 12 newly drawn; estimated draws 3,967→3,311 (−17%) |
-| `OrientedBounds` off → on | 99 more hidden (median 300 m), 6 newly drawn; estimated draws 3,324→3,199 (−3.8%); 154,355 oriented / 18,891 fallback boxes |
-| Sub-box occlusion (removed) | estimated draws 3,171→3,130 (−1.3%); not worth the GPU and compile cost |
-| General visible-share 5% (removed) | net loss: 71 large occluders hidden exposed 575 objects behind them; estimated draws 3,341→3,902 (+17%) |
-| `DecalVisibleSharePercent` 0 → 50 | 185 more decals hidden (median 343 m), 8 newly drawn (snapshot noise); estimated draws 3,207→3,003 (−6.4%); no visible difference reported |
-
-With every strict-proof change applied, about 180 far static renderers that PC hides remain drawn in D at that pose; an every-frame census showed them consumed as genuinely visible (state 0) through gaps in railings, foliage and vehicles.

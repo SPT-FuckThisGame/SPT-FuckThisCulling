@@ -23,7 +23,7 @@ object Invoke(MethodInfo method,params object[] arguments)
 }
 var step=Method("Step",typeof(CullingManager),typeof(bool),typeof(bool),typeof(bool));
 var configure=Method("Configure",typeof(bool),typeof(bool),typeof(bool),typeof(bool));
-var install=Method("Install",typeof(Action<string>),typeof(Action<string>));var uninstall=Method("Uninstall");
+var install=Method("Install");var uninstall=Method("Uninstall");
 var relinquish=Method("Relinquish",typeof(string));
 var dataField=Field(typeof(CullingManager),"_objectsData",flags);var activeField=Field(typeof(CullingManager),"_activeSpheresIndices",flags);
 var camerasField=Field(typeof(CullingManager),"_cameras",flags);var jobsField=Field(typeof(CullingManager),"_cullingJobs",flags);
@@ -37,12 +37,11 @@ int originalBasicGlobal=(int)basicGlobal.GetValue(null),originalAdvancedGlobal=(
 const int frames=80,capacity=12;
 var oracle=new Dictionary<string,object>[frames][];
 var objects=new List<GameObject>();var population=new CullingObject[capacity];var followerEvents=new int[capacity];
-var errors=new List<string>();
 GameObject managerObject=null;CullingManager manager=null;
 CullingManager.CullingObjectData[] data=null;List<int> active=null;
 int checks=0;
 void Check(bool condition,string why){checks++;if(!condition)throw new Exception("Native CullingManager fixture: "+why);}
-void Supported(){Check(Value("Unsupported")==null,"supported native mirror layout: "+Value("Unsupported")+"; "+string.Join("; ",errors.ToArray()));}
+void Supported(){Check(Value("Unsupported")==null,"supported native mirror layout: "+Value("Unsupported"));}
 void NoCameras()
 {
     Check(((System.Collections.IDictionary)camerasField.GetValue(manager)).Count==0,"manager has no registered cameras");
@@ -189,7 +188,7 @@ void Cleanup()
 try
 {
     Invoke(configure,false,false,false,false);
-    Invoke(install,(Action<string>)(message=>{}),(Action<string>)(message=>errors.Add(message)));
+    Invoke(install);
     Supported();
     for(int mode=0;mode<4;mode++)
     {

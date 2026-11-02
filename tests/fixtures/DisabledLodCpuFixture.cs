@@ -57,7 +57,7 @@ object Engine(bool enabled=true,int capacity=32,bool keep=false)
     var host=Empty(ht);
     Set(host,"KeepShadows",Config(keep));Set(host,"PreservedShadowMinDiameter",Config(0f));Set(host,"debugSetting",Config(false));
     foreach(string n in new[]{"CullLoot","CullMovables","CullWindows","IncludePanes"})Set(host,n,Config(true));
-    Set(host,"BoundsScale",Config(1.05f));Set(host,"BoundsPadding",Config(.75f));Set(host,"HideBudget",Config(256));Set(host,"DisabledCheckBudget",Config(32));
+    Set(host,"BoundsScale",Config(1.05f));Set(host,"BoundsPadding",Config(.75f));Set(host,"HideBudget",Config(256));Set(host,"MaxExternalStatusChecksPerFrame",Config(32));
     Set(host,"DisableHiddenLodGroups",Config(enabled));
     Set(host,"<Mode>k__BackingField",Enum.Parse(assembly.GetType("FuckThisCulling.TestMode",true),"D"));
     var engine=Empty(et);Set(engine,"host",host);Set(engine,"pc",Activator.CreateInstance(gt,true));engines.Add(engine);

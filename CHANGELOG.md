@@ -1,0 +1,34 @@
+# Changelog
+
+Full dated record: [docs/history.md](docs/history.md). Decisions D1–D9 are in `docs/history.md#040-cleanup-decisions-2026-11-02`.
+
+## 0.4.0
+
+Cleanup release. Persisted section and key names, A=0 / D=3 mode values and the plugin GUID are unchanged.
+
+### Removed
+- Settings (17 keys, `RemovedSettings` in `src/FuckThisCulling/Settings.cs`; saved values are dropped on load): `Visibility/StabilizeStationaryVisibilityInD`, `Visibility/StartDFromCurrentPerfectCullingVisibility`, `Experiments/ForceHiddenLodGroups`, `Motion anticipation/LeanMarginMaxPercent`, `Motion anticipation/TurnLeadMaxDegrees`, `Controls/Mode`, `General/Enabled`, `Eligibility/TreesOnlyInB`, `Startup/StartupLoadingBudgetMs`, `Startup/StartupRaidPreparationBudgetMs`, `Startup/StartupRaidHandoffBudgetMs`, `Distant details/LargeObjectVisibleSharePercent`, `Distant details/LargeObjectMinimumDistanceMetres`, `Experiments/QueryCadence`, `Experiments/ChangeDetection`, `Controls/ShadowExperimentScope`, `Instrumentation/OpticDepthProbe`.
+- Staged query cadences (D1) and CPU change detection (D2). The GPU word mask stays, with a full-scan resync.
+- Shadow upper-bound experiment (D3) and optic depth probe (D4).
+- Legacy GUID chain and legacy config import (D7). Running the old TarkovHiZ identity beside this plugin is unsafe.
+- `docs/migration.md`, `docs/removed/` (archived forced-LOD patch).
+
+### Changed
+- `Experiments/OffscreenBehindHides` defaults to on (D5). Existing configs keep a saved `false`; enable it manually to get the new default. Acceptance was preliminary and visual only, not measured.
+- `Experiments/DisableHiddenLodGroups` defaults to on. Existing configs keep their saved value.
+- `Controls/KeepAllResearchGeometryVisible` moved to the `9. Debug` category and resets to off at each start (D6).
+- Categories renumbered.
+- `Debug/Logging` (default off, at most 20 lines/s) gates the diagnostic log; the default log is minimal.
+- Captures are written under `BepInEx/config/FuckThisCulling/captures/`.
+- Packaging: `FuckThisCulling-<semver>-SPT4.1-<treehash12>.zip` with a `<zip>.receipt.json` beside it (no receipt in the payload). Install does not create backups. `-UseExistingBuild` is now `-SkipBuild`.
+- Build environment variables: `TARKOV_SPT_INSTALL`, `TARKOV_UNITY_RECOMP` and `TARKOV_UNITY_SPT_RUNTIME` replace `SPT_INSTALL_PATH` and `FTC_UNITY_PROJECT`.
+
+### Known
+- A mid-raid enable causes a one-time hitch (D8, accepted).
+
+## 0.3.0
+
+- Near-zone CQB option (default off; 0 since commit `6376821`).
+- Disabled hidden LOD groups, actor hold and PC-gate LOD disabling.
+- Motion anticipation experiment. Its FPS lean margin and turn lead were removed later (kata `h9wb`).
+- Forced-LOD experiment, removed in 0.4.0 (see history).

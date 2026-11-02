@@ -488,16 +488,6 @@ namespace FuckThisCulling
                 foreach(var ignored in Slices(staged.ShadowFinalizeSteps()))yield return null;
                 ReportMutations();
             }
-            internal VisibilityEngine Activate()
-            {
-                // Retained for reflection callers; runtime advances the same cursors per Update.
-                BeginHandoff();
-                VisibilityEngine result;
-                do { result=AdvanceHandoff(double.MaxValue); }
-                while(result==null&&!Cancelled);
-                if(result==null)throw new InvalidOperationException("PC topology/camera changed during handoff");
-                return result;
-            }
             static Entry ResetStagingMembership(Entry entry)
             {
                 // A journal/camera invalidation may discard a detached engine. Its

@@ -8,7 +8,7 @@ namespace FuckThisCulling
         bool tinyViewValid;
         Vector3 tinyPosition;Quaternion tinyRotation;Matrix4x4 tinyProjection;
         internal long TinyHoleViewResets;
-        internal int TinyHoleHeldVisible=>deltaCache?.TinyHoleHeldVisible??0;
+        internal int TinyHoleHeldVisible=>deltaCache?.tinyHeld??0;
         void PrepareTinyHoleStability(bool visibleDebug)
         {
             bool enabled=host.Mode==TestMode.D&&detailMode>=2&&!visibleDebug&&(host.StabilizeTinyHoles?.Value??true);

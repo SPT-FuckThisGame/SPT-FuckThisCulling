@@ -133,12 +133,13 @@ try
     var components=Typed(ownerType,owner);var switchers=Typed(switcherType,switcher);
     Call(gate,"Collect",components,switchers,layout);Pause(gate);Set(gate,"useDesiredSeed",true);Call(gate,"CaptureDesiredVisibility",components,switchers,layout);
     Call(gate,"HandoffGeometry",Get(gate,"snapshot"),components,switchers,layout,true);
-    Check(hidden.enabled&&hidden.forceRenderingOff,"desired-invisible detail hidden before native deactivation queue drains");
+    // PC details (CanDisable) seed desired-only hides with PC's own enabled=false; only renderers with other enabled writers use forceRenderingOff.
+    Check(!hidden.enabled&&!hidden.forceRenderingOff&&(bool)Call(gate,"CanDisable",hidden),"desired-invisible PC detail hidden with enabled=false before native deactivation queue drains");
     Check(!revealed.enabled&&revealed.forceRenderingOff&&(bool)Call(gate,"HasStartupHidden",revealed),"desired-visible detail retains applied-hidden flags and startup claim at handoff");
-    Check(shared.enabled&&shared.forceRenderingOff&&(bool)Call(gate,"HasStartupHidden",shared),"applied-visible renderer shared by visible and occluded bake groups is seeded hidden (any occluded group hides)");
+    Check(!shared.enabled&&!shared.forceRenderingOff&&(bool)Call(gate,"HasStartupHidden",shared),"applied-visible renderer shared by visible and occluded bake groups is seeded hidden with enabled=false (any occluded group hides)");
     Check(!staticDetail.enabled&&staticDetail.forceRenderingOff&&(bool)Call(gate,"HasStartupHidden",staticDetail),"visible static LOD cell vetoes only; it cannot reveal a detail its bake group occludes");
     Check(!switchDetail.enabled&&switchDetail.forceRenderingOff&&(bool)Call(gate,"HasStartupHidden",switchDetail),"desired-visible switcher-only detail retains applied-hidden flags and startup claim");
-    Check(occludedSwitch.enabled&&occludedSwitch.forceRenderingOff&&(bool)Call(gate,"HasStartupHidden",occludedSwitch),"proxy-hidden switcher vetoes only; it cannot reveal a detail its bake group occludes");
+    Check(!occludedSwitch.enabled&&!occludedSwitch.forceRenderingOff&&(bool)Call(gate,"HasStartupHidden",occludedSwitch),"proxy-hidden switcher vetoes only; it cannot reveal a detail its bake group occludes (hidden with enabled=false)");
     Check((bool)Call(gate,"HasStartupHidden",hidden)&&(bool)Call(gate,"HasStartupHidden",revealed)&&(bool)Call(gate,"HasStartupHidden",shared),"Hi-Z owns the union of applied-hidden and desired-hidden seed details");
     var seedStatus=(string)gt.GetProperty("Status",flags).GetValue(gate,null);
     Check(seedStatus.Contains("seed source=pc-desired")&&seedStatus.Contains("details hidden 6, applied-hidden 3, desired-hidden 4, desired-only-hidden 3, shared-group-mixed 1"),"desired seed status reports union, both source counts and mixed shared-group renderers");
@@ -156,7 +157,7 @@ try
     Check((int)Get(Get(owner,"_queueActivate"),"Count")<=2&&(int)Get(Get(owner,"_queueDeactivate"),"Count")<=2,"rebuild clears queues and bounds them by bake-group count under repeated suppressed updates");
     Call(owner,"UpdateSwitchQueues");Call(a,"Toggle",false);Call(b,"Toggle",true);Call(a,"RuntimeSetForceRenderingOff",false);
     bakeType.GetProperty("IsEnabled",flags).SetValue(a,false,null);
-    Check(hidden.enabled&&hidden.forceRenderingOff&&!revealed.enabled&&revealed.forceRenderingOff&&shared.enabled&&shared.forceRenderingOff,"all attempted renderer writers stay suppressed after live desired-data updates");
+    Check(!hidden.enabled&&!hidden.forceRenderingOff&&!revealed.enabled&&revealed.forceRenderingOff&&!shared.enabled&&!shared.forceRenderingOff,"all attempted renderer writers stay suppressed after live desired-data updates");
     Check((bool)Get(a,"isGroupEnabled")&&!(bool)Get(b,"isGroupEnabled"),"suppressed native writer cannot mutate applied-group flags");
     bool cancelled=false;
     try { throw new InvalidOperationException("controlled desired-seed cancellation"); }

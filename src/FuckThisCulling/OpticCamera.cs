@@ -16,10 +16,7 @@ namespace FuckThisCulling
         Camera opticCamera;
         CommandBuffer opticCommands;
         ComputeBuffer opticInfo;
-        OpticDepthProbe opticProbe;CommandBuffer opticProbeCommands;
-        int opticProbeAttachedFrame=-1,opticProbeGeneration,opticProbeLines;
-        bool opticProbeInFlight,opticProbeUnavailable;double opticProbeNext;float opticProbeFov;int opticProbeWidth,opticProbeHeight;
-        int opticWidth,opticHeight,opticFrame=-1,opticBuiltFrame=-1,opticMergeKernel,opticRangeMergeKernel;
+        int opticWidth,opticHeight,opticFrame=-1,opticBuiltFrame=-1,opticMergeKernel;
         bool opticKernelsChecked,opticKernelsReady,opticResourceFailed,opticUnsupportedLogged,opticLive,wasOpticLive;
         int diagnosticOpticAttachId,diagnosticOpticAttachWidth,diagnosticOpticAttachHeight,diagnosticOpticAttachLevels;
         RenderingPath diagnosticOpticAttachPath;
@@ -29,7 +26,7 @@ namespace FuckThisCulling
         Vector3 opticRingAnchor;bool opticRingAnchorValid;
         Vector4 opticOutputSize;
         float opticNear,opticFov,opticExitHoldUntil=-1;
-        internal long OpticCallbacks,OpticMergedQueries,OpticHoldConsumes;
+        internal long OpticMergedQueries,OpticHoldConsumes;
         internal long OpticRingHoldMerges,OpticRingRevealMerges;
 
         bool IsOpticCamera(Camera c)
@@ -61,12 +58,10 @@ namespace FuckThisCulling
         bool PrepareOpticCamera(Camera c)
         {
             if(disposed||invalid||!IsOpticCamera(c))return false;
-            DetachOpticDepthProbe();
-            if(opticFrame<Time.frameCount-1)opticProbeNext=0;
-            OpticCallbacks++;Metrics?.Add(RuntimeMetrics.Counter.OpticCameraCalls);opticFrame=Time.frameCount;
+            Metrics?.Add(RuntimeMetrics.Counter.OpticCameraCalls);opticFrame=Time.frameCount;
             if(EnsureOpticResources())return true;
             Metrics?.Add(RuntimeMetrics.Counter.OpticUnsupported);
-            if(!opticUnsupportedLogged){opticUnsupportedLogged=true;host.Report("Optic Hi-Z unavailable; restoring geometry for the optic camera (unsupported camera, compute bundle or depth resources)");}
+            if(!opticUnsupportedLogged){opticUnsupportedLogged=true;Log.WarningOnce("optic.unsupported","Optic Hi-Z unavailable; restoring geometry for the optic camera (unsupported camera, compute bundle or depth resources)");host.Report("Optic Hi-Z unavailable; restoring geometry for the optic camera (unsupported camera, compute bundle or depth resources)");}
             return false;
         }
         bool EnsureOpticResources()
@@ -77,10 +72,11 @@ namespace FuckThisCulling
                 opticKernelsChecked=true;
                 try
                 {
-                    opticKernelsReady=shader.HasKernel("MergeOptic")&&shader.HasKernel("MergeOpticRange");
-                    if(opticKernelsReady){opticMergeKernel=shader.FindKernel("MergeOptic");opticRangeMergeKernel=shader.FindKernel("MergeOpticRange");}
+                    opticKernelsReady=shader.HasKernel("MergeOptic");
+                    if(opticKernelsReady)opticMergeKernel=shader.FindKernel("MergeOptic");
+                    else Log.WarningOnce("optic.kernels","Optic Hi-Z kernel MergeOptic is absent from the compute bundle; the optic view restores geometry. Rebuild assets.");
                 }
-                catch{opticKernelsReady=false;}
+                catch(Exception error){opticKernelsReady=false;Log.WarningOnce("optic.kernels","Optic Hi-Z kernels could not be resolved; the optic view restores geometry: "+error.Message);}
             }
             int w=opticCamera.pixelWidth,h=opticCamera.pixelHeight;
             if(!opticKernelsReady||opticCamera.cameraType!=CameraType.Game||opticCamera.orthographic||opticCamera.actualRenderingPath!=RenderingPath.DeferredShading||w<=0||h<=0)
@@ -111,9 +107,11 @@ namespace FuckThisCulling
                 }
                 return true;
             }
-            catch
+            catch(Exception error)
             {
-                ReleaseOpticResources();opticResourceFailed=true;return false;
+                ReleaseOpticResources();opticResourceFailed=true;
+                Log.WarningOnce("optic.resources","Optic Hi-Z resources could not be created; the optic view restores geometry: "+error.Message);
+                return false;
             }
         }
         void RecordOpticPyramid()
@@ -155,7 +153,6 @@ namespace FuckThisCulling
         }
         void CaptureOpticView()
         {
-            DetachOpticDepthProbe();
             if(disposed||invalid||Frozen||!host.EngineLive||!host.SuppressionMode||!EnsureOpticResources())return;
             var projection=opticCamera.projectionMatrix;var view=opticCamera.worldToCameraMatrix;
             var query=StableQueryProjection(projection,opticCamera.nonJitteredProjectionMatrix,opticWidth,opticHeight);
@@ -179,58 +176,6 @@ namespace FuckThisCulling
             var marginView=Matrix4x4.Inverse(Matrix4x4.TRS(eye,rotation,new Vector3(1,1,-1)));
             opticMarginVP=GL.GetGPUProjectionMatrix(Matrix4x4.Perspective(marginHalf*2,1,opticNear,opticCamera.farClipPlane),false)*marginView;
             opticBuiltFrame=Time.frameCount;
-            ScheduleOpticDepthProbe();
-        }
-        void DetachOpticDepthProbe()
-        {
-            try
-            {
-                if(opticProbeAttachedFrame<0||opticProbeAttachedFrame==Time.frameCount)return;
-                if(opticCamera!=null&&opticProbeCommands!=null)opticCamera.RemoveCommandBuffer(CameraEvent.BeforeReflections,opticProbeCommands);
-                opticProbeAttachedFrame=-1;
-            }
-            catch(Exception error){host.Diagnostic("Hi-Z optic depth probe failed: "+error);}
-        }
-        void ScheduleOpticDepthProbe()
-        {
-            try
-            {
-                if(host.OpticDepthProbe==null||!host.OpticDepthProbe.Value||opticCommands==null||opticProbeInFlight||opticProbeUnavailable)return;
-                if(Time.unscaledTime<opticProbeNext&&Math.Abs(opticFov-opticProbeFov)<=.5f&&opticWidth==opticProbeWidth&&opticHeight==opticProbeHeight)return;
-                if(opticProbe==null)
-                {
-                    if(!OpticDepthProbe.TryCreate(shader,out opticProbe))
-                    {opticProbeUnavailable=true;host.Diagnostic("Hi-Z optic depth probe unavailable: ProbeOrientation kernel missing");return;}
-                    opticProbe.ReadbackCompleted=()=>opticProbeInFlight=false;
-                    opticProbe.ReadbackFailed=error=>host.Diagnostic("Hi-Z optic depth probe failed: "+error);
-                }
-                int generation=opticProbeGeneration,token=Time.frameCount,width=opticWidth,height=opticHeight;float fov=opticFov;
-                string identity=DiagnosticCameraIdentity(opticCamera);
-                int points=opticProbe.BuildPoints(opticCamera);
-                opticProbeFov=fov;opticProbeWidth=width;opticProbeHeight=height;opticProbeNext=Time.unscaledTime+.5;
-                if(points<OpticDepthProbe.MinValidPoints)
-                {LogOpticDepthProbe(new OpticDepthProbeResult(token,0,0,points,0,0,float.NaN,"inconclusive"),identity,width,height,fov);return;}
-                if(opticProbeCommands==null)opticProbeCommands=new CommandBuffer{name="Tarkov HiZ optic probe"};
-                opticProbeCommands.Clear();
-                opticProbe.Record(opticProbeCommands,new RenderTargetIdentifier(BuiltinRenderTextureType.ResolvedDepth),GL.GetGPUProjectionMatrix(opticCamera.projectionMatrix,false),SystemInfo.usesReversedZBuffer,token,result=>
-                {
-                    try
-                    {
-                        if(generation!=opticProbeGeneration)return;
-                        opticProbeInFlight=false;LogOpticDepthProbe(result,identity,width,height,fov);
-                    }
-                    catch(Exception error){host.Diagnostic("Hi-Z optic depth probe failed: "+error);}
-                });
-                opticCamera.AddCommandBuffer(CameraEvent.BeforeReflections,opticProbeCommands);
-                opticProbeAttachedFrame=Time.frameCount;opticProbeInFlight=true;
-            }
-            catch(Exception error){opticProbeInFlight=false;host.Diagnostic("Hi-Z optic depth probe failed: "+error);}
-        }
-        void LogOpticDepthProbe(OpticDepthProbeResult result,string identity,int width,int height,float fov)
-        {
-            if(opticProbeLines>=500)return;
-            host.Diagnostic($"Hi-Z optic depth probe: token={result.Token} camera={identity} pixel={width}x{height} source={result.SourceWidth}x{result.SourceHeight} fov={fov:F2} points={result.Points} matchTop={result.MatchTop:F2} matchFlipped={result.MatchFlipped:F2} medianRelError={result.MedianRelativeError:F3} verdict={result.Verdict}");
-            if(++opticProbeLines==500)host.Diagnostic("Hi-Z optic depth probe: further lines suppressed");
         }
         void ObserveOpticLive()
         {
@@ -245,7 +190,7 @@ namespace FuckThisCulling
         {
             slot.opticMerged=false;
             if(disposed||invalid||!opticKernelsReady||opticCommands==null||opticBuiltFrame!=Time.frameCount)return;
-            var cb=renderCommands;int kernel=slot.ranged?opticRangeMergeKernel:opticMergeKernel;
+            var cb=renderCommands;int kernel=opticMergeKernel;
             fullSize[0]=opticWidth;fullSize[1]=opticHeight;cb.SetComputeIntParams(shader,fullSizeId,fullSize);
             cb.SetComputeMatrixParam(shader,vpId,opticQueryVP);cb.SetComputeMatrixParam(shader,rasterVpId,opticRasterVP);cb.SetComputeMatrixParam(shader,opticMarginVpId,opticMarginVP);
             cb.SetComputeVectorParam(shader,cameraPositionId,opticPosition);cb.SetComputeFloatParam(shader,nearPlaneId,opticNear);cb.SetComputeFloatParam(shader,depthBiasId,slot.sourceBias);
@@ -258,7 +203,6 @@ namespace FuckThisCulling
             cb.SetComputeTextureParam(shader,kernel,fullDepthId,opticLevels[0]);cb.SetComputeBufferParam(shader,kernel,depthInfoId,opticInfo);cb.SetComputeBufferParam(shader,kernel,boxesId,bounds);cb.SetComputeBufferParam(shader,kernel,compactId,slot.buffer);
             BindBoxAxes(cb,kernel);
             for(int i=0;i<13;i++)cb.SetComputeTextureParam(shader,kernel,hizIds[i],opticLevels[Math.Min(i,opticLevels.Count-1)]);
-            if(slot.ranged){cb.SetComputeIntParam(shader,rangeFirstId,slot.firstWord);cb.SetComputeIntParam(shader,rangeCountId,slot.wordCount);cb.SetComputeIntParam(shader,rangeStrideId,slot.groupStride);}
             // Occlusion from an unchanged eye position is independent of view direction:
             // pre-ADS proof stays valid behind the eyepiece; farther movement falls back to reveal.
             bool ringHold=opticRingAnchorValid&&Vector3.Distance(slot.position,opticRingAnchor)<=host.MotionDistance.Value;
@@ -271,13 +215,6 @@ namespace FuckThisCulling
         void ReleaseOpticResources()
         {
             opticBuiltFrame=-1;
-            opticProbeGeneration++;opticProbeInFlight=false;opticProbeNext=0;opticProbeWidth=opticProbeHeight=0;
-            var probeCommands=opticProbeCommands;var probe=opticProbe;
-            opticProbeAttachedFrame=-1;opticProbeCommands=null;opticProbe=null;
-            try{if(probeCommands!=null&&opticCamera!=null)opticCamera.RemoveCommandBuffer(CameraEvent.BeforeReflections,probeCommands);}
-            catch(Exception error){host.Diagnostic("Hi-Z optic depth probe failed: "+error);}
-            try{probeCommands?.Release();}catch(Exception error){host.Diagnostic("Hi-Z optic depth probe failed: "+error);}
-            try{probe?.Dispose();}catch(Exception error){host.Diagnostic("Hi-Z optic depth probe failed: "+error);}
             if(opticCommands!=null&&opticCamera!=null)opticCamera.RemoveCommandBuffer(CameraEvent.BeforeReflections,opticCommands);
             opticCommands?.Release();opticCommands=null;
             opticInfo?.Release();opticInfo=null;

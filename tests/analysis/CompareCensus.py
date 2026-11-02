@@ -217,7 +217,7 @@ def render(report):
              'drawn_colour is active/enabled/colour-compatible state, not isVisible or a GPU draw.',
              'Estimated query colour draws are material-slot estimates; batching, instancing and camera/pass policy prevent draw-count equivalence.',
              'All deltas are D-A. Breakdown dimensions overlap; do not sum across dimensions.', '']
-    for key in ('camera_fov', 'camera_pixels', 'query_interval', 'slice_index', 'slice_count', 'optic_merged', 'pc_static_cells', 'instanced_groups'):
+    for key in ('camera_fov', 'camera_pixels', 'optic_merged', 'pc_static_cells', 'instanced_groups'):
         lines.append('%s: A=%s; D=%s' % (key, report['a']['meta'].get(key, 'unavailable'), report['d']['meta'].get(key, 'unavailable')))
     lines += ['', '| shader_bucket | A drawn_colour | D drawn_colour | D-A | A estimated_query_colour_draws | D estimated_query_colour_draws | D-A |',
               '| --- | ---: | ---: | ---: | ---: | ---: | ---: |']

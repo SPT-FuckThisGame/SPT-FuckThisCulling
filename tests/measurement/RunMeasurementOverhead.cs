@@ -71,7 +71,7 @@ var config=type.BaseType.GetProperty("Config",flags).GetValue(plugin,null);
 var saveProperty=config.GetType().GetProperty("SaveOnConfigSet");
 if((bool)saveProperty.GetValue(config,null))throw new InvalidOperationException("Loader Config.SaveOnConfigSet must already be false");
 var readSave=System.Linq.Expressions.Expression.Lambda<Func<bool>>(System.Linq.Expressions.Expression.Property(System.Linq.Expressions.Expression.Constant(config),saveProperty)).Compile();
-var names=new[]{"overlaySetting","debugSetting","ChangeDetection","Cadence","GpuTimers"};
+var names=new[]{"overlaySetting","debugSetting","GpuTimers"};
 var entries=new object[names.Length];var properties=new PropertyInfo[names.Length];var originals=new object[names.Length];
 for(int i=0;i<names.Length;i++){entries[i]=type.GetField(names[i],flags).GetValue(plugin);properties[i]=entries[i].GetType().GetProperty("Value");originals[i]=properties[i].GetValue(entries[i],null);}
 if((bool)originals[1])throw new InvalidOperationException("Installed policy must disable geometry-visibility debug");
@@ -85,7 +85,7 @@ Func<string,string> hash=path=>{if(!System.IO.File.Exists(path))return "unavaila
 Func<double,string> number=value=>value.ToString("R",invariant);
 metadata.AppendLine("schema=measurement-overhead-1").AppendLine("classification=editor-real-map-no-bots-cpu-control").AppendLine("claims=Editor CPU observations only; not client/presentation timing or a client performance win");
 metadata.AppendLine("label="+label).AppendLine("detailed="+detailed).AppendLine("scenario=stationary; original camera world pose locked; no player locomotion").AppendLine("mode=D via actual Plugin.SetMode; actual PC geometry gate, no manual suppression");
-metadata.AppendLine("policy=installed except overlay=false,GpuTimers=false,ChangeDetection=ExperimentalGpuWordMask,Cadence=EveryFrame; Benchmark OFF in BOTH arms");
+metadata.AppendLine("policy=installed except overlay=false,GpuTimers=false (GPU word mask and every-frame queries are the only modes); Benchmark OFF in BOTH arms");
 metadata.AppendLine("durationSeconds="+number(duration)).AppendLine("warmupSeconds="+number(warmup)).AppendLine("limits=60000 total distinct FPS pose frames; 60000 observer rows; duration<=120s; warmup<=30s; wall watchdog=warmup+duration+30s; stalled Editor can only be handled on its next callback");
 metadata.AppendLine("observer=identical bounded FPS onPostRender observer in both arms, registered after engine; four bound cumulative getters, no per-frame reflection/allocated rows");
 metadata.AppendLine("detailedOff=no RuntimeMetrics session, no profiler recorder or detailed CSV created by this control; no inferred detailed data");
@@ -229,9 +229,7 @@ AppDomain.CurrentDomain.SetData("FuckThisCulling.MeasurementOverhead",state);
 AppDomain.CurrentDomain.SetData("FuckThisCulling.MeasurementCapture",state);
 if(!loader.ContainsKey("baselineRestore"))loader["baselineRestore"]=restore;
 try{
-    setMode(0);properties[0].SetValue(entries[0],false,null);properties[4].SetValue(entries[4],false,null);
-    properties[2].SetValue(entries[2],Enum.Parse(properties[2].PropertyType,"ExperimentalGpuWordMask"),null);
-    properties[3].SetValue(entries[3],Enum.ToObject(properties[3].PropertyType,1),null);
+    setMode(0);properties[0].SetValue(entries[0],false,null);properties[2].SetValue(entries[2],false,null);
     Camera.onPreCull+=pre; // Before SetMode constructs the engine and registers its own preCull.
     setMode(3);expectedEngine=readEngine();
     if(readMode()!=3||expectedEngine==null)throw new InvalidOperationException("Actual mode D engine missing");

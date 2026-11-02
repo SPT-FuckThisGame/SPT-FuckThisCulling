@@ -25,6 +25,8 @@ namespace FuckThisCulling
         long serial,cutoff;
         double started,pauseUntil;
         internal readonly double SweepSeconds,PauseSeconds;
+        // Cold-recovery visits allowed per frame, shared with the runtime-metrics provenance line.
+        internal const int PerFrameCap=32;
         internal ColdRecoveryPhase Phase { get; private set; }
         internal int Count=>count;
         internal int Remaining=>remaining;
@@ -101,9 +103,9 @@ namespace FuckThisCulling
         internal int ColdRecoveryCount=>coldRecovery?.Count??0;
         internal bool ColdRecoveryEnabled { get; private set; }
         internal bool ColdRecoveryPolicyInitialized=>coldRecovery!=null;
-        internal double DynamicAuditBudgetMilliseconds=>host==null?double.NaN:host.DynamicAuditMs?.Value??.15f;
-        internal double ColdRecoverySweepSeconds=>coldRecovery?.SweepSeconds??10;
-        internal double ColdRecoveryPauseSeconds=>coldRecovery?.PauseSeconds??10;
+        internal double DynamicAuditBudgetMilliseconds=>host==null?double.NaN:host.MaxDynamicAuditMilliseconds?.Value??SettingDefaults.MaxDynamicAuditMilliseconds;
+        internal double ColdRecoverySweepSeconds=>coldRecovery?.SweepSeconds??SettingDefaults.ColdRecoverySweepSeconds;
+        internal double ColdRecoveryPauseSeconds=>coldRecovery?.PauseSeconds??SettingDefaults.ColdRecoveryPauseSeconds;
         internal ColdRecoveryPhase ColdRecoveryPhase=>coldRecovery?.Phase??FuckThisCulling.ColdRecoveryPhase.Idle;
         internal AuditLane AuditLaneFor(int index)
         {
@@ -113,10 +115,10 @@ namespace FuckThisCulling
         }
         void InitializeAuditLanes()
         {
-            ColdRecoveryEnabled=host.SlowUnsupportedRecovery?.Value??true;
-            double sweep=host.ColdRecoverySweepSeconds?.Value??10,pause=host.ColdRecoveryPauseSeconds?.Value??10;
-            if(double.IsNaN(sweep)||double.IsInfinity(sweep)||sweep<=0)sweep=10;
-            if(double.IsNaN(pause)||double.IsInfinity(pause)||pause<0)pause=10;
+            ColdRecoveryEnabled=host.SlowUnsupportedRecovery?.Value??SettingDefaults.SlowUnsupportedRecovery;
+            double sweep=host.ColdRecoverySweepSeconds?.Value??SettingDefaults.ColdRecoverySweepSeconds,pause=host.ColdRecoveryPauseSeconds?.Value??SettingDefaults.ColdRecoveryPauseSeconds;
+            if(double.IsNaN(sweep)||double.IsInfinity(sweep)||sweep<=0)sweep=SettingDefaults.ColdRecoverySweepSeconds;
+            if(double.IsNaN(pause)||double.IsInfinity(pause)||pause<0)pause=SettingDefaults.ColdRecoveryPauseSeconds;
             coldRecovery=new ColdRecoverySchedule(sweep,pause);
             fastAuditEntries=new List<int>(coverageAuditEntries.Count);
             auditLanesReady=true;
@@ -187,10 +189,10 @@ namespace FuckThisCulling
                 coldRecoveryMetricsFrame=Time.frameCount;
                 if(coldRecovery.Phase==FuckThisCulling.ColdRecoveryPhase.Pause)Metrics?.Add(RuntimeMetrics.Counter.ColdRecoveryPauseFrames);
             }
-            int available=Math.Max(0,(host.DynamicRefreshBudget?.Value??128)-unownedRefreshes);
+            int available=Math.Max(0,(host.MaxUnownedDynamicRefreshesPerFrame?.Value??SettingDefaults.MaxUnownedDynamicRefreshesPerFrame)-unownedRefreshes);
             int inspect=Math.Min(FastAuditCount,available);
-            int coldLimit=Math.Min(32-coldRecoveryFrameVisits,available-inspect);
-            double auditLimit=host.DynamicAuditMs?.Value??.15f;
+            int coldLimit=Math.Min(ColdRecoverySchedule.PerFrameCap-coldRecoveryFrameVisits,available-inspect);
+            double auditLimit=host.MaxDynamicAuditMilliseconds?.Value??SettingDefaults.MaxDynamicAuditMilliseconds;
             if(coverageAuditMs>=auditLimit||available==0||inspect==0&&(coldLimit<=0||coldRecovery.Due(now)==0))
             {RecordColdRecoveryOverrun(now);return;}
             var auditMetrics=Metrics;long auditStart=Stopwatch.GetTimestamp();int visits=0;
@@ -206,7 +208,7 @@ namespace FuckThisCulling
                 }
                 // Fast work always owns the original safety budget. Cold work
                 // may consume only what remains of both its count and time caps.
-                coldLimit=Math.Min(32-coldRecoveryFrameVisits,Math.Max(0,(host.DynamicRefreshBudget?.Value??128)-unownedRefreshes));
+                coldLimit=Math.Min(ColdRecoverySchedule.PerFrameCap-coldRecoveryFrameVisits,Math.Max(0,(host.MaxUnownedDynamicRefreshesPerFrame?.Value??SettingDefaults.MaxUnownedDynamicRefreshesPerFrame)-unownedRefreshes));
                 for(int n=0;n<coldLimit&&coldRecovery.Due(now)>0;n++)
                 {
                     if(coverageAuditMs+MillisecondsSince(auditStart)>=auditLimit){Metrics?.Add(RuntimeMetrics.Counter.AuditBudgetExhausted);break;}

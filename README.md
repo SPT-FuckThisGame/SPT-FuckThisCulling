@@ -19,7 +19,7 @@ The default policy is deliberately more aggressive than strict occlusion: it can
 
 ## Installation
 
-1. Close EFT. If migrating, **remove `BepInEx/plugins/TarkovHiZCulling/` first**. Do not merely rename its DLL or leave another copy elsewhere under `BepInEx/plugins`.
+1. Close EFT. Remove any leftover `BepInEx/plugins/TarkovHiZCulling/` folder from the research plugin first. Do not merely rename its DLL or leave another copy elsewhere under `BepInEx/plugins`.
 2. Extract the release ZIP into the SPT install root, preserving this layout:
 
    ```text
@@ -28,38 +28,36 @@ The default policy is deliberately more aggressive than strict occlusion: it can
      FuckThisCullingTiming.dll
      fuckthisculling
      LICENSE
-     build-receipt.json
    ```
 3. Start the game and open ConfigurationManager → **FuckThisCulling → 1. Hi-Z culling**.
 
-The plugin declares `BepInIncompatibility` with the legacy research GUID. BepInEx refuses to load the new plugin while that legacy plugin is present. The installer also refuses to install while the legacy folder exists; it never deletes it for you. See [migration](docs/migration.md).
+The plugin no longer declares an incompatibility with the legacy research plugin (GUID `com.rootdarkarchon.tarkovhiz.research`), so BepInEx will not stop both from loading. Running both double-patches the same renderer writers; remove the legacy folder first.
 
 ## Configuration
 
 Fresh defaults are the author's tuned values, promoted from the research configuration—not a promise of safe or optimal tuning for every map, view, GPU, or visual preference. **Enable HiZ culling is on by default and saved; the overlay is off by default.** With Enable selected, preparation starts during raid loading and ownership transfers at a valid deployment countdown or after raid start. A runtime failure disables the checkbox rather than retrying forever.
 
-On first run, if the new configuration file does not exist, the legacy configuration is copied once. Existing values therefore take precedence over fresh defaults; the old file is left untouched. Unknown/orphaned keys are not used.
-
 | ConfigurationManager group | Important defaults and effects |
 | --- | --- |
-| **1. Hi-Z culling** | Enable checkbox, status, Actions captures; overlay **off**. |
+| **1. General** | Enable checkbox, status, Actions captures; overlay **off**. |
 | **2. What gets culled** | Ordinary panes, intact windows, settled loot and supported movables **on**. Preserve shadows **off**: hidden geometry may lose shadows entirely. If enabled, the **3 m** small-caster threshold still permits smaller hidden casters to lose shadows. |
 | **3. Distance culling (approximate)** | Distance-only small-object removal **on**: diameter ≤ **0.5 m**, distance ≥ **75 m**. Tiny bounds/tiny visible-hole policy **on** beyond **50 m**, up to **16 px** bounds and **8 px²** visible area; held-renderer glimpse tolerance **32 px²**. Persisted `[Distant details] DecalVisibleSharePercent` is a float **0–100**, default **50%** (**0 = off/strict**); `DecalMinimumDistanceMetres` is a float **0–1000 m**, default **100 m**. Decal visible-share tolerance can hide partly visible mesh decals of any projected size, but never general meshes through this policy. Both settings apply on the next query, without restarting Hi-Z or rebuilding preparation. Approximate policies can remove genuinely visible details; collisions and gameplay remain active. |
-| **4. Accuracy and stability** | **8** successive occluded checks, raised as needed for native jitter coverage; seed from current Perfect Culling desired visibility **on**. General padding **0.75 m**, static padding **0.1 m**. Disproved tiny-hole memory **on**. Advanced `Visibility.DepthBiasMaxMetres` defaults to **0.5 m** (range **0–10 m**), capping required view-depth separation; **0 = exact legacy** `DepthBias` comparison. A smaller `DepthBias` still applies near the camera; read when Hi-Z starts. |
-| **5. Performance** | **Every frame** query to reduce interior pop-in; staged every-second/third/fourth-frame options remain available to trade more pop-in for lower per-frame cost. Experimental GPU word masks, disabled LOD groups of fully hidden objects **on**, **256** applied hides/frame within up to **1024** hide-queue visits/frame (stale or already-disabled entries cost a visit, not a hide), **2086** late-object slots. Unsupported-driver recovery uses a nominal **10 s** sweep and **10 s** pause. |
-| **6. Debug** | Keep-all-visible **off**, test depth flip **off**, GPU timestamps **off**. Debug visibility resets off at launch. |
+| **4. Accuracy and stability** | **8** successive occluded checks, raised as needed for native jitter coverage; seed from current Perfect Culling desired visibility **on**. General padding **0.75 m**, static padding **0.1 m**. Disproved tiny-hole memory **on**. Near zone and near occluders (below) live here. |
+| **5. Performance** | **Every frame** query (staged every-second/third/fourth-frame cadences were removed in 0.4.0); change detection is always the GPU word mask. Disabled LOD groups of fully hidden objects **on**; slow off-screen behind hides **on** (existing 0.3.0 configs keep their saved `false`, see `CHANGELOG.md`). **256** applied hides/frame within up to **1024** hide-queue visits/frame (stale or already-disabled entries cost a visit, not a hide), **2086** late-object slots. Unsupported-driver recovery uses a nominal **10 s** sweep and **10 s** pause. |
+| **6. Native CullingManager** | Opt-in state-mirror loop **off**; read-only Update timings row. |
+| **9. Debug** (advanced) | Debug logging **off** (extra rate-limited log lines), keep-all-visible **off** (resets off at every plugin start), test depth flip **off**, depth bias and `Visibility.DepthBiasMaxMetres` (**0.5 m**, range **0–10 m**, caps required view-depth separation; **0 = exact legacy** `DepthBias`; read when Hi-Z starts), GPU timestamps **off**, matched-benchmark timings, native CullingManager timing/validation diagnostics. |
 
 Advanced `Visibility.OrientedBounds` defaults to **true** and is read when Hi-Z starts; **false restores axis-aligned boxes exactly**. Oriented queries retain conservative AABB gates and fall back to axis-aligned boxes when local bounds or transforms are unsuitable.
 
 Persisted `[Near zone]` settings protect objects close to you from Hi-Z hiding, so items at doors and openings do not pop in while you peek: `DistanceMetres` (float **0–15 m**, default **0 = off**), `SidePaddingDegrees` (**5–25°**, default **15**, widens the protected view sideways), `BandBelowEyeMetres` (**0–5 m**, default **2.0**) and `BandAboveEyeMetres` (**0–5 m**, default **1.0**) limit it to roughly your own floor. They apply live. Objects inside the zone are always drawn, which gives up some culling near you; its in-game cost is unmeasured, and objects beyond the distance, very fast flicks and stairwells outside the band can still pop in. The scope view never uses the zone.
 
-Persisted `[Near occluders]` settings ignore geometry in the centre of the screen that is closer than a threshold, so the nearby wall or door frame you are probing past, and your own weapon, does not hide what lies behind it: `IgnoreDepthMetres` (float **0–1.5 m**, default **0.75**; **0 = off**), and `IgnoreWidthPercent` and `IgnoreHeightPercent` (**0–100%**, default **33** each, the size of the centred box as a share of the screen; **0 = off** for either). They apply live on the next query. This reduces pop-in on rapid peeks at the cost of some culling while standing close to walls; its in-game effect is unmeasured.
+Persisted `[Near occluders]` settings ignore geometry in the centre of the screen that is closer than a threshold, so the nearby wall or door frame you are probing past does not hide what lies behind it: `IgnoreDepthMetres` (float **0–1.5 m**, default **0.75**; **0 = off**), and `IgnoreWidthPercent` and `IgnoreHeightPercent` (**0–100%**, default **33** each, the size of the centred box as a share of the screen; **0 = off** for either). They apply live on the next query. This reduces pop-in on rapid peeks at the cost of some culling while standing close to walls; its in-game effect is unmeasured. Your own weapon is handled by `IgnoreActors` below.
 
 `[Near occluders] IgnoreActors` (bool, default **on**, live on the next query) additionally stops actors from acting as occluders anywhere on screen: your weapon and arms, bots and other players (pixels EFT marks in the camera stencil as characters or hands) never hide geometry behind them, at the cost of a little culling behind characters. Actors never reveal something that is already hidden either: a hidden object stays hidden while it slides behind your weapon or a character and is only shown once non-actor pixels let it be seen (meant to stop a large scope from making every held object behind it flash back in during fast turns). It draws its own stencil mask, or reuses Fuck These FX's mask when that mod's XeGTAO has already captured one for the same camera; if the mask is unavailable the setting has no effect. Its in-game effect is unmeasured.
 
 Existing BepInEx configs keep their persisted values for `DecalMinimumDistanceMetres` (previously 50 m) and `[Experiments] DisableHiddenLodGroups` (previously off); only fresh configs receive the new defaults (100 m and on).
 
-Experimental, **off by default**: `[Experiments] OffscreenBehindHides` (bool, live) slowly hides **static** renderers behind you **without occlusion proof**, prioritized from directly behind fanning out sideways, via `OffscreenBehindHidesPerFrame` (**1–512**, default **32**, live). Nothing inside the camera's horizontal view plus a fixed **30°** each side (pitch ignored) is hidden by it, objects nearer than `OffscreenBehindMinDistanceMetres` (**0–500 m**, default **50**, live; **0** = no radius) are never newly hidden, and loot, doors, windows, movables and Perfect Culling details that PC itself currently hides are excluded. Perfect Culling details that PC's live visibility leaves drawn (the uncertain-detail follower) are taken over and hidden, and handed straight back to PC when they reveal. Anything entering the view cone, or becoming visible/uncertain, reveals immediately, but a flick of more than about 30° between one result and the next can show pop-in, and hidden casters behind you lose their shadows unless `PreserveShadows` applies. Turning the setting off reveals everything at once. No measurements exist yet.
+Experimental, **on by default**: `[Experiments] OffscreenBehindHides` (bool, live) slowly hides **static** renderers behind you **without occlusion proof**, prioritized from directly behind fanning out sideways, via `OffscreenBehindHidesPerFrame` (**1–512**, default **32**, live). Nothing inside the camera's horizontal view plus a fixed **30°** each side (pitch ignored) is hidden by it, objects nearer than `OffscreenBehindMinDistanceMetres` (**0–500 m**, default **50**, live; **0** = no radius) are never newly hidden, and loot, doors, windows, movables and Perfect Culling details that PC itself currently hides are excluded. Perfect Culling details that PC's live visibility leaves drawn (the uncertain-detail follower) are taken over and hidden, and handed straight back to PC when they reveal. Anything entering the view cone, or becoming visible/uncertain, reveals immediately, but a flick of more than about 30° between one result and the next can show pop-in, and hidden casters behind you lose their shadows unless `PreserveShadows` applies. Turning the setting off reveals everything at once. No measurements exist yet.
 
 Start-read settings require turning Hi-Z off and back on; some eligibility/detail changes safely rebuild it automatically. See the [setting lifetime table](docs/architecture.md#setting-lifetimes) before tuning advanced options. To avoid intentional detail removal, select `Conservative`, disable `CullSmallObjectsByDistance`, and set `DecalVisibleSharePercent=0`; to retain all hidden casters' shadows, enable `PreserveShadows` and set `PreservedShadowMinDiameterMetres=0`. This is distinct from disabling Hi-Z altogether. Decal settings are a clean cutover: obsolete general-object tolerance keys are ignored, not migrated.
 
@@ -93,9 +91,13 @@ FuckThisCulling does not detect other mods. The Smoothie notes below come from r
 - **Recommended Smoothie settings with FTC:** `HideCovered` **off**, `SkipOutOfView` **off** (`SkipTooFar` only applies when it is on). Set them before the raid. Turning them off in the F12 menu makes Smoothie restore what it hid (`Plugin.ApplyFixes`).
 - **No overlap found, but untested together:** Smoothie's `HideCulledWeapons` and `SimplifyDistant` write `forceRenderingOff` only on bot weapons and gear (`HandsCulling`, `DistantDetail`), and FTC never culls players, bots or their equipment. Other Smoothie settings, including the bot animation settings and `Faster engine culling loops`, were not analysed for interaction with FTC.
 
+## Fika
+
+FuckThisCulling runs in Fika raids. Visibility is decided and applied by each client's own plugin instance against its own gameplay camera. A Fika host raid and joining clients were exercised on 2026-10-30 (see [performance-correctness-handoff](docs/performance-correctness-handoff.md)). Headless hosting is **not tested**: the code has no headless detection, so treat a headless server as unverified.
+
 ## Build from source
 
-Install a .NET SDK supporting the solution/`netstandard2.1`, MSVC x64 tools, and an SPT install for references. Configure `SptInstallPath` through an MSBuild property, gitignored `Directory.Build.local.props`, or `SPT_INSTALL_PATH`.
+Install a .NET SDK supporting the solution/`netstandard2.1`, MSVC x64 tools, and an SPT install for references. The `TARKOV_SPT_INSTALL` environment variable names the SPT install; override it for one build with `-p:SptInstallPath=<SPT-root>`.
 
 ```powershell
 dotnet build FuckThisCulling.slnx -c Release
@@ -109,7 +111,6 @@ The first command builds the managed plugin; the second verifies the compute-bun
 - [Architecture and runtime invariants](docs/architecture.md)
 - [Development, fixtures and profiling](docs/development.md)
 - [Historical research and version timeline](docs/history.md)
-- [Migration from the research plugin](docs/migration.md)
 - [Coding-agent instructions](AGENTS.md)
 
 MIT licensed; see [LICENSE](LICENSE). No game assemblies or extracted game assets are distributed by this repository.

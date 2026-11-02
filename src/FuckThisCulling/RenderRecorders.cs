@@ -25,8 +25,7 @@ namespace FuckThisCulling
         {
             // Missing or mismatched descriptions are unavailable, never inferred from a name.
             if(entry==null||entry.unit!=(time?"TimeNanoseconds":"Count"))return default(ProfilerRecorder);
-            try{return ProfilerRecorder.StartNew(entry.category,entry.name,1,ProfilerRecorderOptions.Default|ProfilerRecorderOptions.SumAllSamplesInFrame);}
-            catch{return default(ProfilerRecorder);}
+            return ProfilerRecorders.Open(entry.category,entry.name,true);
         }
         internal void Start()
         {
@@ -45,7 +44,7 @@ namespace FuckThisCulling
                     selected[index]=new Entry{name=name,unit=description.UnitType.ToString(),category=description.Category};
                 }
             }
-            catch{return;}
+            catch(Exception error){Log.InfoOnce("render-recorders-discovery","Render profiler recorder discovery failed ("+error.GetType().Name+": "+error.Message+"); render columns stay -1");return;}
             for(int i=0;i<Width;i++)recorders[i]=Open(selected[i],i>=3);
             if(selected[4]!=null)WaitForPresentMarker=selected[4].name;
         }

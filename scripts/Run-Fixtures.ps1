@@ -2,8 +2,8 @@
 .SYNOPSIS
 Runs the portable regression snippets strictly serially through an existing Editor bridge.
 .DESCRIPTION
-Default: all 52 safe fixtures in paused Edit mode (including the repaired
-StagedRuntimeGpu identity guard and CPU-only optic camera regression). Use an exclusive Editor/GPU lane with
+Default: all 48 safe fixtures in paused Edit mode (including the CPU-only optic camera regression).
+Use an exclusive Editor/GPU lane with
 D3D11, compute/async-readback support, no competing bundle/capture, and a current Release DLL.
 -Include safe,asset,playmode selects groups; the two Include*Fixtures switches add groups.
 Asset fixtures require paused Edit mode and permission to save/import/delete their isolated
@@ -65,7 +65,6 @@ NearZoneGpuFixture|safe|status=PASS|NearZoneGpuStatus
 OffscreenBehindCpuFixture|safe|OFFSCREEN_BEHIND_CPU_PASS|
 OffscreenBehindGpuFixture|safe|status=PASS|OffscreenBehindGpuStatus
 OpticCameraCpuFixture|safe|OPTIC_CAMERA_CPU_PASS|
-OpticDepthProbeGpuFixture|safe|status=PASS|OpticDepthProbeGpuStatus
 OrientedBoundsCpuFixture|safe|ORIENTED_BOUNDS_CPU_PASS|
 OrientedBoundsGpuFixture|safe|status=PASS|OrientedBoundsGpuStatus
 OverlayHistoryFixture|safe|OVERLAY_HISTORY_PASS|
@@ -77,7 +76,6 @@ PcLightHandoffFixture|playmode|PC_LIGHT_HANDOFF_NATIVE_PASS|
 PcLodGroupOwnershipFixture|safe|PC_LOD_GROUP_OWNERSHIP_PASS|
 PcRetainedDetailsFixture|safe|PC_RETAINED_DETAILS_FIXTURE_PASS|
 PcUncertainFollowFixture|safe|PC_UNCERTAIN_FOLLOW_FIXTURE_PASS|
-QueryCadenceCpuFixture|safe|QUERY_CADENCE_CPU_PASS|
 RuntimeMetricsEngineFixture|safe|RUNTIME_METRICS_ENGINE_PASS|
 RuntimeMetricsRecorderFixture|safe|RUNTIME_METRICS_RECORDER_PASS|
 MatchedBenchmarkFixture|safe|MATCHED_BENCHMARK_PASS|
@@ -85,9 +83,6 @@ ShadowPolicyCpuFixture|safe|SHADOW_POLICY_CPU_PASS|
 SiblingShadowCpuFixture|asset|SIBLING_SHADOW_CPU_PASS|
 SmallObjectGpuFixture|safe|status=PASS|SmallObjectGpuStatus
 StagedEngineNativeFixture|safe|STAGED_ENGINE_NATIVE_PASS|
-StagedRangeCpuFixture|safe|STAGED_RANGE_CPU_PASS|
-StagedRuntimeGpuFixture|safe|STAGED_RUNTIME_GPU_PASS|
-StagedSnapshotGpuFixture|asset|status=PASS|StagedSnapshotGpuStatus
 StartupPreparationFixture|asset|STARTUP_PREPARATION_FIXTURE_PASS|
 StartupVisibilityCpuFixture|safe|STARTUP_VISIBILITY_CPU_PASS|
 TargetedCacheCpuFixture|safe|TARGETED_CACHE_CPU_FIXTURE_PASS|

@@ -59,7 +59,7 @@ Dictionary<string,string> Metadata(string summary,string mode)
 {
     var lines=summary.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries);
     var values=new Dictionary<string,string>(StringComparer.Ordinal);
-    foreach(string key in new[]{"mode","query_interval","slice_index","slice_count","optic_merged","camera_position","camera_rotation","camera_fov","camera_pixels","config_sha256","pc_static_cells","instanced_groups","oriented_boxes","decal_entries"})
+    foreach(string key in new[]{"mode","optic_merged","camera_position","camera_rotation","camera_fov","camera_pixels","config_sha256","pc_static_cells","instanced_groups","oriented_boxes","decal_entries"})
     {
         var matches=lines.Where(line=>line.StartsWith(key+"=",StringComparison.Ordinal)).ToArray();
         Check(matches.Length==1,"summary has one "+key+" metadata value");
@@ -96,12 +96,13 @@ void MaterialLods(List<string[]> rows,MeshRenderer[] lodRenderers,LODGroup group
 var objects=new List<GameObject>();var renderers=new List<MeshRenderer>();var siblingProxies=new List<MeshRenderer>();
 string captureDirectory=null,aCaptureDirectory=null;bool exportAttempted=false,aExportAttempted=false;string exportResult=null;
 Material instancedMaterial=null;
+var useRoot=assembly.GetType("FuckThisCulling.ModPaths",true).GetMethod("UseRoot",BindingFlags.Static|BindingFlags.NonPublic);
 string captures=System.IO.Path.GetFullPath(System.IO.Path.Combine("@@OUT@@/census","captures"));
 var priorDirectories=new HashSet<string>(System.IO.Directory.Exists(captures)?System.IO.Directory.GetDirectories(captures,"census-*"):new string[0],StringComparer.OrdinalIgnoreCase);
 try
 {
     var host=Empty(hostType);var gate=Activator.CreateInstance(gateType,true);var engine=Empty(engineType);
-    Set(host,"<Directory>k__BackingField","@@OUT@@/census");
+    useRoot.Invoke(null,new object[]{"@@OUT@@/census"});
     Set(host,"<Mode>k__BackingField",Enum.Parse(assembly.GetType("FuckThisCulling.TestMode",true),"D"));
     // The census policy builder also reads the native jitter span and RequiredConfirmation.
     Set(host,"StableQueries",Config(8));Set(host,"CoverJitterCycle",Config(false));
@@ -234,11 +235,9 @@ try
     var handoffOutcomes=(System.Collections.IDictionary)Get(gate,"handoffOutcomes");
     handoffOutcomes.Add(renderers[0],"claimed");
     Set(engine,"confirmationClock",5L);Set(entries[0],"waiting",true);Set(entries[0],"confirmationDeadline",12L);Set(entries[0],"censusProofStartFrame",Time.frameCount);
-    Set(engine,"queryInterval",1);
     var query=Activator.CreateInstance(slotType,true);const int token=73;
     Set(query,"token",token);Set(query,"frame",Time.frameCount);Set(query,"position",camera.transform.position);Set(query,"rotation",camera.transform.rotation);
     Set(query,"queryProjection",camera.projectionMatrix);Set(query,"entryVersions",Enumerable.Repeat(1,entries.Count).ToArray());
-    Set(query,"sliceCount",1);
     Set(query,"coverageRecorded",true);
     // Synthetic packed lanes, not GPU evidence. The actual matrix helper captures the real camera projection.
     var packet=new uint[4+(entries.Count+3)/4];packet[4]=0x03020100u;packet[5]=0x00030201u;Set(query,"data",packet);
@@ -311,7 +310,6 @@ try
     Check(summary.Contains("CULLING CENSUS:")&&summary.Contains("frozen=True queryToken="+token),"summary identifies retained frozen query");
     Check(summary.Contains("NOT GPU draw counts"),"summary retains renderer-state evidence limitation");
     var dMetadata=Metadata(summary,"D");
-    Check(dMetadata["query_interval"]=="1"&&dMetadata["slice_index"]=="0"&&dMetadata["slice_count"]=="1","D summary records retained query cadence/slice");
     Check(dMetadata["oriented_boxes"]=="enabled:1,oriented:1,fallback:"+(entries.Count-1),"summary counts registered oriented/fallback boxes");
     Check(dMetadata["decal_entries"]=="1","summary counts tagged registered entries, not assessed material metadata");
     var summaryLines=summary.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries);
@@ -403,7 +401,7 @@ finally
         finally
         {
             try{if(instancedMaterial!=null)Object.DestroyImmediate(instancedMaterial);}
-            finally{EditorApplication.isPaused=true;}
+            finally{useRoot.Invoke(null,new object[]{null});EditorApplication.isPaused=true;}
         }
     }
 }

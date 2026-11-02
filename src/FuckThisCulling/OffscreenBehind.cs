@@ -1,11 +1,10 @@
-using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
 
 namespace FuckThisCulling
 {
-    // Opt-in experiment ([Experiments] OffscreenBehindHides): a slow, bounded queue that hides static renderers BEHIND the camera
+    // Behind hides ([Experiments] OffscreenBehindHides, default on): a slow, bounded queue that hides static renderers BEHIND the camera
     // WITHOUT occlusion proof. The GPU classifies state 3 boxes whose whole footprint lies outside a world-yaw cone (frustum yaw
     // half-extent + 30 degrees) as reasons 48..55 (far, bucket 0 = directly behind), or 56 (behind but inside the minimum radius;
     // holds an existing hide, never starts one). The delta cache reports those transitions for flagged lanes; this file queues far
@@ -34,7 +33,8 @@ namespace FuckThisCulling
         internal int BehindQueuedCount=>behindQueuedCount;
         internal bool BehindActive=>behindActive;
         bool BehindSetting=>host.OffscreenBehindHides?.Value??false;
-        int BehindPerFrame=>Math.Max(1,Math.Min(512,host.OffscreenBehindHidesPerFrame?.Value??32));
+        // The AcceptableValueRange on the entry bounds the setting; no re-clamp here.
+        int BehindPerFrame=>host.OffscreenBehindHidesPerFrame?.Value??SettingDefaults.OffscreenBehindHidesPerFrame;
 
         // Camera yaw cone for one dispatch. False (feature disabled for this dispatch) when the projection is unusable, the camera looks
         // nearly straight up/down, the frustum can contain the vertical, or frustum yaw half-extent + margin reaches 180 degrees.
@@ -75,7 +75,10 @@ namespace FuckThisCulling
             var cone=Vector4.zero;float scale=0,minimum=0;bool on=false;
             if(!optic&&slot!=null&&behindActive&&host.Mode==TestMode.D&&TryBehindCone(slot.rotation,slot.queryProjection,out cone,out scale))
             {
-                on=true;minimum=ClampSetting(host.OffscreenBehindMinDistanceMetres?.Value??50f,0f,500f,50f);
+                // Range-bounded by the entry; only a non-finite value (hot path, per dispatch) must not reach the shader.
+                on=true;
+                minimum=host.OffscreenBehindMinDistanceMetres?.Value??SettingDefaults.OffscreenBehindMinDistanceMetres;
+                if(float.IsNaN(minimum)||float.IsInfinity(minimum))minimum=SettingDefaults.OffscreenBehindMinDistanceMetres;
             }
             cb.SetComputeIntParam(shader,behindEnabledId,on?1:0);
             cb.SetComputeVectorParam(shader,behindConeId,cone);
@@ -116,8 +119,7 @@ namespace FuckThisCulling
         int BehindBucket(uint[] data,int index,int fallback)
         {
             int raw=-1;
-            if(retained!=null&&retained.ranged){if(!TryPacketRaw(retained,index,out raw))raw=-1;}
-            else if(data!=null){int word=4+index/4;if(word<data.Length)raw=(int)((data[word]>>((index&3)*8))&255u);}
+            if(data!=null){int word=4+index/4;if(word<data.Length)raw=(int)((data[word]>>((index&3)*8))&255u);}
             if(raw<0)return fallback;
             int reason=raw>>2;
             return reason>=BehindReasonFirst&&reason<BehindReasonFirst+BehindBuckets?reason-BehindReasonFirst:fallback;

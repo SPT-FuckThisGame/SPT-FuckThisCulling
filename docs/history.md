@@ -108,6 +108,8 @@ Every row is historical. 0.1.0 and 0.1.6 are only retrospectively described in t
 | 0.1.35 | Keep PC adaptive/dynamic grid alive for bots/players; suppress only static writers, filter held gear early. |
 | 0.1.36 | Seed from certified PC desired visibility, shared-OR membership and guarded applied-flags fallback. |
 | **0.2.0** | **Standalone FuckThisCulling migration:** new identity/layout/bundle/native names, generated identity, promoted tuned defaults, first-run legacy config copy, legacy incompatibility, portable scripts/fixtures and consolidated documentation. No new measured performance claim. |
+| **0.3.0** | CQB near zone (default off), disabled hidden LOD groups (`DisableHiddenLodGroups`), FPS lean-margin and turn-lead motion anticipation (both later removed, kata `h9wb`), forced-LOD experiment (archived 2026-10-30, removed). |
+| **0.4.0** | Cleanup release: removed staged cadences, CPU change detection, shadow experiment, optic depth probe and legacy GUID/config chain; `OffscreenBehindHides` on by default; exact pruned walk, actor-mask hidden-only hold and PC-gate LOD handling. Detail in [0.4.0 cleanup decisions](#040-cleanup-decisions-2026-11-02). No new performance claim. |
 
 ### Startup history must not be merged
 
@@ -322,3 +324,277 @@ Cause: `IgnoreActors` replaces actor pixels (weapon/arms/characters) with far de
 Change (user-approved "hidden-only hold"): actor pixels must never reveal an already hidden object, while hides are still never proven through actors. `HeldMask` became two bits per lane (bit 0 held, unchanged; bit 1 hidden = engine-owned hide, behind hides included). With `ActorChain=1` the pyramid and retained snapshot store an actor pixel as the near depth plus a float sign-bit flag, and reduced cells keep the farthest depth counting actors as near plus the OR of the children's flags; every lane reads a flagged cell as far (the previous pyramid exactly), a hidden lane reads the stored depth, in the coarse test, exact walk, held-glimpse walk, tiny/detail holes, decal share and `LoadFullDepth`. No second pyramid, texture, dispatch or readback was added; `ActorChain=0` (setting off, optic, unmasked builds) is bit-identical to before. `ActorMaskGpuFixture` gained hidden/unhidden/held-only lanes, the live-mask and flagged-snapshot tiny-hole reads and the later-slice case under both Z conventions; the expectations were derived from the shader source and have not been run, and there is no in-game measurement of the hold yet.
 
 Follow-up (same day, in-raid measurement with DLSS and the gun, Editor): the hold works for engine-owned hides: fast-spin loss dropped 61k -> 15k, stepped/slow turns recover fully, all 52 safe fixtures and `ActorMaskGpuFixture` pass. Change (user-approved): the hidden bit now also covers details the PC gate holds hidden (`Entry.lodGateHidden`: startup-retained, uncertain followers, suppressed proxies), because the gate's reveal-on-visible path had the same actor-pixel weakness. The bit follows the existing gate->engine hooks (`PcDetailHidden`, `PcDetailDrawable`, `PcDetailsDrawable`), registration/catch-up replay and `DetachDisabledLod`, each now calling `SyncHeldBit` regardless of `DisableHiddenLodGroups`; it clears at `DetailDrawable`, before the gate's reveal write. `DisabledLodCpuFixture` asserts the bit on follower-held lanes (hidden, not held), its clearing before the reveal write and after gate `Restore`; `ClassificationActionsCpuFixture`'s held-bit helper was moved to the two-bit layout. Not yet measured in-game for gate-held lanes.
+
+## 0.4.0 cleanup decisions (2026-11-02)
+
+Recorded from the 0.4.0 cleanup plan (`docs/handoff-0.4.0.md`, decisions D1-D8). Code in `src/` is the behaviour authority; these entries record why settings and paths were removed.
+
+- **D1, staged query cadences removed.** `Experiments/QueryCadence` is gone; the query runs every frame. Kata `kya5` and `v143` were marked obsolete by this decision.
+- **D2, CPU change detection removed.** `Experiments/ChangeDetection` is gone. The GPU word mask stays, with a full-scan resync.
+- **D3, shadow experiment removed.** `Controls/ShadowExperimentScope` is gone with the shadow upper-bound experiment (0.1.32).
+- **D4, optic depth probe removed.** `Instrumentation/OpticDepthProbe` is gone. Correctness item 3 (optic depth source) remains resolved as recorded in [Performance and correctness gates](#performance-and-correctness-gates-2026-10-30).
+- **D5, `OffscreenBehindHides` on by default.** Preliminary in-game acceptance by the user on 2026-11-02; visual only, not measured as a performance result. Existing configs keep a saved `false`.
+- **D6, `KeepAllResearchGeometryVisible` moved to `9. Debug`.** Advanced, and it resets to `false` at each start.
+- **D7, legacy GUID chain and legacy config import removed.** The plugin no longer declares incompatibility with the old TarkovHiZ identity, so running both at once is unsafe.
+- **D8, mid-raid enable hitch accepted.** Kata `kjqr` is closed as accepted.
+
+Settings removed in 0.4.0 (`RemovedSettings` in `src/FuckThisCulling/Settings.cs`, 17 keys): `Visibility/StabilizeStationaryVisibilityInD`, `Visibility/StartDFromCurrentPerfectCullingVisibility`, `Experiments/ForceHiddenLodGroups`, `Motion anticipation/LeanMarginMaxPercent`, `Motion anticipation/TurnLeadMaxDegrees`, `Controls/Mode`, `General/Enabled`, `Eligibility/TreesOnlyInB`, `Startup/StartupLoadingBudgetMs`, `Startup/StartupRaidPreparationBudgetMs`, `Startup/StartupRaidHandoffBudgetMs`, `Distant details/LargeObjectVisibleSharePercent`, `Distant details/LargeObjectMinimumDistanceMetres`, `Experiments/QueryCadence`, `Experiments/ChangeDetection`, `Controls/ShadowExperimentScope`, `Instrumentation/OpticDepthProbe`.
+
+Older entries that link to `docs/migration.md`, `docs/removed/` or `docs/removed/forced-lod-skip.patch` point at files deleted in 0.4.0. Their content is kept in the sections below.
+
+Note (0.4.0 cleanup): the label `VR_EXACT_CAPPED` in older entries now reads `VR_EXACT_BUDGET` (1024-read budget, `EXACT_WALK_READ_BUDGET`).
+
+Note (0.4.0 cleanup): older entries link to headings that were renamed or moved. `architecture.md#disabled-lod-groups-experimental` is now `architecture.md#disabled-lod-groups`; `architecture.md#off-screen-behind-hides-experimental-opt-in` is now `architecture.md#off-screen-behind-hides`; the `performance-correctness-handoff.md` anchors `#forced-lod-skip-result-perf-3` and `#disabled-lod-groups-follow-up-perf-3` moved into this file (sections "Forced LOD skip result (perf 3)" and "Disabled LOD groups follow-up (perf 3)"). The gitignored `artifacts/native-layout/lod-investigation.md` cited by older entries is summarised, with the same RVAs, in [unityplayer-layout](unityplayer-layout.md#lod-group-enable-state-native-evidence). Current dated measurements and their limits are collected in [experiments](experiments.md).
+
+## Standalone migration notes (folded from docs/migration.md, 2026-11-02)
+
+- Legacy configuration import (`com.rootdarkarchon.tarkovhiz.research.cfg` to `com.rootdarkarchon.fuckthisculling.cfg`) applied at first run in 0.2.0 and is removed in 0.4.0 (D7).
+- Renamed payloads in 0.2.0: install folder, DLL names, bundle `fuckthisculling`, plugin GUIDs and Harmony owners (`PluginInfo.Guid` plus `.coverage`, `.pc-static-writers` and `.decode`).
+- Intentionally unchanged: persisted config sections and keys, A=0 / D=3 mode values, kernel names, `ftfx25_*` exports and the `captures/` folder.
+- Running the old TarkovHiZ mod beside this one is unsafe; use one identity at a time.
+
+## Removed: forced LOD skip patch (archived 2026-10-30)
+
+The patch re-added `[Experiments] ForceHiddenLodGroups`, `LODGroup.ForceLOD(7)` ownership, a CPU fixture, and fixture-runner and solution registration. Documentation was excluded. It was archived on 2026-10-30 and removed from the tree in 0.4.0 cleanup together with `docs/removed/`. The commit that removed it is not identified in this log; recover it with `git log --all -- docs/removed/forced-lod-skip.patch`. The active replacement is `[Experiments] DisableHiddenLodGroups` (see the 2026-11-02 entries above).
+
+## Performance and correctness gates (2026-10-30)
+
+Moved from `docs/performance-correctness-handoff.md`. Resolved gates and measured results are kept here; only open items remain in that document.
+
+### Evidence gates
+| Item | Go condition | Current state |
+|---|---|---|
+| Perf 1 (direct flag writes) | The P1 layout is confirmed, **and** in D arms either RuntimeMetrics `hideApplyMs+restoreMs` p99 per frame ≥ 0.5 ms or the `RendererSetters` bucket ≥ 1% of main-thread samples. | **NO-GO**: `shadowCastingMode` is refuted by layout (post-store dispatch, hierarchy and scene work); restore+hideApply p99 is 0.035 ms, far below 0.5 ms, and setters are 0% of samples. |
+| Perf 2 (`isVisible` reads) | P2 confirmed. Diagnostics only; lowest priority. | **Blocked**: P2 is partial (no `IsVisibleInScene` getter chain). |
+| Perf 3 (forced LOD skip) | Every P3 sub-claim confirmed, **and** the `LOD` bucket ≥ 3% of main-thread samples in D arms. The user waived the "we don't own Unity LODs" rule and PreserveShadows reconciliation for this experiment. | **Profiled LOD saving, no frame-time benefit.** With about 116,700 groups forced, LOD selection fell about 0.24 ms/frame in the profile. A same-session, same-pose on/off benchmark showed no frame-time change (D p50 7.562 vs 7.574 ms), and the main-thread change matched A-arm drift. The setting was default off (see the forced-LOD result below). The feature was removed on 2026-10-30 and is archived in [`docs/removed/forced-lod-skip.patch`](removed/forced-lod-skip.patch), with a revisit record in [`docs/history.md`](history.md#forced-lod-skip-experiment-2026-10-30-removed). Follow-up: the `[Experiments] DisableHiddenLodGroups` setting swap-removes hidden groups instead of forcing them; one same-session on/off run (2026-10-31) measured main-thread LOD inclusive 1.13 → 0.31 ms/frame and mean frame 7.43 → 7.18 ms (see [below](#disabled-lod-groups-follow-up-perf-3)). After the user's visual check reported no issues, the default was switched on 2026-10-31. |
+| Perf 4 (engine loops) | For each loop, its function's inclusive share is ≥ 2% of main-thread or render-thread samples in D arms. | **Parked**: both functions clear 2%, but buckets cover whole functions; native patching for about 0.19 ms/frame each is not currently pursued. |
+| Perf 5 (native profile) | Tooling: `tests/analysis/NativeProfile`. | **Done**: matched eight-arm WPR CPU sampling profile captured and analyzed. |
+| Perf 6 (startup pacing) | The startup log shows step A or B ≥ 33 ms with `prepComplete` after `started` in the timeline line, **or** any phase p99 ≥ 8 ms in `Hi-Z startup step costs` for a phase that runs after `started`. Otherwise no-go, because the blocking work happens during loading. | **NO-GO**: all blocking work precedes raid start; per-step p99 ≤ 0.016 ms in all large phases. Single-item outliers cannot be split by pacing. |
+| Correctness 1–2 (motion margin, optic turn lead) | The FPS lean margin and turn lead attempt was removed (kata `h9wb`); no motion-anticipation behaviour ships. The velocity-scaled parallax margin and optic-specific turn lead remain open, blocked on in-game scripted motion and scope-sweep measurement. Tooling now exists (`tests/measurement/RunMotionSweep.cs` with `tests/analysis/AnalyzeMotionSweep.py`; procedure, line-of-sight truth definition and limits in [development.md](development.md#scripted-motion-and-scope-sweep-measurement)) but has not yet produced a recorded Editor or in-game result. Go requires matched, completed runs of the same script and seed showing the missed-renderer and reveal-latency metrics the candidate targets, then a matched in-game A/D follow-up; the Editor oracle is an upper-bound line-of-sight proxy, not pixel truth. | **Open, blocked** (no recorded motion-sweep result yet). |
+| Correctness 3 (optic depth source) | Resolved when ≥ 10 `consistent` probe lines cover ADS entry and ≥ 2 zoom levels, with zero unexplained `inconsistent` lines. Lines from scenes with known collider/render mismatches (fences, foliage, nets) are excluded. No screen-resolution-change criterion: the optic RT is fixed at 1024x1024. | **RESOLVED**: two sessions establish consistent depth across ADS entries and full zoom sweeps; the first-ADS fence episode is recorded below as an explained collider-mismatch exception. |
+| Correctness 4 (fast tests) | Done: `dotnet run --project tests/unit/UnitTests.csproj -c Release`. | Done. |
+
+
+## Measured results (2026-10-30)
+
+These results are workload-qualified observations, not a general performance guarantee. The matched stationary benchmark used plugin **0.2.0**, **Streets**, **3840x2160**, **2 repeats x 30 s arms with 5 s warm-up**, `KeepShadows=False`, and `Cadence=EveryFrame`.
+
+### Startup: Perf 6 NO-GO
+
+One Streets raid startup recorded:
+
+| Event | CPU time | Timeline |
+|---|---|---|
+| Step A | 7216 ms | +7.2 s |
+| Step B | 5534 ms | +42.4 s |
+| prepComplete | — | +42.4 s |
+| Handoff (step C) | 2781 ms | +49.0 s, during loading |
+| Hi-Z active | — | +51.8 s |
+| Raid Status Started | — | +63.3 s |
+
+Per-step p99 was ≤ 0.016 ms in all large phases (millions of steps). The largest single items were Loot 168 ms, Ambient 136 ms, GateTopology 136 ms and Map 93 ms. A map-bake topology restart redid GateTopology/ShadowTopology, adding about 2.5 s CPU during loading. Preparation idled 29.7 s in WaitLoot.
+
+**Perf 6: NO-GO.** All blocking work precedes raid start; the outliers are single items that pacing cannot split.
+
+### Optic depth source: Correctness 3 RESOLVED
+
+The depth probe produced **251 lines over two sessions: 180 consistent, 30 mixed, 41 inconsistent**. All 41 inconsistent lines belong to one contiguous first-ADS episode aimed at a fence: the see-through wire mesh renders background depth while its solid collider stops the reference raycast. This is an explained limit of the raycast reference, not a depth-source fault. Scenes with known collider/render mismatches (fences, foliage, nets) are excluded from the zero-inconsistent criterion.
+
+All later sessions had zero inconsistent lines across ADS entries and full zoom sweeps (fov 4.42-26.5). `matchTop` was 0.7-1.0 versus `matchFlipped` about 0.1-0.4, confirming non-flipped row mapping. The first probe on the optic attach frame saw empty depth (error about 2800x), which fails open. The optic target stays 1024x1024 regardless of screen resolution, so a resolution-change criterion is not applicable.
+
+**Correctness 3: RESOLVED**, with the fence episode retained as an explained exception. This does not resolve Correctness 1–2 or the remaining optic visual-validation gaps.
+
+### Matched A/D whole-frame result
+
+Capture `runtime-20261030-104135`, under the stationary benchmark conditions above:
+
+- Frame time p50: **A 12.33 ms → D 8.77 ms**, delta **-3.56 ms**, with 90% bootstrap interval **[-3.64,-3.50]** over **4 adjacent arm pairs**.
+- Draw calls: about **5800 → 2630**.
+- D RuntimeMetrics restore+hideApply per frame: **p50 0.014 ms, p99 0.035 ms, max 0.135 ms**; **3615 hides** applied over the D arms.
+
+These measurements make Perf 1 **NO-GO**: apply p99 is far below the 0.5 ms gate, setters have 0% of native samples, and the `shadowCastingMode` direct-write candidate is refuted by layout.
+
+### Native profile and remaining verdicts
+
+WPR CPU sampling covered **all 8 eligible arms**, main thread id **11024**. The following values are **main-thread milliseconds per second**, not per-frame costs or frame savings. D renders about 112 fps versus A about 80 fps, so per-second totals rise in D; its main thread is about 99% busy.
+
+| Bucket | A ms/s | D ms/s | D main-thread share |
+|---|---|---|---|
+| Total busy | 831 | 992 | about 99% busy |
+| LOD | 62.4 | 89.0 | 8.97% |
+| Culling | 62.1 | 74.2 | 7.47% |
+| LightSetup (`CullLights`) | 32.0 | 37.5 | 3.78% |
+| SceneVisibility | 15.4 | 21.1 | 2.13% |
+| RendererSetters | 0 | 0 | 0% |
+
+Per-frame sampled attribution:
+
+| Function | A ms/frame | D ms/frame |
+|---|---|---|
+| `LODGroupManager::CalculateLODMask` | 0.39 | 0.38 |
+| `CalculateLODMasks` own time | 0.34 | 0.36 |
+| `CullLights` | 0.25 | 0.19 |
+| `SceneAfterCullingOutputReady` | 0.19 | 0.19 |
+
+Hi-Z currently saves no LOD selection work per frame. Inclusive buckets overlap and must not be summed; the exclusive phase/category breakdown below supersedes the earlier inference that most main-thread time was unnamed managed code.
+
+- **Perf 2: blocked**, P2 partial.
+- **Perf 3: profiled LOD saving of about −0.24 ms/frame, but no frame-time benefit** in a same-session on/off check. See the forced-LOD result below. The setting was default off. The feature was removed on 2026-10-30 and is archived in [`docs/removed/forced-lod-skip.patch`](removed/forced-lod-skip.patch), with a revisit record in [`docs/history.md`](history.md#forced-lod-skip-experiment-2026-10-30-removed). Follow-up experiment `DisableHiddenLodGroups` (disable instead of force): one same-session run showed main-thread LOD inclusive −0.82 ms/frame and mean frame −0.25 ms (−3.4%) in a GPU-bound session; after the user's visual check reported no issues, the default was switched on 2026-10-31.
+- **Perf 4: parked**. Both functions clear 2%, but these are whole-function buckets; native patching targets about 0.19 ms/frame each, not the per-second totals above.
+- **Perf 5: done**. Correctness 1–2 remain blocked.
+
+### Main-thread breakdown (2026-10-30)
+
+Full analysis and per-arm outputs: [`artifacts/main-thread-breakdown/summary.md`](../artifacts/main-thread-breakdown/summary.md). These are **sampled main-thread ms/frame**, not inclusive stack totals or whole-frame latency: every sample belongs to exactly one phase and one leaf category, and rounded cells may not sum exactly.
+
+Capture calibration: pooled `ftc.etl` A1–A4 measures **10.423 ms/frame**, D1–D4 **8.883 ms/frame**; benchmark rates are **79.718 FPS A / 111.693 FPS D** (about **12.544 / 8.953 ms/frame**). The sampling-only `ftc3.etl` clean A1–A2 cross-check measures **9.159 ms/frame** at **84.122 FPS**. Its D arms are excluded because experimental LOD forcing was active. These historical captures differ from the current-session observations of approximately **7 ms D / 8.8 ms A**; **do not rescale** capture results to those timings.
+
+Pooled `ftc.etl` D phase × leaf category, in sampled main-thread ms/frame:
+
+| Phase | Total | Managed JIT | Unity native | Mono runtime | Kernel/wait | Driver | Other |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Rendering / culling | 4.467 | 0.223 | 3.156 | 0.105 | 0.688 | 0.010 | 0.285 |
+| Script Update | 0.972 | 0.559 | 0.230 | 0.083 | 0.093 | 0.000 | 0.007 |
+| Script LateUpdate | 0.703 | 0.238 | 0.224 | 0.049 | 0.176 | 0.000 | 0.016 |
+| GC | 0.652 | 0.000 | 0.000 | 0.626 | 0.026 | 0.000 | 0.000 |
+| Navigation / AI | 0.586 | 0.001 | 0.585 | 0.000 | 0.000 | 0.000 | 0.000 |
+| UI / Canvas | 0.351 | 0.027 | 0.257 | 0.010 | 0.051 | 0.000 | 0.006 |
+| Animation | 0.292 | 0.007 | 0.118 | 0.002 | 0.111 | 0.000 | 0.054 |
+| Particles | 0.277 | 0.000 | 0.164 | 0.000 | 0.108 | 0.000 | 0.005 |
+| FixedUpdate / physics | 0.171 | 0.008 | 0.088 | 0.003 | 0.064 | 0.000 | 0.008 |
+| Director / PreLateUpdate | 0.141 | 0.000 | 0.052 | 0.000 | 0.044 | 0.000 | 0.045 |
+| unattributed | 0.118 | 0.010 | 0.016 | 0.005 | 0.062 | 0.000 | 0.024 |
+| Coroutines | 0.083 | 0.032 | 0.033 | 0.014 | 0.001 | 0.000 | 0.002 |
+| Audio | 0.057 | 0.000 | 0.056 | 0.000 | 0.001 | 0.000 | 0.000 |
+| Input | 0.007 | 0.002 | 0.002 | 0.001 | 0.002 | 0.000 | 0.001 |
+| Presentation / frame end | 0.005 | 0.000 | 0.003 | 0.000 | 0.001 | 0.000 | 0.000 |
+| Time / frame pacing | 0.002 | 0.000 | 0.001 | 0.000 | 0.000 | 0.000 | 0.001 |
+| **Total** | **8.883** | **1.107** | **4.986** | **0.899** | **1.428** | **0.010** | **0.453** |
+
+Rendering/culling accounts for **0.973 of the 1.540 ms/frame A→D sampled-main reduction**. Orthogonal leaf-category totals in D are **4.986 Unity native, 1.107 module-less/JIT, 0.899 Mono runtime, 1.428 kernel/wait, 0.010 graphics driver and 0.453 other modules ms/frame**. A stationary camera with no bots still runs navigation obstacles (`NavMeshManager::UpdateNavMeshObstacles`), UI, particles, animation, GC, coroutines, managed game scripts and native render setup.
+
+The top named native leaves in D are `LODGroupManager::CalculateLODMask` and `LODGroupManager::CalculateLODMasks`, together **0.746 ms/frame D versus 0.727 A**, followed by `RendererScene::SceneAfterCullingOutputReady` (**0.189 D**), `CullLights` (**0.188 D**) and `ujob_wait_for` (**0.167 D / 0.236 A**). These are exclusive leaf costs: LOD-mask computation has not disappeared in D, and inclusive ancestors must not be added to these totals.
+
+Caveats:
+
+- **Kernel/wait is on-CPU sampled execution, not blocked/asleep duration.** It includes kernel-module leaves and named wait/synchronization helpers, plus interrupts, scheduling, signalling and ETW stack collection. The built-in CPU profile visibly samples `EtwpTraceStackWalk`, `EtwpExpandedStackWalk`, `RtlpWalkFrameChain` and `RtlpLookupFunctionEntryForStackWalks`: tracing overhead, not gameplay optimization opportunities. Kernel/wait is **1.527 ms/frame (14.65%) A / 1.428 (16.08%) D** in ftc versus **0.510 (5.56%)** in sampling-only clean A. Tracing overhead and run conditions differ; clean A and ftc D are not a controlled pair. Invalid CLR-event warnings occurred, CPU processing completed, and `AllowLostEvents=true` establishes neither losslessness nor confidence intervals.
+- Busy polling in `ujob_wait_for` or `RtlQueryPerformanceCounter` is not automatically classified as kernel/wait. Inclusive `ujob_wait_for` includes work executed while waiting, not pure wait duration. Most Other time is non-wait ntdll work (**0.410 ms/frame D**). Off-CPU sleeps, GPU/present latency and render-thread time are outside this partition.
+- `managed-jit` is a **module-less present leaf proxy**, not proof of a C# method or ownership; dynamic thunks/unmapped code can share it. Empty stacks are `other:unknown`. Managed method naming requires the **JIT resolver workflow (in progress; see [development.md](development.md))**, using the same still-live captured process and raid/domain; another game launch cannot resolve old JIT addresses. Naming is **leaf/exclusive only; no inclusive managed stacks**, using sampled instruction pointers without a reflection bridge.
+- GC includes collector and barrier/dirty-helper work, not a stop-the-world duration measurement. Mono runtime work remains in its known script/render phase unless a deeper GC helper matches; Unity render-buffer garbage collection is not managed GC.
+- Phases use the innermost matching symbol (first configured regex wins a same-frame tie), not exact Unity Profiler marker boundaries. Remaining unattributed time is **0.146 ms (1.40%) A / 0.118 (1.33%) D** in ftc and **0.084 ms (0.91%)** in clean A; no generic PlayerLoop catch-all hides missing/truncated stacks or unnamed callbacks.
+- This evidence does not name EFT C# methods, assign unnamed managed work to this plugin, or verify the current executable in game. Per-frame denominators use eligible post-warm-up benchmark frames; pooled values sum sample weights and frames rather than averaging arm means.
+
+### Forced LOD skip result (perf 3)
+
+Three Streets runs at nearly the same pose (within about 1.6 m and a few degrees of yaw), each in a separate session. Run 1 used the built-in `CPU` profile, 2 repeats, forcing off. Runs 2 and 3 used `cpu-sampling.wprp`, `MatchedRepeats=1` and `ForceHiddenLodGroups=True`. Run 2 used registry-only eligibility; run 3 added shadow-proxy eligibility. Main-thread cost per frame:
+
+| Function | Run 1 A | Run 1 D (off) | Run 2 A | Run 2 D (39k forced) | Run 3 A | Run 3 D (117k forced) |
+|---|---|---|---|---|---|---|
+| `LODGroupManager::CalculateLODMask` | 0.388 | 0.384 | 0.389 | 0.306 | 0.370 | 0.141 |
+| `LODGroupManager::CalculateLODMasks` own time | 0.339 | 0.361 | 0.352 | 0.466 | 0.367 | 0.357 |
+| `LODGroupManager::CalculateLODMasks` inclusive | 0.727 | 0.746 | 0.741 | 0.772 | 0.737 | 0.498 |
+| `Camera::PrepareLODCullingData` inclusive | 0.784 | 0.798 | 0.777 | 0.798 | 0.773 | 0.528 |
+
+- **Run 2:** about 39,200 groups were forced at D1 entry; about 88,000 of about 125,000 tracked groups were ineligible. Churn was about 160 applies and 160 releases per arm, with no audit releases.
+- **Ineligibility cause:** a Streets census (2026-10-29) traced it almost entirely to `ShadowsOnly` proxies that `ShadowLods.cs` already manages. 93,706 of 145,313 groups were blocked only by such proxies. In 86,252 of those, every colour member and every proxy was already hidden.
+- **Run 3:** after counting suppressed proxies as hidden members, about 116,700 groups were forced at D1 entry, with about 8,500 ineligible. Churn was about 550 applies and 550 releases per arm, with no audit releases.
+- **What the runs show:** run 3's loop own time matches its A arm and run 1 (0.357 vs 0.367/0.361 ms). Run 2's loop increase therefore did not recur, and its cause is unknown. Run 3's per-group work fell by 0.23 ms/frame, giving about −0.24 ms/frame of LOD selection against both run 3's A arm and run 1's D arm.
+- **Limits:** the evidence is one session with two arm pairs. A arms agree across runs (0.727–0.741 ms inclusive), but the D-versus-off comparison crosses sessions. A/D frame-time deltas are not compared across runs. The D-entry burst of about 116,700 `ForceLOD` calls is budgeted, but its frame-time cost during warm-up was not measured. A same-session D on/off comparison is still needed before changing the default.
+- **Same-session on/off check.**
+  - **Setup:** two matched benchmarks at the same pose (within millimetres) in one session: `runtime-20261030-122217` with forcing off and `runtime-20261030-122409` with forcing on. Each used 15 s arms, 5 s warm-up and one repeat, giving about 2,600 measured D frames and 1,700 A frames per run. About 116,000 groups were forced during the "on" D arms; they were released at the A transitions.
+  - **D arms (off → on):** frame time p50 7.562 → 7.574 ms, mean 7.712 → 7.681 ms. Main-thread busy p50 7.110 → 6.972 ms. Render-thread p50 3.748 → 3.790 ms. Draw calls unchanged (about 2,650). `waitForPresentMs` p50 0.
+  - **A arms (no forcing in either run):** frame p50 11.432 → 11.360 ms, main-thread busy p50 8.845 → 8.702 ms.
+  - **Finding:** the main-thread reduction in D (−0.14 ms) matches the drift in A (−0.14 ms), so no forcing-specific main-thread or frame-time effect is visible. Frame time p50 did not change.
+  - **Possible explanation (not measured):** the main thread may be waiting on jobs or the render thread, so the LOD time saved could be absorbed elsewhere.
+  - **Verdict:** at this pose, the profiled LOD saving produced no measurable frame-time benefit. The setting stays default off.
+
+### Disabled LOD groups follow-up (perf 3)
+
+Native analysis (`artifacts/native-layout/lod-investigation.md`) found that `ForceLOD` still leaves the `CalculateLODMasks` parent-loop visit and, for perspective cameras, the group distance and square root computed before the forced-byte early return; its measured saving was only the inner early-out. Disabling a group swap-removes its slot (`RemoveLODGroup` `0x4FD550`, count decrement `0x4FD748`), motivating the opt-in `[Experiments] DisableHiddenLodGroups` ([architecture](architecture.md#disabled-lod-groups-experimental)).
+
+**Same-session on/off (2026-10-31).** Both captures in D, one session, hand-walked Streets path in an empty raid at 3840x2160; the user reports being GPU-bound (~90%+ GPU usage). On: `runtime-20261031-012807-3735771` (8,661 frames, about 71 s). Off: `runtime-20261031-013016-0686251` (8,437 frames, about 71 s). The paths were matched only approximately by hand (start 0.45 m apart). One WPR capture, `ftc9.etl`, spans both; analysis in `artifacts/native-profile-ftc9/`.
+
+| Main-thread native (ms/frame) | Off | On |
+| --- | --- | --- |
+| `Camera::PrepareLODCullingData` inclusive | 1.13 | 0.31 |
+| `LODGroupManager::CalculateLODMask` exclusive | 0.72 | 0.19 |
+| `LODGroupManager::CalculateLODMasks` exclusive | 0.49 | 0.11 |
+
+Toggle natives (`RemoveLODGroup`, `RegisterCachedRenderers`, `UpdateLODGroupParameters`, `ClearCachedRenderers`) were each under 0.002 ms/frame.
+
+| Frame (ms) | Off | On |
+| --- | --- | --- |
+| mean | 7.43 | 7.18 (−3.4%) |
+| p50 | 7.31 | 7.11 |
+| p99 | 9.27 | 8.69 |
+
+Main-thread busy cycles fell about 9% (about 0.6 ms/frame); render and job threads were about unchanged; draw calls were unchanged. Because the user is GPU-bound, the frame gain is smaller than the main-thread gain.
+
+**Churn (on capture):** 17,892 applies and 21,205 releases (at most 111 applies and 181 releases in one frame), 0 audit releases, 0 relinquishes. The on run had one 37 ms frame (main-thread CPU only about 11.7 ms of it); the off run's maximum was 12.4 ms. The cause is not attributed.
+
+**Limits:** a single session and hand-walked, approximately matched paths; one GPU-bound machine; no repeats. The default switch on 2026-10-31 rests on the user's visual check reporting no issues, not on a recorded repeat measurement.
+
+### Named managed methods (2026-10-30, `ftc4.etl`)
+
+**Setup and resolution:** a Streets matched benchmark (one repeat of 15 s arms) captured with `cpu-sampling.wprp`. JIT addresses were resolved in the same live raid with **Actions → Resolve JIT addresses**: 2,379 of 2,472 addresses mapped, covering 96.1% of module-less main-thread leaf weight. Names cover the leaf method only (exclusive time); there are no managed call stacks. In this run, sampled main-thread time was about **9.4 ms/frame in A1 and 7.7 ms/frame in D1**.
+
+**Top managed methods by exclusive main-thread time (A / D, ms/frame):**
+
+| Method | A | D |
+|---|---|---|
+| `EFT.Interactive.LampSystem:UpdateComponent` | 0.084 | 0.069 |
+| `ComponentSystem<T,TS>:Update` | 0.061 | 0.056 |
+| `FuckThisCulling.NativeCullingManager:ApplyMirror` (with `StepCore`: this plugin's native CullingManager state-mirror loop) | 0.038 | 0.043 |
+| `FuckThisCulling.NativeCullingManager:StepCore` | 0.029 | 0.028 |
+| Harmony-patched `AmbientLight:DrawAnalyticSourceOptimized` (another mod's patch) | 0.034 | 0.036 |
+| `EFT.Interactive.LampController:ManualUpdate` | 0.019 | 0.023 |
+| `EFT.EnvironmentEffect.TriggerGroup:Check` | 0.018 | 0.019 |
+| `AreaLight:PreCull` | 0.021 | 0.013 |
+
+**Full breakdown:** pooled A/D sampled main-thread totals are **9.3237 / 7.7744 ms/frame** (1,672 / 2,505 measured frames). Covering 50% / 80% / 90% of all main-thread time takes **30 / 227 / 584 leaf rows in A** and **32 / 263 / 674 in D**; D has 2,209 distinct leaf rows, with 2.3592 ms/frame (30.35%) below 0.01 ms/frame each. Below PlayerLoop/dispatch, the largest inclusive branches are PlayerRender **5.2315 / 4.2086**, Script Update **1.2879 / 1.0889**, Script LateUpdate **1.0775 / 0.9522**, and navigation **0.6927 / 0.5739 ms/frame** (A / D). These branches include native/runtime/callback work, not only managed leaves. Unity native leaf time totals **5.9470 / 4.8104 ms/frame**, including rendering/culling **3.9660 / 3.1323** and navigation **0.6928 / 0.5751**.
+
+See `artifacts/main-thread-breakdown/ftc4-full/breakdown.md` for reconciliation, coverage and the native-by-phase partition; `leaf-all.csv`, `calltree.{md,csv}` and `phase-top.md` in that directory retain the complete leaf list, inclusive tree and per-phase top 25 plus remainders. The earlier named-leaf tables remain in `artifacts/main-thread-breakdown/ftc4-named/managed-methods.{csv,md}`. Generate the full report with `--full-breakdown --phases tests/analysis/NativeProfile/phases.json --benchmark <runtime.csv>` and optional `--jit-symbols <symbols.tsv>`; unresolved managed leaves remain explicitly unnamed.
+
+
+
+## Draw-call A/D results and census deltas (2026-10-29)
+
+Moved from `docs/draw-call-investigation.md`. Measured per-row observations, not a general performance guarantee.
+
+## In-game matched A/D results (2026-10-29)
+
+Matched **Matched A/D benchmark** runs (arm order A1,D1,D2,A2,A3,D3,D4,A4; 30 s arms with 5 s warm-up unless stated; warm-up rows excluded) analysed with `CompareBenchmark.py`. Values are pooled per-frame medians per mode. In every run all four adjacent A/D pairs agreed in direction; 90% bootstrap intervals of the D−A median were at most about 0.6 ms wide for frame time and about 1.1 ms wide for whole-process CPU. CPU times are busy cycles from `QueryThreadCycleTime`/`QueryProcessCycleTime` converted at the nominal 4.2 GHz TSC: not wall time; the main thread includes plugin overhead; whole-process sums all threads (job workers, driver, other plugins) and is not frame time. Machine: RTX 4090, 32 logical processors, 3840×2160 output, 2560×1440 internal, unscoped FPS view unless stated. Each row is one pose in one session; poses and settings differ between rows, so compare A with D within a row, not rows with each other.
+
+| Map, D configuration | Draw calls A→D | SetPass A→D | Main thread ms A→D | Render thread ms A→D | Job workers ms A→D | Whole process ms A→D | Frame ms A→D (p99) |
+|---|---|---|---|---|---|---|---|
+| Customs, `DepthBias=1E-08`, no cap, 60 s arms | 6,423→2,935 | 2,768→1,575 | 5.49→4.62 | 5.46→4.27 | 12.89→9.35 | 28.98→23.38 (−19%) | 7.62→7.08 (11.43→7.79) |
+| Customs, `DepthBiasMaxMetres=0.5` | 6,397→2,947 | 2,733→1,583 | 5.73→4.77 | 5.58→4.52 | 13.25→9.56 | 29.87→23.98 (−20%) | 7.78→7.08 (11.75→8.38) |
+| Customs, cap + `OrientedBounds` (overlay and GPU timestamps on in both arms) | 6,456→2,902 | 2,819→1,608 | 5.89→4.86 | 5.66→4.37 | 13.51→9.33 | 30.32→23.63 (−22%) | 7.96→7.05 (12.28→7.85) |
+| Customs, cap + oriented + `DecalVisibleSharePercent=100` | 6,429→2,532 | 2,786→1,534 | 5.77→4.78 | 5.68→4.44 | 13.04→9.10 | 29.81→23.50 (−21%) | 8.09→7.50 (11.68→8.14) |
+| Streets, cap + oriented + decals 50%, `QueryCadence=EveryFrame` | 5,492→2,535 | 4,078→1,807 | 8.69→7.52 | 7.52→3.66 | 19.23→12.34 | 43.15→27.67 (−36%) | 10.86→7.72 (14.27→10.14) |
+
+- **Customs is GPU-bound in D:** the render thread is busy about 4.4 ms of a 7.5 ms frame and waits about 1.2 ms for present, so most of the ~6 ms whole-process CPU saving becomes idle time; frame time improves 0.5–0.9 ms, mostly in the tail (p99 −3.5 to −4.4 ms).
+- **Streets is CPU-bound in D:** wait-for-present drops from 1.78 ms in A to ≈0 in D and the main thread is busy 7.5 of 7.7 ms; frame time improves 3.14 ms (−29%). PC never culls Streets' forward-rendered windows; D's census at that pose set 8,649 instead of 15,523 window renderers to draw (estimated window draws 985→81), and about 40% of D's extra hides beyond PC there came from the approximate tiny-detail policies (`MaximumBoundsDiameterPixels=16`).
+- **Earlier scoped Customs run** (35° FOV, before thread-cycle recording): draw calls 6,817→6,146, SetPass 3,360→2,799, frame 9.12→9.09 ms; GPU-bound, CPU not measurable then.
+
+### Census deltas per change (same session and pose, D only)
+
+| Change | Effect at one unscoped Customs pose |
+|---|---|
+| `DepthBiasMaxMetres` 0 → 0.5 | 444 more renderers hidden (median 204 m, 2 under 50 m), 12 newly drawn; estimated draws 3,967→3,311 (−17%) |
+| `OrientedBounds` off → on | 99 more hidden (median 300 m), 6 newly drawn; estimated draws 3,324→3,199 (−3.8%); 154,355 oriented / 18,891 fallback boxes |
+| Sub-box occlusion (removed) | estimated draws 3,171→3,130 (−1.3%); not worth the GPU and compile cost |
+| General visible-share 5% (removed) | net loss: 71 large occluders hidden exposed 575 objects behind them; estimated draws 3,341→3,902 (+17%) |
+| `DecalVisibleSharePercent` 0 → 50 | 185 more decals hidden (median 343 m), 8 newly drawn (snapshot noise); estimated draws 3,207→3,003 (−6.4%); no visible difference reported |
+
+With every strict-proof change applied, about 180 far static renderers that PC hides remain drawn in D at that pose; an every-frame census showed them consumed as genuinely visible (state 0) through gaps in railings, foliage and vehicles.
+
+## Fixture run records (moved from development.md)
+
+The historical 0.1.36 pre-migration baseline ran 33 retained fixtures successfully, had one stale identity assertion failure (`StagedRuntimeGpuFixture`), and could not run nine retained fixtures under its no-Play/no-asset-mutation policy. The old CSV-column fixture, old fixed-bounds audit fixture and installed-0.1.20 comparison are not active regressions. Do not alter current runtime behavior to satisfy those stale contracts.
+
+Migration verification of 0.2.0 (Editor fixtures, paused Edit mode, 2026-10-28): all 34 `safe` fixtures PASS (including `StagedRuntimeGpuFixture`, which now reaches its GPU checks) and all 5 `asset` fixtures PASS. `RuntimeMetricsEngineFixture -Baseline <0.1.36 TarkovHiZCulling.dll>` PASS, i.e. identical culling outcome traces between the research 0.1.36 image and 0.2.0. The 4 `playmode` fixtures were not run (they need an Editor-hosted raid with a native `CullingManager`). None of this is live in-game validation.
+
+LOD-group ownership and retained unclaimed details (2026-10-29): all 38 `safe` fixtures PASS in paused Edit mode; all 4 `playmode` fixtures PASS in an Editor-hosted Customs raid (SPT backend, native `CullingManager`, no bots). In that raid D retained 459 unclaimed desired-hidden details (`fail-open=none`) and the A transition restored all 459 baselines with zero flag mismatches. The reconstructed Customs raid had no `AutocullLODGroupCell` entries, so positive LOD-group ownership is covered only by `PcLodGroupOwnershipFixture`, not by a native raid. `asset` fixtures (including `ColdRecoveryFixture`) were not rerun. None of this is live in-game validation.
+
+0.4.0 cleanup (2026-11-02): baseline `6376821` ran all 52 `safe` fixtures PASS in paused Edit mode. After the 0.4.0 code cleanup (staged/ranged, CPU change-detection, ShadowExperiment and OpticDepthProbe fixtures removed) all 48 `safe` fixtures PASS and the unit harness reports `UNIT_TESTS_PASS`. All 4 `playmode` fixtures PASS in an Editor-hosted Customs raid (no bots); `PcLightChunkedFixture` passed after correcting its unvisited-component index for EFT's reverse disable walk (the check added on 2026-10-30 had not run in a raid before). The real `Plugin.Awake` against a seeded cfg removed every listed obsolete key, reset `KeepAllResearchGeometryVisible` to false, wrote `OffscreenBehindHides = true` for a cfg without that key, and listed categories `1.`–`6.`, `9.` in order. `asset` fixtures were not run. None of this is live in-game validation.

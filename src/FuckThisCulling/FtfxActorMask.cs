@@ -15,7 +15,8 @@ namespace FuckThisCulling
     // The texture is never written, resized or released here. Any layout mismatch or exception disables the bridge for this engine (fail open to our own pass).
     internal sealed class FtfxActorMask
     {
-        const string PluginGuid="com.rootdarkarchon.fuckthesefx";
+        // Also the target of Plugin's soft BepInDependency; must match FuckTheseFX's Plugin.Guid.
+        internal const string PluginGuid="com.rootdarkarchon.fuckthesefx";
         const BindingFlags Members=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
         const int ResolveIntervalFrames=120;
         readonly Camera camera;

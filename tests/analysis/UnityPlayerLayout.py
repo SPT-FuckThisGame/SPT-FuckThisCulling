@@ -1,6 +1,6 @@
 """Read-only UnityPlayer PDB/disassembly evidence; Python 3 standard library only.
 
-Run on Windows x64 with --spt (or SPT_INSTALL_PATH). Raw outputs are gitignored.
+Run on Windows x64 with --spt (or TARKOV_SPT_INSTALL). Raw outputs are gitignored.
 Use repeatable --function with exact symbols.csv names to follow callee chains.
 """
 import argparse
@@ -217,14 +217,14 @@ def write_csv(path, fields, rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--spt', default=os.environ.get('SPT_INSTALL_PATH'))
+    parser.add_argument('--spt', default=os.environ.get('TARKOV_SPT_INSTALL'))
     parser.add_argument('--out', type=pathlib.Path, default=ROOT / 'artifacts/native-layout')
     parser.add_argument('--patterns', type=pathlib.Path, default=ROOT / 'tests/analysis/unityplayer-symbols.json')
     parser.add_argument('--rva', action='append', type=lambda value: int(value, 0))
     parser.add_argument('--function', action='append', default=[], help='exact name from symbols.csv; repeatable')
     args = parser.parse_args()
     if not args.spt:
-        parser.error('--spt or SPT_INSTALL_PATH is required')
+        parser.error('--spt or TARKOV_SPT_INSTALL is required')
     if os.name != 'nt' or ctypes.sizeof(ctypes.c_void_p) != 8:
         parser.error('Windows x64 Python is required')
     dll = pathlib.Path(args.spt).resolve() / 'UnityPlayer.dll'

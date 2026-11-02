@@ -10,6 +10,7 @@ using UnityEngine.Rendering.PostProcessing;
 using EFT.Interactive;
 using UnityEngine;
 using UnityEngine.Rendering;
+using static FuckThisCulling.DiagnosticFormat;
 
 namespace FuckThisCulling
 {
@@ -27,13 +28,11 @@ namespace FuckThisCulling
         static string CensusPolicyText(Plugin host,bool comparable)
         {
             var b=new StringBuilder();
-            foreach(var field in typeof(Plugin).GetFields(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic).OrderBy(f=>f.Name,StringComparer.Ordinal))
+            foreach(var entry in ConfigDump.Entries)
             {
-                if(!field.FieldType.IsGenericType||field.FieldType.GetGenericTypeDefinition()!=typeof(BepInEx.Configuration.ConfigEntry<>))continue;
                 // Mode and UI-only entries are provenance, not matched rendering policy.
-                if(comparable&&(field.Name=="hiZSetting"||field.Name=="Mode"||field.Name=="Status"||field.Name=="Actions"))continue;
-                var config=field.GetValue(host);var value=config==null?null:field.FieldType.GetProperty("Value").GetValue(config,null);
-                b.Append(field.Name).Append('=').Append(Convert.ToString(value,CultureInfo.InvariantCulture)).Append(';');
+                if(comparable&&(entry.Name=="hiZSetting"||entry.Name=="Mode"||entry.Name=="Status"||entry.Name=="Actions"))continue;
+                b.Append(entry.Name).Append('=').Append(entry.Read(host)).Append(';');
             }
             Camera gameplay;
             if(!host.TryPreparationCamera(out gameplay))gameplay=host.MeasurementCamera;
@@ -64,7 +63,7 @@ namespace FuckThisCulling
                         if(info!=null)text.Append(fieldName).Append('=').Append(Convert.ToString(info.GetValue(value),CultureInfo.InvariantCulture)).Append(';');
                     }
                 }
-                if(component is PostProcessLayer layer)text.Append("jitterSpread=").Append(F(layer.temporalAntialiasing.jitterSpread)).Append(';');
+                if(component is PostProcessLayer layer)text.Append("jitterSpread=").Append(R(layer.temporalAntialiasing.jitterSpread)).Append(';');
             }
             return text.ToString();
         }
@@ -73,7 +72,7 @@ namespace FuckThisCulling
         {
             var names=new List<string>();for(;t!=null;t=t.parent)names.Add(t.name);names.Reverse();return string.Join("/",names);
         }
-        static string CensusMatrix(Matrix4x4 m)=>Csv(string.Join(";",Enumerable.Range(0,16).Select(i=>F(m[i]))));
+        static string CensusMatrix(Matrix4x4 m)=>Csv(string.Join(";",Enumerable.Range(0,16).Select(i=>R(m[i]))));
         static string VisibleReasonSummary(int reasonZero,int[] counts)
         {
             var text=new StringBuilder("0:"+reasonZero);
@@ -232,7 +231,7 @@ namespace FuckThisCulling
             string mode=hasEngine?"D":"A";
             try
             {
-                string directory=Path.Combine(host.Directory,"captures","census-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff",CultureInfo.InvariantCulture)+"-"+Guid.NewGuid().ToString("N").Substring(0,8));
+                string directory=Path.Combine(ModPaths.EnsureCaptures(),"census-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff",CultureInfo.InvariantCulture)+"-"+Guid.NewGuid().ToString("N").Substring(0,8));
                 Directory.CreateDirectory(directory);
                 var switcherChildren=new HashSet<Renderer>();
                 foreach(var group in pc.ShadowGroups)if(group.SwitcherChildren){switcherChildren.UnionWith(group.Details);switcherChildren.UnionWith(group.Shadows);}
@@ -339,7 +338,7 @@ namespace FuckThisCulling
                                 if(!lodGroupBlocks.TryGetValue(lodGroup,out lodGroupBlock))lodGroupBlocks[lodGroup]=lodGroupBlock=engine.CensusLodGroup(lodGroup);
                             }
                         }
-                        writer.WriteLine(string.Join(",",renderer.GetInstanceID(),Csv(renderer.gameObject.scene.path.Length>0?renderer.gameObject.scene.path:renderer.gameObject.scene.name),Csv(CensusHierarchyPath(renderer.transform)),Csv(renderer.GetType().FullName),renderer.gameObject.layer,Csv(LayerMask.LayerToName(renderer.gameObject.layer)),renderer.gameObject.activeSelf?1:0,renderer.gameObject.activeInHierarchy?1:0,renderer.enabled?1:0,renderer.forceRenderingOff?1:0,Csv(renderer.shadowCastingMode.ToString()),renderer.isVisible?1:0,F(b.center.x),F(b.center.y),F(b.center.z),F(b.extents.x),F(b.extents.y),F(b.extents.z),F(b.extents.magnitude*2),F(Vector3.Distance(query.position,b.center)),Csv(frustum),Csv(role),index,e==null?-1:e.kind,e==null?-1:e.dynamic?1:0,Csv(eligibility),raw,state,reason,registered?(e.desired?1:0):-1,registered?(e.waiting?1:0):-1,registered?(e.admitted?1:0):-1,registered?(e.pending?1:0):-1,registered?(e.owned?1:0):-1,Csv(registered?e.appliedShadow.ToString():hasEngine?"unavailable":"-1"),registered&&engine.deltaCache!=null?(engine.deltaCache.CensusTinyHoleHeld(index)?1:0):-1,colour?1:0,shadow?1:0,Csv(category),materialSlots,renderer.isPartOfStaticBatch?1:0,Csv(lod),liveParticles,draws,mode,Csv(shaderBucket),Csv(shaders),instanced?1:0,renderQueue,lodGroup==null?-1:lodGroup.GetInstanceID(),membership==null?-1:membership.Item2,lodGroup==null?-1:lodGroup.enabled?1:0,cellVisible,hasBox?F(box.extent.x):"-1",hasBox?F(box.extent.y):"-1",hasBox?F(box.extent.z):"-1",hasBox?F(box.extent.magnitude*2):"-1",hasBox?(long)box.valid:-1,hasBox?(long)box.tag:-1,Csv(pc.CensusHandoffOutcome(renderer)),registered&&e.waiting?e.confirmationDeadline-engine.confirmationClock:-1,registered&&(e.waiting||e.admitted||e.pending)&&e.censusProofStartFrame>=0?Time.frameCount-e.censusProofStartFrame:-1,oriented,decal,Csv(lodMemberBlock),Csv(lodGroupBlock)));
+                        writer.WriteLine(string.Join(",",renderer.GetInstanceID(),Csv(renderer.gameObject.scene.path.Length>0?renderer.gameObject.scene.path:renderer.gameObject.scene.name),Csv(CensusHierarchyPath(renderer.transform)),Csv(renderer.GetType().FullName),renderer.gameObject.layer,Csv(LayerMask.LayerToName(renderer.gameObject.layer)),renderer.gameObject.activeSelf?1:0,renderer.gameObject.activeInHierarchy?1:0,renderer.enabled?1:0,renderer.forceRenderingOff?1:0,Csv(renderer.shadowCastingMode.ToString()),renderer.isVisible?1:0,R(b.center.x),R(b.center.y),R(b.center.z),R(b.extents.x),R(b.extents.y),R(b.extents.z),R(b.extents.magnitude*2),R(Vector3.Distance(query.position,b.center)),Csv(frustum),Csv(role),index,e==null?-1:e.kind,e==null?-1:e.dynamic?1:0,Csv(eligibility),raw,state,reason,registered?(e.desired?1:0):-1,registered?(e.waiting?1:0):-1,registered?(e.admitted?1:0):-1,registered?(e.pending?1:0):-1,registered?(e.owned?1:0):-1,Csv(registered?e.appliedShadow.ToString():hasEngine?"unavailable":"-1"),registered&&engine.deltaCache!=null?(engine.deltaCache.CensusTinyHoleHeld(index)?1:0):-1,colour?1:0,shadow?1:0,Csv(category),materialSlots,renderer.isPartOfStaticBatch?1:0,Csv(lod),liveParticles,draws,mode,Csv(shaderBucket),Csv(shaders),instanced?1:0,renderQueue,lodGroup==null?-1:lodGroup.GetInstanceID(),membership==null?-1:membership.Item2,lodGroup==null?-1:lodGroup.enabled?1:0,cellVisible,hasBox?R(box.extent.x):"-1",hasBox?R(box.extent.y):"-1",hasBox?R(box.extent.z):"-1",hasBox?R(box.extent.magnitude*2):"-1",hasBox?(long)box.valid:-1,hasBox?(long)box.tag:-1,Csv(pc.CensusHandoffOutcome(renderer)),registered&&e.waiting?e.confirmationDeadline-engine.confirmationClock:-1,registered&&(e.waiting||e.admitted||e.pending)&&e.censusProofStartFrame>=0?Time.frameCount-e.censusProofStartFrame:-1,oriented,decal,Csv(lodMemberBlock),Csv(lodGroupBlock)));
                     }
                 }
                 using(var writer=new StreamWriter(Path.Combine(directory,"shader_summary.csv"),false,Encoding.UTF8))
@@ -349,28 +348,25 @@ namespace FuckThisCulling
                 }
                 var summary=new StringBuilder("CULLING CENSUS: renderer-state evidence, NOT GPU draw counts. No renderer state is modified.\n");
                 summary.AppendLine("Policy="+CensusPolicy(host));
-                summary.AppendLine("Captured bounds policy: scale="+(hasEngine?F(engine.boxScale):"-1")+" generalPadding="+(hasEngine?F(engine.boxPadding):"-1")+" staticMeshPadding="+(hasEngine?F(engine.staticBoxPadding):"-1")+" depthBiasMaxMetres="+(hasEngine?F(engine.depthBiasMaxMetres):"-1"));
+                summary.AppendLine("Captured bounds policy: scale="+(hasEngine?R(engine.boxScale):"-1")+" generalPadding="+(hasEngine?R(engine.boxPadding):"-1")+" staticMeshPadding="+(hasEngine?R(engine.staticBoxPadding):"-1")+" depthBiasMaxMetres="+(hasEngine?R(engine.depthBiasMaxMetres):"-1"));
                 summary.AppendLine("oriented_boxes=enabled:"+(hasEngine&&engine.orientedBounds?1:0)+",oriented:"+orientedCount+",fallback:"+fallbackCount);
                 summary.AppendLine("decal_entries="+(hasEngine?decalCount:-1));
                 summary.AppendLine("Mode="+mode+" frozen="+(engine?.Frozen??false)+" queryToken="+query.token+" queryFrame="+query.frame+" queryAgeFrames="+(Time.frameCount-query.frame)+" captureFrame="+Time.frameCount+" renderers="+total);
                 summary.AppendLine("mode="+mode);
                 summary.AppendLine("session_id="+censusSessionId);
-                summary.AppendLine("query_interval="+(hasEngine?engine.queryInterval:-1));
-                summary.AppendLine("slice_index="+(hasEngine?query.sliceIndex:-1));
-                summary.AppendLine("slice_count="+(hasEngine?Math.Max(1,query.sliceCount):-1));
                 summary.AppendLine("optic_merged="+(hasEngine?(query.opticMerged?1:0):-1));
-                summary.AppendLine("camera_position="+F(query.position.x)+","+F(query.position.y)+","+F(query.position.z));
-                summary.AppendLine("camera_rotation="+F(query.rotation.x)+","+F(query.rotation.y)+","+F(query.rotation.z)+","+F(query.rotation.w));
-                summary.AppendLine("camera_fov="+(camera==null?"-1":F(2*Mathf.Atan(1/query.queryProjection.m11)*Mathf.Rad2Deg)));
+                summary.AppendLine("camera_position="+R(query.position.x)+","+R(query.position.y)+","+R(query.position.z));
+                summary.AppendLine("camera_rotation="+R(query.rotation.x)+","+R(query.rotation.y)+","+R(query.rotation.z)+","+R(query.rotation.w));
+                summary.AppendLine("camera_fov="+(camera==null?"-1":R(2*Mathf.Atan(1/query.queryProjection.m11)*Mathf.Rad2Deg)));
                 summary.AppendLine("camera_pixels="+(camera==null?"-1x-1":camera.pixelWidth+"x"+camera.pixelHeight));
                 summary.AppendLine("config_sha256="+CensusConfigSha256(host));
                 summary.AppendLine("pc_static_cells="+staticCells);
                 summary.AppendLine("instanced_groups=groups:"+instanceGroups.Count+",last_member_groups:"+instanceGroups.Values.Count(members=>members.Count(drawnInstanceMembers.Contains)==1));
-                summary.AppendLine("RawClassificationAvailable="+rawAvailable+"; raw values require matching source version and packet coverage. Staged N>1 packets cover one interleaved slice; other raw states are unavailable (-1), not visible. Native renderer-state census remains complete; use EveryFrame for a full raw-query census.");
+                summary.AppendLine("RawClassificationAvailable="+rawAvailable+"; raw values require matching source version and packet coverage; other raw states are unavailable (-1), not visible. Native renderer-state census remains complete.");
                 summary.AppendLine("DecalVisibleShareToleranceReason39="+decalVisibleShareToleranceCount+"; decal visible-share tolerance; matching consumed raw reason=39.");
                 summary.AppendLine("NearZoneReason40="+nearZoneCount+"; near zone; matching consumed raw reason=40.");
                 summary.AppendLine("VisibleReasons(state 0): "+VisibleReasonSummary(visibleReason0Count,visibleReasonCounts)+"; diagnostic why-visible reasons of the FPS evaluate path, matching consumed raw reason (state is unchanged; counts cover lanes with a matching raw packet only). 0 = state 0 without any diagnostic (EvaluateBox no longer emits it; unwritten/legacy packet bytes); 19 oriented projection rejected, fail-open before approximate refinements; 23 coarse Hi-Z test failed at level 0 and no refinement ran/concluded; 24 exact walk reached a nonoccluding level-0 cell (visibility proven at the finest source); 25 exact walk exhausted its 1024-cell read budget (inconclusive); 26 held-glimpse visible area beyond tolerance; 27 held-glimpse 1024-read cap (inconclusive); 28 decal visible share exceeded; 29 tiny-hole visible. The last stage that ran wins. Reason 40 (near zone, counted above) and optic ring reveal 34 are separate state-0 values.");
-                summary.AppendLine("BehindReasons48To55="+behindFarCount+" BehindReason56="+behindNearCount+" BehindHiddenEntries="+(engine?.BehindHiddenCount??-1)+" BehindQueued="+(engine?.BehindQueuedCount??-1)+"; off-screen behind classification (experiment): 48..55 far behind (bucket = 8*angle from directly behind/(180-cone half)), 56 behind within the keep-clear radius; matching consumed raw reason. Behind hides are renderer-state evidence of hiding WITHOUT occlusion proof.");
+                summary.AppendLine("BehindReasons48To55="+behindFarCount+" BehindReason56="+behindNearCount+" BehindHiddenEntries="+(engine?.BehindHiddenCount??-1)+" BehindQueued="+(engine?.BehindQueuedCount??-1)+"; off-screen behind classification: 48..55 far behind (bucket = 8*angle from directly behind/(180-cone half)), 56 behind within the keep-clear radius; matching consumed raw reason. Behind hides are renderer-state evidence of hiding WITHOUT occlusion proof.");
                 summary.AppendLine("SiblingShadowGroups="+(engine?.SiblingShadowGroups??-1)+" SiblingShadowProxies="+(engine?.SiblingShadowProxies??-1)+" SiblingShadowSuppressed="+(engine?.SiblingShadowSuppressed??-1));
                 summary.AppendLine("QueryPosition="+query.position.ToString("R",CultureInfo.InvariantCulture)+" QueryRotation="+query.rotation.ToString("R",CultureInfo.InvariantCulture));
                 summary.AppendLine("QueryVP="+CensusMatrix(query.censusQueryVP));

@@ -16,29 +16,21 @@ namespace FuckThisCulling
             public bool? IsAdvanced;
             public int Order;
         }
-        enum ControlAction { None, Freeze, Csv, Trace, Census, ShadowExperiment, MatchedBenchmark, ResolveJitAddresses }
+        enum ControlAction { None, Freeze, Csv, Trace, Census, MatchedBenchmark, ResolveJitAddresses }
         ConfigEntry<bool> hiZSetting;
         ConfigEntry<bool> debugSetting;
         bool previousDebug;
         bool coveragePolicyChanged;
         ControlAction pendingAction;
-        void BindControls()
-        {
-            hiZSetting=Config.Bind("Controls","EnableHiZCulling",true,SettingDescription(CullingCategory,"Enable HiZ culling",100,"Replace Perfect Culling geometry visibility with Hi-Z culling; this choice is saved and starts automatically once a raid has started. Ending the raid returns to vanilla visibility, and a runtime failure turns this setting off."));
-            Config.Bind("Controls","Status","",SettingDescription(CullingCategory,"Status",90,"Current Hi-Z state, depth mapping and latest action result. Check here when culling is waiting to start or an action fails.",drawer:_=>GUILayout.Label("Hi-Z culling: "+(SuppressionMode?"on":hiZSetting.Value?"enabled; waiting for a started raid":"off")+"\nDepth Y: "+(FlipDepthY.Value?"flipped (test)":"original")+"\n"+notice)));
-            Config.Bind("Controls","Actions","",SettingDescription(CullingCategory,"Actions",80,"Freeze or resume visibility, record frame timings, capture renderer changes, export a culling census or resolve captured JIT addresses. Buttons run once on the next game update; diagnostics add measurement overhead.",drawer:_=>DrawActionMenu()));
-            ShadowScope=Config.Bind("Controls","ShadowExperimentScope",ShadowExperimentScope.OutsideCameraFrustumAtClick,SettingDescription(CullingCategory,"Shadow experiment scope",75,"All suppresses every eligible ShadowsOnly caster; OutsideCameraFrustumAtClick snapshots only casters fully outside the FPS Camera frustum at the click. Scope changes apply on the next start. Visual-breaking upper-bound probe, vanilla mode A only."));
-        }
         void DrawActionMenu()
         {
             GUILayout.BeginVertical();
             if(GUILayout.Button(engine?.Frozen==true?"Resume Hi-Z evaluation":"Freeze current Hi-Z visibility"))pendingAction=ControlAction.Freeze;
-            if(GUILayout.Button(benchmark.Active?"Stop and save frame CSV":"Start frame CSV capture"))pendingAction=ControlAction.Csv;
-            if(GUILayout.Button(benchmark.MatchedActive?"Stop matched A/D benchmark":"Matched A/D benchmark"))pendingAction=ControlAction.MatchedBenchmark;
+            if(GUILayout.Button(benchmark?.Active==true?"Stop and save frame CSV":"Start frame CSV capture"))pendingAction=ControlAction.Csv;
+            if(GUILayout.Button(benchmark?.MatchedActive==true?"Stop matched A/D benchmark":"Matched A/D benchmark"))pendingAction=ControlAction.MatchedBenchmark;
             if(GUILayout.Button(engine?.TraceActive==true?"Save renderer trace now":"Capture renderer churn (128 queries)"))pendingAction=ControlAction.Trace;
             if(GUILayout.Button("Export culling census"))pendingAction=ControlAction.Census;
             if(GUILayout.Button("Resolve JIT addresses (diagnostic)"))pendingAction=ControlAction.ResolveJitAddresses;
-            if(GUILayout.Button(shadowExperiment?.Active==true?"Stop shadow experiment and restore casters":"Shadow experiment: suppress ShadowsOnly casters"))pendingAction=ControlAction.ShadowExperiment;
             GUILayout.EndVertical();
         }
         void SetDebugVisible(bool value)
@@ -69,17 +61,27 @@ namespace FuckThisCulling
             switch(action)
             {
                 case ControlAction.Freeze:Report(engine==null?"Freeze requires Hi-Z culling enabled":DebugVisible?"Turn off KeepAllResearchGeometryVisible before freezing suppression":engine.ToggleFreeze());break;
-                case ControlAction.Csv:benchmark.Toggle();break;
-                case ControlAction.MatchedBenchmark:benchmark.ToggleMatched();break;
+                case ControlAction.Csv:RunBenchmarkAction("Frame CSV capture",true);break;
+                case ControlAction.MatchedBenchmark:RunBenchmarkAction("Matched benchmark",false);break;
                 case ControlAction.Trace:Report(engine==null||engine.Frozen?"Renderer trace requires Hi-Z culling enabled and unfrozen":engine.TraceActive?engine.ExportTrace():engine.StartTrace("churn-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmss"),128));break;
                 case ControlAction.Census:
                     if(engine!=null)Report(engine.ExportCullingCensus());
                     else Report(TryPreparationCamera(out var censusCamera)?VisibilityEngine.ExportCullingCensus(this,gate,censusCamera):"Culling census needs an active FPS camera");
                     break;
-                case ControlAction.ShadowExperiment:ToggleShadowExperiment();break;
                 case ControlAction.ResolveJitAddresses:jitResolveRequested=true;break;
             }
             AdvanceJitAddressResolution();
+        }
+        // A benchmark failure (capture I/O and the like) must not escalate to Update's catch, which would disable Hi-Z.
+        void RunBenchmarkAction(string what,bool plain)
+        {
+            if(benchmark==null)return;
+            try { if(plain)benchmark.Toggle();else benchmark.ToggleMatched(); }
+            catch(Exception error)
+            {
+                Log.Error(what+" failed: "+error);
+                Report(what+" failed: "+error.Message);
+            }
         }
         // The matched driver changes the saved checkbox, leaving preparation,
         // handoff and restoration on the exact same path as the normal toggle.
@@ -109,6 +111,7 @@ namespace FuckThisCulling
         }
         void LogConfigurationMenuState(string trigger)
         {
+            if(!Log.DebugEnabled)return;
             // Optional, on-demand diagnostics only. This does not take ownership of
             // the menu's hotkey, cursor, enabled state or window state.
             try
@@ -120,12 +123,12 @@ namespace FuckThisCulling
                     var type=menu.GetType();
                     var displaying=type.GetProperty("DisplayingWindow")?.GetValue(menu,null);
                     var overrideHotkey=type.GetField("OverrideHotkey")?.GetValue(menu);
-                    Logger.LogInfo("ConfigurationManager ["+trigger+"]: enabled="+menu.enabled+", active="+menu.gameObject.activeInHierarchy+", displaying="+displaying+", overrideHotkey="+overrideHotkey+", cursor="+Cursor.lockState+"/"+Cursor.visible);
+                    Log.Debug("ConfigurationManager ["+trigger+"]: enabled="+menu.enabled+", active="+menu.gameObject.activeInHierarchy+", displaying="+displaying+", overrideHotkey="+overrideHotkey+", cursor="+Cursor.lockState+"/"+Cursor.visible);
                     return;
                 }
-                Logger.LogInfo("ConfigurationManager ["+trigger+"]: no loaded manager instance");
+                Log.Debug("ConfigurationManager ["+trigger+"]: no loaded manager instance");
             }
-            catch(Exception error){Logger.LogWarning("ConfigurationManager diagnostic: "+error.Message);}
+            catch(Exception error){Log.Debug("ConfigurationManager diagnostic: "+error.Message);}
         }
     }
 }

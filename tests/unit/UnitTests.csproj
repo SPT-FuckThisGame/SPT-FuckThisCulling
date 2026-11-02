@@ -6,14 +6,13 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>disable</Nullable>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
-    <FtcStandaloneTest>true</FtcStandaloneTest>
+    <SptStandaloneTest>true</SptStandaloneTest>
     <RootNamespace>FuckThisCulling.UnitTests</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="*.cs" />
     <Compile Include="../../src/FuckThisCulling/VisibilityDeltaCache.cs" Link="VisibilityDeltaCache.cs" />
     <Compile Include="../../src/FuckThisCulling/GpuChangeScan.cs" Link="GpuChangeScan.cs" />
-    <Compile Include="../../src/FuckThisCulling/RangedChangeScan.cs" Link="RangedChangeScan.cs" />
     <Compile Include="../../src/FuckThisCulling/TinyHoleCache.cs" Link="TinyHoleCache.cs" />
     <Compile Include="../../src/FuckThisCulling/VisibleReason.cs" Link="VisibleReason.cs" />
     <Compile Include="../../src/FuckThisCulling/StepCostHistogram.cs" Link="StepCostHistogram.cs" />

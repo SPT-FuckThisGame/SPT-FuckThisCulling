@@ -6,7 +6,7 @@ var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.
 var bundle=AssetBundle.LoadFromFile("@@ASSETS@@/fuckthisculling");if(bundle==null)throw new Exception("Packaged bundle unavailable");
 var shader=bundle.LoadAsset<ComputeShader>("Assets/Editor/FuckThisCullingBuild/Visibility.compute");
 if(shader==null){bundle.Unload(true);throw new Exception("Packaged compute unavailable");}
-const int size=128,caseCount=10,expectedCallbacks=150,expectedChecks=594;
+const int size=128,caseCount=10,expectedCallbacks=90,expectedChecks=382;
 var engine=assembly.GetType("FuckThisCulling.VisibilityEngine");var boxType=engine.GetNestedType("Box",BindingFlags.NonPublic);
 var axesType=engine.GetNestedType("BoxAxes",BindingFlags.NonPublic);
 var buffers=new List<ComputeBuffer>();var textures=new List<Texture2D>();var targets=new List<RenderTexture>();var failures=new List<string>();
@@ -35,15 +35,15 @@ void Finish()
                 Check(Math.Abs(Value(full[8])-expectedDepths[test,projection])<.000002f,label+" phase="+phase+" independently projected nearest");
                 Check(Value(full[4])==rect.x&&Value(full[5])==rect.y&&Value(full[6])==rect.z&&Value(full[7])==rect.w,label+" phase="+phase+" independently projected guarded rect");
                 uint packed=(full[0]&3u)|((full[3]&63u)<<2);uint token=(uint)(41000+test);
-                for(int lane=1;lane<5;lane++)
+                for(int lane=1;lane<3;lane++)
                 {
-                    var result=samples[Id(test,phase,lane)];uint expectedToken=lane==2?(uint)(42000+test):token;
-                    Check(result[0]==size&&result[1]==size&&result[2]==0&&result[3]==expectedToken&&result[4]==packed,label+" phase="+phase+" lane="+lane+" header and full-result agreement");
+                    var result=samples[Id(test,phase,lane)];
+                    Check(result[0]==size&&result[1]==size&&result[2]==0&&result[3]==token&&result[4]==packed,label+" phase="+phase+" lane="+lane+" header and full-result agreement");
                 }
             }
-            for(int lane=0;lane<5;lane++)Check(samples[Id(test,0,lane)].SequenceEqual(samples[Id(test,2,lane)]),label+" lane="+lane+" toggle-off byte-identical baseline");
+            for(int lane=0;lane<3;lane++)Check(samples[Id(test,0,lane)].SequenceEqual(samples[Id(test,2,lane)]),label+" lane="+lane+" toggle-off byte-identical baseline");
             if(scenario>=1&&scenario<=3)
-                for(int lane=0;lane<5;lane++)Check(samples[Id(test,0,lane)].SequenceEqual(samples[Id(test,1,lane)]),label+" lane="+lane+" aligned/fallback byte-identical baseline");
+                for(int lane=0;lane<3;lane++)Check(samples[Id(test,0,lane)].SequenceEqual(samples[Id(test,1,lane)]),label+" lane="+lane+" aligned/fallback byte-identical baseline");
             if(scenario==0)
             {
                 var baseline=samples[Id(test,0,0)];var oriented=samples[Id(test,1,0)];
@@ -61,7 +61,7 @@ void Finish()
         if((int)state["checks"]!=expectedChecks||(int)state["callbacks"]!=expectedCallbacks){state["errors"]=(int)state["errors"]+1;failures.Add("completion counts expected "+expectedChecks+" checks/"+expectedCallbacks+" callbacks observed "+state["checks"]+"/"+state["callbacks"]);}
         state["failures"]=string.Join("\n",failures);state["status"]=(int)state["errors"]==0?"PASS":"FAIL";
         System.IO.Directory.CreateDirectory("@@OUT@@");
-        System.IO.File.WriteAllText("@@OUT@@/oriented-bounds-gpu-fixture.txt","ORIENTED_BOUNDS_GPU_FIXTURE status="+state["status"]+" checks="+state["checks"]+" errors="+state["errors"]+" callbacks="+state["callbacks"]+"; packaged TestBounds/TestCompact/TestCompactRange/MergeOptic/MergeOpticRange; independent CPU corner projection; rotated 45-degree thin wall AABB-visible/OBB-occluded, aligned equivalence, invalid/near corner fallbacks, unchanged AABB near gate, toggle-off byte equivalence; both Z conventions; all resources retired. Synthetic only, no live visual or performance acceptance.\n"+state["failures"]);
+        System.IO.File.WriteAllText("@@OUT@@/oriented-bounds-gpu-fixture.txt","ORIENTED_BOUNDS_GPU_FIXTURE status="+state["status"]+" checks="+state["checks"]+" errors="+state["errors"]+" callbacks="+state["callbacks"]+"; packaged TestBounds/TestCompact/MergeOptic; independent CPU corner projection; rotated 45-degree thin wall AABB-visible/OBB-occluded, aligned equivalence, invalid/near corner fallbacks, unchanged AABB near gate, toggle-off byte equivalence; both Z conventions; all resources retired. Synthetic only, no live visual or performance acceptance.\n"+state["failures"]);
     }
 }
 ComputeBuffer Buffer(int count,int stride){var buffer=new ComputeBuffer(count,stride);buffers.Add(buffer);return buffer;}
@@ -129,14 +129,13 @@ for(int reverse=0;reverse<2;reverse++)for(int scenario=0;scenario<5;scenario++)
     cb.SetComputeVectorParam(shader,"CameraPosition",new Vector3(0,0,-10));cb.SetComputeFloatParam(shader,"NearPlane",.1f);cb.SetComputeFloatParam(shader,"DepthBias",.00001f);cb.SetComputeFloatParam(shader,"DepthBiasMaxMetres",0);
     cb.SetComputeFloatParam(shader,"SmallCullDistance",0);cb.SetComputeIntParam(shader,"DetailMode",0);cb.SetComputeIntParam(shader,"HeldMaskValid",0);cb.SetComputeFloatParam(shader,"HeldGlimpseMaxArea",0);cb.SetComputeIntParam(shader,"OpticRingHold",0);
     cb.SetComputeIntParams(shader,"FullSize",size,size);cb.SetComputeIntParam(shader,"BoxCount",1);cb.SetComputeIntParam(shader,"LevelCount",pyramid.Count);cb.SetComputeIntParam(shader,"TopOrigin",0);
-    cb.SetComputeIntParam(shader,"RangeFirstWord",0);cb.SetComputeIntParam(shader,"RangeWordCount",1);cb.SetComputeIntParam(shader,"RangeGroupStride",1);cb.SetComputeIntParam(shader,"ResultToken",42000+test);
     for(int phase=0;phase<3;phase++)
     {
         cb.SetComputeIntParam(shader,"OrientedBoxes",phase==1?1:0);
         cb.SetComputeFloatParam(shader,"DecalVisibleSharePercent",0);cb.SetComputeFloatParam(shader,"DecalMinimumDistanceMetres",50);
-        for(int lane=0;lane<5;lane++)
+        for(int lane=0;lane<3;lane++)
         {
-            int capturedPhase=phase,capturedLane=lane;bool full=lane==0,merge=lane>=3;int kernel=shader.FindKernel(new[]{"TestBounds","TestCompact","TestCompactRange","MergeOptic","MergeOpticRange"}[lane]);
+            int capturedPhase=phase,capturedLane=lane;bool full=lane==0,merge=lane>=2;int kernel=shader.FindKernel(new[]{"TestBounds","TestCompact","MergeOptic"}[lane]);
             var output=Buffer(full?1:5,full?48:4);if(merge)output.SetData(new uint[]{size,size,0,(uint)token,3u|(12u<<2)});
             cb.SetComputeBufferParam(shader,kernel,"Boxes",boxes);cb.SetComputeBufferParam(shader,kernel,"BoxAxes",axes);cb.SetComputeBufferParam(shader,kernel,"HeldMask",held);cb.SetComputeTextureParam(shader,kernel,"FullDepth",source);
             cb.SetComputeTextureParam(shader,kernel,"ActorMask",Texture2D.blackTexture);

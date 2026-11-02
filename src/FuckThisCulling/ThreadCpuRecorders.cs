@@ -57,13 +57,16 @@ namespace FuckThisCulling
         bool ReadThread(IntPtr handle,out ulong cycles)
         {
             if(threadReader!=null){var value=threadReader(handle);cycles=value.GetValueOrDefault();return value.HasValue;}
-            try{return QueryThreadCycleTime(handle,out cycles);}catch{cycles=0;return false;}
+            try{return QueryThreadCycleTime(handle,out cycles);}catch(Exception error){Note("thread cycle query",error);cycles=0;return false;}
         }
         bool ReadProcess(out ulong cycles)
         {
             if(processReader!=null){var value=processReader();cycles=value.GetValueOrDefault();return value.HasValue;}
-            try{return QueryProcessCycleTime(processHandle,out cycles);}catch{cycles=0;return false;}
+            try{return QueryProcessCycleTime(processHandle,out cycles);}catch(Exception error){Note("process cycle query",error);cycles=0;return false;}
         }
+        // Every fallback keeps its capture running; the column group reads unavailable. One line per failure kind per process.
+        static void Note(string what,Exception error)
+        {Log.InfoOnce("cpu-cycles:"+what,"CPU cycle recorders: "+what+" failed ("+error.GetType().Name+": "+error.Message+"); affected columns stay -1");}
         void Close(ref ThreadCounter counter)
         {
             if(counter.handle!=IntPtr.Zero&&threadReader==null)CloseHandle(counter.handle);
@@ -109,9 +112,9 @@ namespace FuckThisCulling
                 main=new[]{new ThreadCounter{id=id,name="capture main thread",handle=OpenThread(QueryLimitedInformation,false,id)}};
                 Baseline(main);
             }
-            catch{Release(main);}
+            catch(Exception error){Note("main thread open",error);Release(main);}
             try{processHandle=GetCurrentProcess();processAvailable=ReadProcess(out processPrevious);}
-            catch{processAvailable=false;}
+            catch(Exception error){Note("process handle",error);processAvailable=false;}
             IntPtr snapshot=IntPtr.Zero;
             try
             {
@@ -158,7 +161,7 @@ namespace FuckThisCulling
                                         {jobs[jobCount++]=new ThreadCounter{handle=handle,id=threadId,name=name};handle=IntPtr.Zero;}
                                     }
                                 }
-                                catch{discovered=false;}
+                                catch(Exception error){Note("thread description",error);discovered=false;}
                                 finally{if(handle!=IntPtr.Zero)CloseHandle(handle);}
                             }
                             entry.size=entrySize;found=Thread32Next(snapshot,ref entry);
@@ -167,7 +170,7 @@ namespace FuckThisCulling
                     }
                 }
             }
-            catch{discovered=false;}
+            catch(Exception error){Note("thread enumeration",error);discovered=false;}
             finally{if(snapshot!=IntPtr.Zero&&snapshot!=new IntPtr(-1))CloseHandle(snapshot);}
             Array.Resize(ref render,renderCount);Array.Resize(ref jobs,jobCount);
             if(discovered){Baseline(render);Baseline(jobs);discoveryNote="startup snapshot; no rediscovery";}
@@ -191,7 +194,7 @@ namespace FuckThisCulling
                     int mhz=value is int?(int)value:-1;return mhz>0?mhz:-1;
                 }
             }
-            catch{return -1;}
+            catch(Exception error){Note("TSC frequency read",error);return -1;}
         }
         ThreadCounter[] TestThreads(IntPtr[] handles,string name)
         {

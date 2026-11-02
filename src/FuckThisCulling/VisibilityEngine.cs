@@ -196,14 +196,10 @@ namespace FuckThisCulling
             EnsureHeldMask();yield return null;
             info=new ComputeBuffer(4,4);yield return null;
             compactWords=4+(capacity+3)/4;
-            gpuChanges=host.ChangeDetection?.Value==ChangeDetectionMode.ExperimentalGpuWordMask;
             dirtyMaskWords=((compactWords-4)+31)/32;
-            words=compactWords+(gpuChanges?1+dirtyMaskWords:0);PayloadBytes=words*4;
-            if(gpuChanges)
-            {
-                changeKernel=shader.FindKernel("MarkChangedWords");
-                previousVisibility=new ComputeBuffer(compactWords-3,4);previousVisibility.SetData(new uint[compactWords-3]);yield return null;
-            }
+            words=compactWords+1+dirtyMaskWords;PayloadBytes=words*4;
+            changeKernel=shader.FindKernel("MarkChangedWords");
+            previousVisibility=new ComputeBuffer(compactWords-3,4);previousVisibility.SetData(new uint[compactWords-3]);yield return null;
             for(int i=0;i<slots.Length;i++)
             {
                 var slot=new Slot();slots[i]=slot;slot.buffer=new ComputeBuffer(words,4);
@@ -214,7 +210,7 @@ namespace FuckThisCulling
             while(hierarchy.MoveNext())yield return null;
             if(levels.Count>13)throw new InvalidOperationException("Viewport exceeds hierarchy capacity");
             copyKernel=shader.FindKernel("CopyDepth");reduceKernel=shader.FindKernel("ReduceDepth");queryKernel=shader.FindKernel("TestCompact");yield return null;
-            if(host.GpuTimers.Value)try{timing=new GpuTiming(host.Directory,levels[0]);}catch(Exception ex){host.Report("GPU timing unavailable: "+ex.Message);}
+            if(host.GpuTimers.Value)try{timing=new GpuTiming(host.Directory,levels[0]);}catch(Exception ex){Log.WarningOnce("GpuTiming","GPU timing unavailable: "+ex.Message);}
             renderCommands=new CommandBuffer{name="Tarkov HiZ compact"};
             GpuInitMs=watch.Elapsed.TotalMilliseconds-phase;RegistrationMs=watch.Elapsed.TotalMilliseconds;
         }
@@ -240,7 +236,6 @@ namespace FuckThisCulling
                 RestoreAll();DiscardPendingResults();
                 if(slots.Any(slot=>slot!=null&&slot.busy))AsyncGPUReadback.WaitAllRequests();
                 if(camera!=null&&renderCommands!=null)camera.RemoveCommandBuffer(CameraEvent.BeforeReflections,renderCommands);
-                if(snapshotDepth!=null){snapshotDepth.Release();UnityEngine.Object.Destroy(snapshotDepth);snapshotDepth=null;}
             }
             // Loading/handoff has never dispatched queries or attached camera commands.
             camera=gameplay;width=gameplay.pixelWidth;height=gameplay.pixelHeight;mask=gameplay.cullingMask;
@@ -250,7 +245,7 @@ namespace FuckThisCulling
             levels.Clear();timing?.Dispose();timing=null;renderCommands?.Clear();
             var work=PrepareCameraHierarchySteps();while(work.MoveNext())yield return null;
             if(levels.Count>13)throw new InvalidOperationException("Viewport exceeds hierarchy capacity");
-            if(host.GpuTimers.Value)try{timing=new GpuTiming(host.Directory,levels[0]);}catch(Exception ex){host.Report("GPU timing unavailable: "+ex.Message);}
+            if(host.GpuTimers.Value)try{timing=new GpuTiming(host.Directory,levels[0]);}catch(Exception ex){Log.WarningOnce("GpuTiming","GPU timing unavailable: "+ex.Message);}
             if(active)
             {
                 invalid=false;ResetClassification();
@@ -556,7 +551,6 @@ namespace FuckThisCulling
         void DiscardPacketGeneration(bool resetClassification)
         {
             lastDecodedToken=-1;
-            ResetStagedQueries();
             generation++;
             classificationInvalid|=resetClassification;
             foreach(var slot in slots)if(slot!=null)slot.ready=false;
@@ -681,7 +675,7 @@ namespace FuckThisCulling
                 expiredRequeue.Clear();
             }
             BeginSuppressionBudget();
-            int checkBudget=host.DisabledCheckBudget?.Value??32,hideBudget=StagedHideBudget,visitBudget=StagedQueueVisitBudget;
+            int checkBudget=host.MaxExternalStatusChecksPerFrame?.Value??SettingDefaults.MaxExternalStatusChecksPerFrame,hideBudget=EffectiveHideBudget,visitBudget=EffectiveQueueVisitBudget;
             // Observe a bounded set for external re-enabling. A still-disabled
             // renderer never calls Hide and never counts as an apply operation.
             int inspect=Math.Min(retry.Count,Math.Max(0,checkBudget-statusChecks));
@@ -737,7 +731,7 @@ namespace FuckThisCulling
             for(int i=0;i<16;i++)if(i!=8&&i!=9)SourceProjectionDelta=Math.Max(SourceProjectionDelta,Math.Abs(p[i]-slot.projection[i]));
             if(slot.generation!=generation)return "generation";
             if(current.pixelWidth!=width||current.pixelHeight!=height||current.cullingMask!=mask||current.orthographic)return "camera layout";
-            if(Time.frameCount-slot.frame>EffectiveMaxAge)return "age";
+            if(Time.frameCount-slot.frame>host.MaxAge.Value)return "age";
             if(SourceTranslation>host.MotionDistance.Value)return "translation/cut";
             if(SourceRotation>host.MotionAngle.Value)return "rotation/cut";
             for(int i=0;i<16;i++)if(i!=8&&i!=9&&Math.Abs(p[i]-slot.projection[i])>1e-4)return "projection";
@@ -800,13 +794,11 @@ namespace FuckThisCulling
         internal long StaleExpiryRestores;
         // Allocated on first expiry; reflection-built engines skip field initializers.
         List<int> expiredRequeue;
-        // Staged cadences already deliver results (interval-1) frames older than EveryFrame.
-        internal int EffectiveMaxAge=>host.MaxAge.Value+Math.Max(1,queryInterval)-1;
         void ExpireHeldVisibility()
         {
             if(expiryFrame==Time.frameCount)return;expiryFrame=Time.frameCount;
             long start=Stopwatch.GetTimestamp();
-            int count=Math.Min(owned.Count,host.HideBudget?.Value??256);
+            int count=Math.Min(owned.Count,host.HideBudget?.Value??SettingDefaults.MaxNewHidesPerFrame);
             if(count>0&&expiredRequeue==null)expiredRequeue=new List<int>(count);
             for(int i=0;i<count;i++){int index=owned[owned.Count-1];bool behind=entries[index].behindHide;Restore(index);expiredRequeue.Add(index);StaleExpiryRestores++;if(behind){BehindRequeue(index);if(!entries[index].behindQueued)BehindHandBack(index);}}
             double elapsed=MillisecondsSince(start);RestoreMs+=elapsed;
@@ -826,7 +818,7 @@ namespace FuckThisCulling
             }
             if(holdNewOcclusion&&!IncrementalPoseReason(reason))
             {
-                if(lastConsumed!=retained.token){Rejected++;lastConsumed=retained.token;ObserveSnapshotSlice(false);}
+                if(lastConsumed!=retained.token){Rejected++;lastConsumed=retained.token;ObserveFullQueryConsume(false);}
                 Rejection=reason;RestoreAllMeasured();ApplyMs=RestoreMs;reconfirmDesired=true;return;
             }
             if(reason=="age")ExpireHeldVisibility();
@@ -863,7 +855,7 @@ namespace FuckThisCulling
             EnsureClassificationCache();
             bool freshSample=retained==null||admissionToken!=retained.token;
             validConfirmationSample=freshSample&&!holdNewOcclusion;
-            bool completedObservation=freshSample&&ObserveSnapshotSlice(validConfirmationSample);
+            bool completedObservation=freshSample&&ObserveFullQueryConsume(validConfirmationSample);
             // The optic renders with its own TAA through the same postprocessing statics; keep the
             // FPS camera's confirmation policy while it is live instead of adopting optic values.
             if(!opticLive)EffectiveConfirmationQueries=Math.Max(1,host.RequiredConfirmation);
@@ -933,9 +925,9 @@ namespace FuckThisCulling
                 SyncAuditLane(i);
             }
             ClassificationMs=MillisecondsSince(phaseStart);
-            var metrics=Metrics;if(metrics!=null){metrics.Duration(RuntimeMetrics.Counter.SetupMs,DecodeSetupMs);metrics.Duration(RuntimeMetrics.Counter.ScanMs,PackedScanMs);metrics.Duration(RuntimeMetrics.Counter.ClassificationMs,ClassificationMs);metrics.Duration(RuntimeMetrics.Counter.DiagnosticDecodeMs,DiagnosticDecodeMs);metrics.Add(RuntimeMetrics.Counter.CanonicalForcedOrChanged,ChangedRenderers);metrics.Add(RuntimeMetrics.Counter.ActionableChanges,ActionableRenderers);}
+            var metrics=Metrics;if(metrics!=null){metrics.Duration(RuntimeMetrics.Counter.SetupMs,DecodeSetupMs);metrics.Duration(RuntimeMetrics.Counter.ScanMs,PackedScanMs);metrics.Duration(RuntimeMetrics.Counter.ClassificationMs,ClassificationMs);metrics.Duration(RuntimeMetrics.Counter.DiagnosticDecodeMs,DiagnosticDecodeMs);metrics.Add(RuntimeMetrics.Counter.ActionableChanges,ActionableRenderers);}
             metrics?.Add(RuntimeMetrics.Counter.SetupCalls);metrics?.Add(RuntimeMetrics.Counter.ScanCalls);metrics?.Add(RuntimeMetrics.Counter.ClassificationCalls);metrics?.Add(RuntimeMetrics.Counter.DiagnosticDecodeCalls);
-            if(completedObservation){confirmationClock++;ObserveConfirmationPhase();}
+            if(completedObservation)confirmationClock++;
             DrainTimedConfirmations();
             DecodeMs=MillisecondsSince(start);start=Stopwatch.GetTimestamp();
             metrics?.Duration(RuntimeMetrics.Counter.DecodeMs,DecodeMs);metrics?.Add(RuntimeMetrics.Counter.DecodeCalls);
@@ -988,10 +980,6 @@ namespace FuckThisCulling
                 // A new jitter position set restarts proof; a repeat-count change does not.
                 // While the optic (own TAA, shared statics) is live the FPS policy is held.
                 if(!opticLive&&!RefreshConfirmationPolicy(host.NativeJitterPhases,host.NativeJitterCycleFrames,host.RequiredConfirmation))return;
-                SyncQueryCadence();
-                if(stagedPath)SelectRangePacket();
-                else
-                {
                 Slot newest=null;
                 int floor=Math.Max(lastConsumed,retained==null?-1:retained.token);
                 foreach(var s in slots)if(s!=retained&&s.ready)
@@ -1004,7 +992,6 @@ namespace FuckThisCulling
                     if(retained!=null)retained.ready=false;
                     retained=newest;
                     foreach(var s in slots)if(s!=retained&&s.ready){metrics?.Add(RuntimeMetrics.Counter.ReadySuperseded);s.ready=false;}
-                }
                 }
                 if(retained==null){metrics?.Add(RuntimeMetrics.Counter.ConsumeAwaitingResult);holdNewOcclusion=true;Rejection="awaiting result; visibility retained";return;}
                 ResultAge=Time.frameCount-retained.frame;string reason=Stale(retained,c);
@@ -1024,11 +1011,10 @@ namespace FuckThisCulling
                 if(disposed||Frozen||slot.generation!=generation){metrics?.Add(RuntimeMetrics.Counter.CompletionIgnored);return;}
                 if(request.hasError){metrics?.Add(RuntimeMetrics.Counter.CompletionErrors);ReadbackErrors++;Rejection="GPU readback";invalid=true;ReleaseOpticResources();RestoreAll();return;}
                 var data=request.GetData<uint>();
-                int count=slot.payloadWords>0?slot.payloadWords:words;
+                int count=words;
                 if(data.Length!=count||data[0]!=width||data[1]!=height||data[2]!=0||data[3]!=slot.token){metrics?.Add(RuntimeMetrics.Counter.CompletionErrors);ReadbackErrors++;Rejection="GPU source metadata";invalid=true;ReleaseOpticResources();RestoreAll();return;}
                 long copyStart=metrics?.Begin()??0;
-                if(slot.ranged)Unity.Collections.NativeArray<uint>.Copy(data,0,slot.data,0,count);
-                else data.CopyTo(slot.data);
+                data.CopyTo(slot.data);
                 if(metrics!=null)
                 {
                     metrics.Elapsed(RuntimeMetrics.Counter.CopyMs,copyStart);metrics.Add(RuntimeMetrics.Counter.CopyCalls);metrics.Add(RuntimeMetrics.Counter.CopyBytes,data.Length*4L);
@@ -1084,9 +1070,7 @@ namespace FuckThisCulling
                     invalid=true;Rejection="camera layout";ReleaseOpticResources();RestoreAll();return;
                 }
                 SyncDecalPolicy();
-                SyncQueryCadence();
-                if(!snapshotActive&&!QueryDue()){CadenceSkipped++;renderCommands?.Clear();PrepareMs=0;return;}
-                lastQuery=Time.frameCount;RefreshOwnedCoverage();if(invalid)return;Audit();FlushBounds();timing?.Drain();
+                lastQuery=Time.frameCount;Audit();FlushBounds();timing?.Drain();
                 foreach(var s in slots)if(!s.busy&&!s.ready){slot=s;break;}
                 if(slot==null){BusyDrops++;renderCommands?.Clear();return;}
                 PrepareQuerySlot(slot);
@@ -1094,7 +1078,7 @@ namespace FuckThisCulling
                 Record(slot);slot.busy=true;
                 Submitted++;
                 metrics?.Add(RuntimeMetrics.Counter.Submissions);
-                SubmittedSnapshot(slot);
+                lastSubmissionFrame=Time.frameCount;Metrics?.Add(RuntimeMetrics.Counter.FullQuerySubmissions);
             }
             catch(Exception ex){renderCommands?.Clear();if(slot!=null){slot.busy=false;slot.ready=false;}Fail(ex);}
             finally{PrepareMs=watch.Elapsed.TotalMilliseconds;OverlayPrepareMs+=PrepareMs;metrics?.Duration(RuntimeMetrics.Counter.PrepareMs,PrepareMs);metrics?.Add(RuntimeMetrics.Counter.PrepareCalls);}
@@ -1105,16 +1089,12 @@ namespace FuckThisCulling
         {
             var cb=renderCommands;cb.Clear();
             if(timing!=null){Marshal.WriteInt32(slot.packet,slot.token);cb.IssuePluginEventAndData(timing.Callback,0,slot.packet);}
-            cb.SetComputeIntParam(shader,reversedId,SystemInfo.usesReversedZBuffer?1:0);cb.SetComputeIntParam(shader,sourceTokenId,slot.sourceCycleToken);
-            cb.SetComputeIntParam(shader,resultTokenId,slot.token);
-            // One bind covers the level-0 copy (CopyDepth/CopyDepthSnapshot), later ranged slices without a snapshot block, and the query kernel's FullDepth reads.
+            cb.SetComputeIntParam(shader,reversedId,SystemInfo.usesReversedZBuffer?1:0);cb.SetComputeIntParam(shader,sourceTokenId,slot.token);
+            // One bind covers the level-0 copy and the query kernel's FullDepth reads.
             BindNearIgnore(cb,slot,false);
-            bool buildSnapshot=!slot.ranged||slot.sliceIndex==0;
-            int level0Kernel=slot.ranged&&detailMode>=2?snapshotCopyKernel:copyKernel,kernel=slot.ranged?rangeQueryKernel:queryKernel;
-            // The mask is drawn before the level-0 copy and read by it, by the query's full-depth refinements and (N2-N4) by the retained snapshot; later ranged slices read the already-masked snapshot.
-            BindActorMask(cb,buildSnapshot,level0Kernel,kernel);
-            if(buildSnapshot)
-            {
+            int level0Kernel=copyKernel,kernel=queryKernel;
+            // The mask is drawn before the level-0 copy and read by it and by the query's full-depth refinements.
+            BindActorMask(cb,level0Kernel,kernel);
             Metrics?.Add(RuntimeMetrics.Counter.SnapshotBuilds);
             cb.BeginSample("FuckThisCulling.HiZ");
             for(int i=0;i<levels.Count;i++)
@@ -1122,45 +1102,38 @@ namespace FuckThisCulling
                 int k=i==0?level0Kernel:reduceKernel;var dst=levels[i];
                 sourceSize[0]=i==0?width:levels[i-1].width;sourceSize[1]=i==0?height:levels[i-1].height;destSize[0]=dst.width;destSize[1]=dst.height;
                 cb.SetComputeIntParams(shader,sourceSizeId,sourceSize);cb.SetComputeIntParams(shader,destinationSizeId,destSize);cb.SetComputeIntParam(shader,recordSourceId,i==0?1:0);
-                if(i==0&&slot.ranged&&detailMode>=2)cb.SetComputeTextureParam(shader,k,snapshotDepthId,snapshotDepth);
                 cb.SetComputeBufferParam(shader,k,depthInfoId,info);cb.SetComputeTextureParam(shader,k,sourceId,i==0?sourceDepth:new RenderTargetIdentifier(levels[i-1]));cb.SetComputeTextureParam(shader,k,destinationId,dst);cb.DispatchCompute(shader,k,(dst.width+7)/8,(dst.height+7)/8,1);
             }
             cb.EndSample("FuckThisCulling.HiZ");
-            }
             if(timing!=null)cb.IssuePluginEventAndData(timing.Callback,1,slot.packet);
             cb.BeginSample("FuckThisCulling.Query");fullSize[0]=width;fullSize[1]=height;cb.SetComputeIntParams(shader,fullSizeId,fullSize);
             cb.SetComputeIntParam(shader,boxCountId,slot.sourceBoxCount);cb.SetComputeIntParam(shader,levelCountId,levels.Count);cb.SetComputeIntParam(shader,topOriginId,slot.flipY?1:0);
             cb.SetComputeMatrixParam(shader,vpId,slot.sourceQueryVP);cb.SetComputeVectorParam(shader,cameraPositionId,slot.position);cb.SetComputeFloatParam(shader,nearPlaneId,slot.sourceNear);cb.SetComputeFloatParam(shader,depthBiasId,slot.sourceBias);
             cb.SetComputeFloatParam(shader,depthBiasMaxMetresId,depthBiasMaxMetres);cb.SetComputeVectorParam(shader,depthProjectionId,slot.sourceDepthProjection);
             cb.SetComputeMatrixParam(shader,rasterVpId,slot.sourceRasterVP);
-            if(slot.ranged){cb.SetComputeIntParam(shader,rangeFirstId,slot.firstWord);cb.SetComputeIntParam(shader,rangeCountId,slot.wordCount);cb.SetComputeIntParam(shader,rangeStrideId,slot.groupStride);}
             cb.SetComputeIntParam(shader,detailModeId,detailMode);cb.SetComputeVectorParam(shader,detailOutputSizeId,new Vector4(detailOutputSize.x,detailOutputSize.y,0,0));
             cb.SetComputeFloatParam(shader,detailMinDistanceId,detailDistance);cb.SetComputeFloatParam(shader,detailMaxDiameterId,detailDiameter);cb.SetComputeFloatParam(shader,detailMaxVisibleAreaId,detailVisibleArea);
             cb.SetComputeFloatParam(shader,detailBoundsScaleId,boxScale);cb.SetComputeFloatParam(shader,detailBoundsPaddingId,boxPadding);cb.SetComputeFloatParam(shader,detailStaticBoundsPaddingId,staticBoxPadding);
             BindDecalPolicy(cb,false);BindNearZone(cb,slot,false);BindBehind(cb,slot,false);
-            cb.SetComputeTextureParam(shader,kernel,fullDepthId,slot.ranged&&detailMode>=2?new RenderTargetIdentifier(snapshotDepth):sourceDepth);
+            cb.SetComputeTextureParam(shader,kernel,fullDepthId,sourceDepth);
             cb.SetComputeFloatParam(shader,smallCullDistanceId,smallDistanceEnabled?smallDistance:0);
             cb.SetComputeBufferParam(shader,kernel,boxesId,bounds);cb.SetComputeBufferParam(shader,kernel,depthInfoId,info);cb.SetComputeBufferParam(shader,kernel,compactId,slot.buffer);
             BindBoxAxes(cb,kernel);
             for(int i=0;i<13;i++)cb.SetComputeTextureParam(shader,kernel,hizIds[i],levels[Math.Min(i,levels.Count-1)]);
             FlushHeldMask(cb);cb.SetComputeBufferParam(shader,kernel,heldMaskId,heldMask);
-            // TestCompact/TestCompactRange run one box per thread (four adjacent threads build one packed word); MergeOptic* keep one thread per packed word.
-            int packedWords=slot.ranged?slot.wordCount:(slot.sourceBoxCount+3)/4;
+            // TestCompact runs one box per thread (four adjacent threads build one packed word); MergeOptic keeps one thread per packed word.
+            int packedWords=(slot.sourceBoxCount+3)/4;
             cb.DispatchCompute(shader,kernel,(packedWords*4+63)/64,1,1);
             int groups=(packedWords+63)/64;RecordOpticMerge(slot,groups);
-            if(gpuChanges)
-            {
-                int mark=slot.ranged?rangeChangeKernel:changeKernel;
-                cb.SetComputeIntParam(shader,packedWordCountId,slot.wordCount);cb.SetComputeIntParam(shader,dirtyMaskOffsetId,4+slot.wordCount);
-                cb.SetComputeBufferParam(shader,mark,compactId,slot.buffer);cb.SetComputeBufferParam(shader,mark,previousVisibilityId,previousVisibility);
-                cb.DispatchCompute(shader,mark,(slot.wordCount+31)/32,1,1);
-            }
+            cb.SetComputeIntParam(shader,packedWordCountId,compactWords-4);cb.SetComputeIntParam(shader,dirtyMaskOffsetId,compactWords);
+            cb.SetComputeBufferParam(shader,changeKernel,compactId,slot.buffer);cb.SetComputeBufferParam(shader,changeKernel,previousVisibilityId,previousVisibility);
+            cb.DispatchCompute(shader,changeKernel,dirtyMaskWords,1,1);
             cb.EndSample("FuckThisCulling.Query");
             if(timing!=null)cb.IssuePluginEventAndData(timing.Callback,2,slot.packet);
-            cb.RequestAsyncReadback(slot.buffer,slot.payloadWords*4,0,slot.callback);
+            cb.RequestAsyncReadback(slot.buffer,words*4,0,slot.callback);
         }
         void PostRender(Camera c){if(!disposed&&!invalid&&c==camera&&!Frozen){Metrics?.CameraVisit(c,3,owned.Count);renderCommands?.Clear();}}
-        void Fail(Exception ex){invalid=true;Rejection="failure";ReleaseOpticResources();RestoreAll();host.Report("HiZ failed open: "+ex);}
+        void Fail(Exception ex){invalid=true;Rejection="failure";ReleaseOpticResources();RestoreAll();Log.Error("HiZ failed open: "+ex);host.ReportFailure("HiZ failed open: "+ex.Message);}
         public void Dispose()
         {
             EndAuditPopulation("engine-disposed");
@@ -1190,7 +1163,6 @@ namespace FuckThisCulling
             axesBounds?.Release();axesBounds=null;
             heldMask?.Release();heldMask=null;heldBits=null;heldDirtyMin=int.MaxValue;heldDirtyMax=-1;
             previousVisibility?.Release();previousVisibility=null;
-            if(snapshotDepth!=null){snapshotDepth.Release();UnityEngine.Object.Destroy(snapshotDepth);snapshotDepth=null;}
             ReleaseActorMask();
             foreach(var rt in levels){rt.Release();UnityEngine.Object.Destroy(rt);}levels.Clear();
         }

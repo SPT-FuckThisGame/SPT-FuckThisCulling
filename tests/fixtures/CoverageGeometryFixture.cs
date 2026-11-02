@@ -20,7 +20,7 @@ object Engine(int capacity)
     var h=Empty(ht);Set(h,"<Mode>k__BackingField",Enum.Parse(a.GetType("FuckThisCulling.TestMode"),"D"));
     Set(h,"debugSetting",Config(false));Set(h,"<Directory>k__BackingField","@@OUT@@/coverage-trace-fixture");
     foreach(string n in new[]{"CullLoot","CullMovables","CullWindows","IncludePanes"})Set(h,n,Config(true));
-    Set(h,"KeepShadows",Config(false));Set(h,"CoverJitterCycle",Config(false));Set(h,"StableQueries",Config(1));Set(h,"BoundsScale",Config(1.05f));Set(h,"BoundsPadding",Config(.75f));Set(h,"HideBudget",Config(256));Set(h,"DisabledCheckBudget",Config(32));
+    Set(h,"KeepShadows",Config(false));Set(h,"CoverJitterCycle",Config(false));Set(h,"StableQueries",Config(1));Set(h,"BoundsScale",Config(1.05f));Set(h,"BoundsPadding",Config(.75f));Set(h,"HideBudget",Config(256));Set(h,"MaxExternalStatusChecksPerFrame",Config(32));
     var engine=Empty(et);Set(engine,"host",h);Set(engine,"pc",Activator.CreateInstance(a.GetType("FuckThisCulling.PcGeometryGate"),true));Set(engine,"mask",-1);Set(engine,"registryReady",true);Set(engine,"generation",1);Set(engine,"pendingHead",-1);Set(engine,"pendingTail",-1);Set(engine,"budgetFrame",-1);Set(engine,"coverageFrame",-1);
     foreach(string n in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline"}){var f=et.GetField(n,flags);f.SetValue(engine,Activator.CreateInstance(f.FieldType));}
     foreach(string n in new[]{"Eligible","InFrustum","Suppressed","AlreadyDisabled"})Set(engine,n,new int[3]);
@@ -35,6 +35,7 @@ void MarkOwned(object entry,int index,MeshRenderer r)
     Set(entry,"oldForce",false);Set(entry,"oldShadow",UnityEngine.Rendering.ShadowCastingMode.Off);Set(entry,"appliedShadow",UnityEngine.Rendering.ShadowCastingMode.Off);r.shadowCastingMode=UnityEngine.Rendering.ShadowCastingMode.Off;r.forceRenderingOff=true;
     var owned=(List<int>)Get(engine,"owned");Set(entry,"owned",true);Set(entry,"ownedIndex",owned.Count);owned.Add(index);((int[])Get(engine,"Suppressed"))[(byte)Get(entry,"kind")]++;
 }
+var useRoot=a.GetType("FuckThisCulling.ModPaths",true).GetMethod("UseRoot",BindingFlags.Static|BindingFlags.NonPublic);useRoot.Invoke(null,new object[]{"@@OUT@@/coverage-trace-fixture"});
 try
 {
     var go=Cube("HiZ geometry moving cube");var renderer=go.GetComponent<MeshRenderer>();var e=Add(go);int version=(int)Get(e,"version");
@@ -68,7 +69,7 @@ try
     // its current geometry checked before a future frame can hide it.
     var delayedObject=Cube("HiZ delayed dynamic candidate");var delayedEntry=Add(delayedObject);var delayedRenderer=delayedObject.GetComponent<MeshRenderer>();int delayedIndex=((Dictionary<MeshRenderer,int>)Get(engine,"rendererIndex"))[delayedRenderer];
     var host=Get(engine,"host");Set(Get(host,"HideBudget"),"_typedValue",0);Consume(Slot(delayedIndex,(int)Get(delayedEntry,"version")));Check((bool)Get(delayedEntry,"waiting")&&!delayedRenderer.forceRenderingOff,"dynamic hide can wait for budgeted admission");
-    delayedObject.transform.position=new Vector3(50,0,0);Call(engine,"RefreshOwnedCoverage");Set(engine,"budgetFrame",-1);Set(Get(host,"HideBudget"),"_typedValue",256);Call(engine,"PumpSuppression",false);
+    delayedObject.transform.position=new Vector3(50,0,0);Set(engine,"budgetFrame",-1);Set(Get(host,"HideBudget"),"_typedValue",256);Call(engine,"PumpSuppression",false);
     Check(!delayedRenderer.forceRenderingOff&&!(bool)Get(delayedEntry,"pending")&&!(bool)Get(delayedEntry,"admitted"),"queued hide checks moved geometry even outside background refresh budget");
     Consume(Slot(delayedIndex,(int)Get(delayedEntry,"version")));Check(delayedRenderer.forceRenderingOff,"fresh proof at new position can hide afterward");Call(engine,"RestoreAll");
     // Diagnostic storage must cover reserve slots, and index reuse must not
@@ -90,4 +91,4 @@ try
     var result="COVERAGE_GEOMETRY_FIXTURE_PASS checks="+checks+"; movement, mesh replacement, incarnation reuse, dirty uploads, owner adoption, windows, pre-mutation/pool restoration, deferred activation and capacity fail-open. CPU-only; no live coverage/performance acceptance.";
     System.IO.File.WriteAllText("@@OUT@@/coverage-geometry-fixture-"+a.GetName().Version.ToString(3)+".txt",result);return result;
 }
-finally{Call(engine,"RestoreAll");foreach(var go in objects)if(go!=null)Object.DestroyImmediate(go);if(replacement!=null)Object.DestroyImmediate(replacement);}
+finally{useRoot.Invoke(null,new object[]{null});Call(engine,"RestoreAll");foreach(var go in objects)if(go!=null)Object.DestroyImmediate(go);if(replacement!=null)Object.DestroyImmediate(replacement);}

@@ -86,15 +86,16 @@ namespace FuckThisCulling
             catch(Exception error)
             {
                 AbandonJitResolution();
-                Logger.LogWarning("Hi-Z JIT resolve: "+error.GetType().Name+": "+error.Message.Replace('\r',' ').Replace('\n',' '));
+                Log.Warning("Hi-Z JIT resolve: "+error.GetType().Name+": "+error.Message.Replace('\r',' ').Replace('\n',' '));
             }
         }
 
         void StartJitAddressResolution(GameWorld current)
         {
             if(IntPtr.Size!=8)throw new NotSupportedException("JIT resolution requires the supported x64 Mono runtime");
-            string captures=Path.Combine(Directory,"captures");
+            string captures=ModPaths.EnsureCaptures();
             string request=Path.Combine(captures,"jit-addresses.request.tsv");
+            if(!File.Exists(request))throw new FileNotFoundException("request file not found",request);
             if(File.GetLastWriteTimeUtc(request)<jitRequestsNotBeforeUtc)
                 throw new InvalidOperationException("request predates raid/domain teardown; capture and export again in the current live raid");
             var lines=File.ReadAllLines(request,JitUtf8);
@@ -217,15 +218,15 @@ namespace FuckThisCulling
             jitRequestsNotBeforeUtc=DateTime.UtcNow;
             bool active=jitResolveRequested||jitResolution!=null;
             AbandonJitResolution();
-            if(active)Logger.LogWarning("Hi-Z JIT resolve: abandoned because the raid/domain or plugin lifetime changed");
+            if(active)Log.Warning("Hi-Z JIT resolve: abandoned because the raid/domain or plugin lifetime changed");
         }
         void AbandonJitResolution()
         {
             jitResolveRequested=false;
             var state=jitResolution;jitResolution=null;
             if(state==null)return;
-            try { state.Writer?.Dispose(); }catch { }
-            try { if(state.Temporary!=null&&File.Exists(state.Temporary))File.Delete(state.Temporary); }catch { }
+            try { state.Writer?.Dispose(); }catch(Exception error){Log.InfoOnce("jit-abandon-writer","Hi-Z JIT resolve: closing the abandoned response writer failed ("+error.GetType().Name+": "+error.Message+")");}
+            try { if(state.Temporary!=null&&File.Exists(state.Temporary))File.Delete(state.Temporary); }catch(Exception error){Log.InfoOnce("jit-abandon-temp","Hi-Z JIT resolve: deleting the abandoned temporary response failed ("+error.GetType().Name+": "+error.Message+")");}
         }
     }
 }

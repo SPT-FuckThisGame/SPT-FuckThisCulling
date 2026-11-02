@@ -248,7 +248,7 @@ try
                 // Cleanup must preserve its record, not remove by MethodInfo.
                 foreignTarget=((MethodInfo[])lt.GetMethod("ResolveTopologyTargets",statics).Invoke(null,null))[0];
                 foreignHooks=Activator.CreateInstance(harmony,new object[]{foreignOwner});
-                var callback=Activator.CreateInstance(harmony.Assembly.GetType("HarmonyLib.HarmonyMethod",true),new object[]{lt.GetMethod("TopologyMutation",statics)});
+                var callback=Activator.CreateInstance(harmony.Assembly.GetType("HarmonyLib.HarmonyMethod",true),new object[]{lt.GetMethod("OnTopologyMutation",statics)});
                 harmony.GetMethods(flags).Single(method=>method.Name=="Patch"&&method.GetParameters().Length==5)
                     .Invoke(foreignHooks,new object[]{foreignTarget,null,callback,null,null});
             }
@@ -291,7 +291,7 @@ try
     var latePcDetail=Renderer("late journaled PC detail",gateRoot.transform);
     Set(group,"renderers",new Renderer[]{pcDetail,pcShadow,latePcDetail});
     Check(!RendererSet(gate,"Owned").Contains(latePcDetail),"prepared topology does not invent later native membership");
-    lt.GetMethod("TopologyMutation",statics).Invoke(null,null);
+    gt.GetMethod("TopologyChanged",statics).Invoke(null,null);
     var lateOwner=journalRoot.AddComponent<EFT.Interactive.LootItem>();
     bool journalEnabled=journalRenderer.enabled,journalForced=journalRenderer.forceRenderingOff;
     Call(hookRouter,"Before",lateOwner,false);Call(hookRouter,"After",lateOwner,true);

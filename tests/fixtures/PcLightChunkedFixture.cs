@@ -316,7 +316,9 @@ try
         var gate=Gate(f.components,f.writers);Snapshot(gate,f.renderers);var work=Cursor(gate,"LightSteps");Check(work.MoveNext(),"handoff suspends while draining existing native worker");
         var light=f.lights[0];var retained=NativeWorker(light);Check(retained!=null,"replacement starts with suspended real native worker");
         SuspendVisibility(light,replacementVisibility);var replacement=NativeWorker(light);Check(!ReferenceEquals(replacement,retained),"native setter installs a distinct replacement worker");
-        Check(((Renderer)light._componentsToTurnOff[3]).enabled!=replacementVisibility,"replacement leaves an UNVISITED renderer write");
+        // Native SetComponentsEnabledWorker walks forward when enabling and in REVERSE when disabling, so its first synchronous step visits
+        // component 0 (enable) or component 3 (disable); the opposite end is the unvisited write.
+        Check(((Renderer)light._componentsToTurnOff[replacementVisibility?3:0]).enabled!=replacementVisibility,"replacement leaves an UNVISITED renderer write");
         if(cancel)
         {
             DisposeCursor(work);

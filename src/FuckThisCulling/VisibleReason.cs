@@ -4,6 +4,11 @@ namespace FuckThisCulling
     // former reason-0 result. Every value is below 32 so the CPU shortlists that test packet bit 7 (tiny-hole history, reason 33) and the GPU
     // MarkChangedWords predicate (state bits, reason 33, behind classes 48..56) never see a difference; change detection stays state + behind class.
     // Reason 0 remains the plain visible value of unwritten bytes and of non-FPS producers. Semantic consumers MUST use IsVisible, not reason==0.
+    // The 6-bit reason field of a packet byte (state in bits 0-1) has two numbering spaces:
+    //  1. CPU-side VisibleReason values (19, 23..29), the state-0 diagnostics below, classified by IsDiagnostic/IsVisible.
+    //  2. Raw GPU state reasons, defined only by assets/Visibility.compute (the reason table above EvaluateBox) and used by CPU code as bare numbers
+    //     (census, behind hides, change mask): 34 optic margin ring, 37 held glimpse, 39 decal visible-share tolerance, 40 near zone,
+    //     48..56 behind classes. 41 and 42 are retired (FPS lean margin and turn lead): never reuse them. Values are persisted in census output; never renumber.
     internal static class VisibleReason
     {
         internal const int OrientedInvalid=19,CoarseOnly=23,ExactFinest=24,ExactBudget=25,HeldVisible=26,HeldReadCap=27,DecalShare=28,TinyHoleVisible=29;

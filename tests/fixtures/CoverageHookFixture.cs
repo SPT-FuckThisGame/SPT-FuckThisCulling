@@ -28,7 +28,8 @@ int OwnedPatches(MethodBase method,string category)
         if((string)Member(patch,"owner")==ownerId)count++;
     return count;
 }
-var targets=(Dictionary<MethodBase,bool>)lifecycleType.GetMethod("ResolveTargets",statics).Invoke(null,null);
+var targets=new Dictionary<MethodBase,bool>();
+for(var resolution=(System.Collections.IEnumerator)lifecycleType.GetMethod("ResolveTargetSteps",statics).Invoke(null,new object[]{targets});resolution.MoveNext();){}
 Check(targets.Count>0,"runtime resolves a nonempty hook contract");
 foreach(var target in targets)
     Check(OwnedPatches(target.Key,"Prefixes")==0&&OwnedPatches(target.Key,"Postfixes")==0,

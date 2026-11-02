@@ -1,21 +1,22 @@
 <Project>
   <PropertyGroup>
-    <FtcPluginGuid>com.rootdarkarchon.fuckthisculling</FtcPluginGuid>
-    <FtcPluginName>FuckThisCulling</FtcPluginName>
-    <FtcLegacyPluginGuid>com.rootdarkarchon.tarkovhiz.research</FtcLegacyPluginGuid>
-    <FtcSptLabel>SPT4.1</FtcSptLabel>
-    <Version>0.3.0</Version>
+    <ModName>FuckThisCulling</ModName>
+    <PluginName>FuckThisCulling</PluginName>
+    <PluginGuid>com.rootdarkarchon.fuckthisculling</PluginGuid>
+    <SptLabel>SPT4.1</SptLabel>
+    <Version>0.4.0</Version>
     <Authors>rootdarkarchon</Authors>
     <Company>$(Authors)</Company>
-    <Product>$(FtcPluginName)</Product>
+    <Product>$(PluginName)</Product>
     <Copyright>Copyright (c) 2026 $(Authors)</Copyright>
     <AssemblyVersion>$(Version).0</AssemblyVersion>
     <FileVersion>$(AssemblyVersion)</FileVersion>
     <InformationalVersion>$(Version)</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
-  <Import Project="$(MSBuildThisFileDirectory)Directory.Build.local.props" Condition="Exists('$(MSBuildThisFileDirectory)Directory.Build.local.props')" />
+  <!-- The SPT install comes from TARKOV_SPT_INSTALL; override only with -p:SptInstallPath=... -->
   <PropertyGroup>
-    <SptInstallPath Condition="'$(SptInstallPath)' == ''">$(SPT_INSTALL_PATH)</SptInstallPath>
+    <SptInstallPath Condition="'$(SptInstallPath)' == ''">$(TARKOV_SPT_INSTALL)</SptInstallPath>
   </PropertyGroup>
 </Project>

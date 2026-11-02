@@ -14,17 +14,17 @@ namespace FuckThisCulling
     // Numeric values are persisted in runtime metrics and frame CSV captures.
     internal enum TestMode { A=0, D=3 }
     [BepInPlugin(PluginInfo.Guid,PluginInfo.Name,PluginInfo.Version)]
-    [BepInIncompatibility(PluginInfo.LegacyGuid)]
+    [BepInDependency(FtfxActorMask.PluginGuid,BepInDependency.DependencyFlags.SoftDependency)]
     public sealed partial class Plugin : BaseUnityPlugin
     {
-        internal ConfigEntry<bool> IncludePanes,KeepShadows,GpuTimers,OpticDepthProbe,CoverJitterCycle,FlipDepthY,OrientedBounds;
+        internal ConfigEntry<bool> IncludePanes,KeepShadows,GpuTimers,CoverJitterCycle,FlipDepthY,OrientedBounds;
         internal ConfigEntry<float> BoundsScale,BoundsPadding,StaticBoundsPadding,PreservedShadowMinDiameter,MotionDistance,MotionAngle,DepthBias,DepthBiasMaxMetres;
         internal ConfigEntry<int> MaxAge,StableQueries;
-        internal ConfigEntry<int> HideBudget,HideQueueVisitBudget,StartupMaxNewHidesPerFrame,DisabledCheckBudget;
+        internal ConfigEntry<int> HideBudget,HideQueueVisitBudget,StartupMaxNewHidesPerFrame,MaxExternalStatusChecksPerFrame;
         internal ConfigEntry<float> StartupHideWarmupSeconds;
         internal ConfigEntry<bool> CullLoot,CullMovables,CullWindows,SmallObjectDistanceCull;
-        internal ConfigEntry<int> DynamicReserve,DynamicRefreshBudget;
-        internal ConfigEntry<float> DynamicAuditMs;
+        internal ConfigEntry<int> DynamicReserve,MaxUnownedDynamicRefreshesPerFrame;
+        internal ConfigEntry<float> MaxDynamicAuditMilliseconds;
         internal ConfigEntry<bool> SlowUnsupportedRecovery;
         internal ConfigEntry<float> ColdRecoverySweepSeconds,ColdRecoveryPauseSeconds;
         internal ConfigEntry<float> SmallObjectDiameter,SmallObjectDistance;
@@ -35,8 +35,6 @@ namespace FuckThisCulling
         internal ConfigEntry<float> NearIgnoreDepth,NearIgnoreWidth,NearIgnoreHeight;
         internal ConfigEntry<bool> IgnoreActors;
         internal ConfigEntry<bool> StabilizeTinyHoles;
-        internal ConfigEntry<ChangeDetectionMode> ChangeDetection;
-        internal ConfigEntry<QueryCadence> Cadence;
         internal ConfigEntry<bool> DisableHiddenLodGroups,OffscreenBehindHides;
         internal ConfigEntry<int> OffscreenBehindHidesPerFrame;
         internal ConfigEntry<float> OffscreenBehindMinDistanceMetres;
@@ -67,7 +65,7 @@ namespace FuckThisCulling
                 if(current==null||game==null||current.MainPlayer==null||current.MainPlayer.HealthController?.IsAlive!=true)return false;
                 status=game.Status;return true;
             }
-            catch { return false; }
+            catch(Exception error){Log.InfoOnce("plugin.live-raid","Live raid state probe failed; treating the raid as not live: "+error.Message);return false;}
         }
         internal static bool ActivationWindow(bool started,bool running,bool countdownAvailable,bool countdown)
             =>started||running&&countdownAvailable&&countdown;
@@ -122,7 +120,7 @@ namespace FuckThisCulling
                 if(main==null||main.name!="FPS Camera"||!main.isActiveAndEnabled)return false;
                 gameplay=main;return true;
             }
-            catch { return false; }
+            catch(Exception error){Log.InfoOnce("plugin.preparation-camera","Gameplay camera probe failed; treating it as unavailable: "+error.Message);return false;}
         }
         internal bool LootPreparationReady
         {
@@ -131,7 +129,7 @@ namespace FuckThisCulling
                 if(!TryLiveRaid(out var current,out var status)||!ReferenceEquals(current,world))return false;
                 if(status==GameStatus.Started)return true;
                 try { return ActiveRaidCamera(current); }
-                catch { return false; }
+                catch(Exception error){Log.InfoOnce("plugin.loot-camera","Raid camera probe failed; loot preparation waits for the Started path: "+error.Message);return false;}
             }
         }
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
@@ -158,16 +156,22 @@ namespace FuckThisCulling
             {
                 if(actorMaskShaderResolved)return actorMaskShader;
                 actorMaskShaderResolved=true;
-                try
-                {
-                    PrepareShader();
-                    actorMaskShader=bundle.LoadAsset<Shader>("Assets/Editor/FuckThisCullingBuild/ActorMask.shader");
-                    if(actorMaskShader==null)Logger.LogWarning("Actor mask shader absent from the runtime bundle; IgnoreActors has no effect. Rebuild assets.");
-                    else if(!actorMaskShader.isSupported){Logger.LogWarning("Actor mask shader unsupported on this device; IgnoreActors has no effect.");actorMaskShader=null;}
-                }
-                catch(Exception error){Logger.LogWarning("Actor mask shader unavailable; IgnoreActors has no effect: "+error.Message);actorMaskShader=null;}
+                if(!TryStart("Actor mask shader",ResolveActorMaskShader))actorMaskShader=null;
                 return actorMaskShader;
             }
+        }
+        // An unsupported CullingManager layout is an expected outcome (Install has already marked it unsupported); anything else is a defect and reaches TryStart.
+        static void StartNativeCullingManager()
+        {
+            try { NativeCullingManager.Install(); }
+            catch(NotSupportedException error){Log.Warning("Native CullingManager interception unavailable; leaving native Update untouched: "+error.Message);}
+        }
+        void ResolveActorMaskShader()
+        {
+            PrepareShader();
+            actorMaskShader=bundle.LoadAsset<Shader>("Assets/Editor/FuckThisCullingBuild/ActorMask.shader");
+            if(actorMaskShader==null)Log.Warning("Actor mask shader absent from the runtime bundle; IgnoreActors has no effect. Rebuild assets.");
+            else if(!actorMaskShader.isSupported){Log.Warning("Actor mask shader unsupported on this device; IgnoreActors has no effect.");actorMaskShader=null;}
         }
         internal string Directory { get; private set; }
         readonly PcGeometryGate gate=new PcGeometryGate();
@@ -186,7 +190,7 @@ namespace FuckThisCulling
         {
             if(!double.IsNaN(stamp))return;
             stamp=now;
-            if(hiZSetting.Value)Logger.LogInfo($"Hi-Z startup event: {name} at {StartupOffset(now)} s after Running (realtime {StartupNumber(now)} s)");
+            if(hiZSetting.Value)Log.Debug($"Hi-Z startup event: {name} at {StartupOffset(now)} s after Running (realtime {StartupNumber(now)} s)");
         }
         void ObserveStartup(GameWorld current)
         {
@@ -231,16 +235,16 @@ namespace FuckThisCulling
         }
         internal void LogStartupRestart(string reason)
         {
-            Logger.LogInfo($"Hi-Z startup restart: {reason}; redoing phases [all]; progress before restart {preparation?.Phase??"inactive"} {StartupNumber(preparation?.TotalMs??0)} ms; elapsed since Running {StartupOffset(Time.realtimeSinceStartupAsDouble)} s");
+            Log.Debug($"Hi-Z startup restart: {reason}; redoing phases [all]; progress before restart {preparation?.Phase??"inactive"} {StartupNumber(preparation?.TotalMs??0)} ms; elapsed since Running {StartupOffset(Time.realtimeSinceStartupAsDouble)} s");
             startupPrepComplete=double.NaN;preparationReported=false;
         }
         internal void LogStartupPhaseRestart(string source,string detail,string phases,string phase,double milliseconds)
         {
-            Logger.LogInfo($"Hi-Z startup restart: {source} ({detail}); redoing phases [{phases}]; progress before restart {phase} {StartupNumber(milliseconds)} ms");
+            Log.Debug($"Hi-Z startup restart: {source} ({detail}); redoing phases [{phases}]; progress before restart {phase} {StartupNumber(milliseconds)} ms");
         }
         void LogStartupStep(string step,double milliseconds,string phases)
         {
-            Logger.LogInfo($"Hi-Z startup step {step}: {StartupNumber(milliseconds)} ms [{phases}] at {StartupOffset(Time.realtimeSinceStartupAsDouble)} s after Running");
+            Log.Debug($"Hi-Z startup step {step}: {StartupNumber(milliseconds)} ms [{phases}] at {StartupOffset(Time.realtimeSinceStartupAsDouble)} s after Running");
         }
         void LogStartupPreparationComplete()
         {
@@ -248,13 +252,13 @@ namespace FuckThisCulling
             string countdown=double.IsNaN(startupCountdown)?"not seen yet":"seen at "+StartupOffset(startupCountdown)+" s";
             string started=double.IsNaN(startupStarted)?"not yet":"at "+StartupOffset(startupStarted)+" s";
             Report($"Hi-Z startup: preparation complete at {StartupOffset(startupPrepComplete)} s after Running ({StartupNumber(startupPrepComplete-startupPrepStart)} s wall, {StartupNumber(preparation.TotalMs)} ms CPU, {preparation.Frames} frames, avg {StartupNumber(preparation.TotalMs/Math.Max(1,preparation.Frames))} ms/frame); phases [{preparation.PhaseTimeline}]; countdown {countdown}; started {started}");
-            Logger.LogInfo($"Hi-Z startup step costs: [{preparation.StepCostSummary}]");
+            Log.Debug($"Hi-Z startup step costs: [{preparation.StepCostSummary}]");
         }
         void LogStartupActive(VisibilityEngine.StartupPreparation pending)
         {
             startupActive=Time.realtimeSinceStartupAsDouble;
             string relative=double.IsNaN(startupStarted)?"before raid start":StartupNumber(startupActive-startupStarted)+" s after raid start";
-            Logger.LogInfo($"Hi-Z startup timeline: running={StartupOffset(startupRunning)} s, prepStart={StartupOffset(startupPrepStart)}, lootReady={StartupOffset(startupLootReady)}, cameraActive={StartupOffset(startupCameraActive)}, countdown={StartupOffset(startupCountdown)}, prepComplete={StartupOffset(startupPrepComplete)}, handoffStart={StartupOffset(startupHandoffStart)} ({(startupHandoffLoading?"loading":"raid")}), started={StartupOffset(startupStarted)}, active={StartupOffset(startupActive)}; Hi-Z active {relative}; handoff {StartupNumber(startupActive-startupHandoffStart)} s wall, {pending.HandoffFrames} cursor advances, {StartupNumber(pending.HandoffCpuMs)} ms CPU");
+            Log.Debug($"Hi-Z startup timeline: running={StartupOffset(startupRunning)} s, prepStart={StartupOffset(startupPrepStart)}, lootReady={StartupOffset(startupLootReady)}, cameraActive={StartupOffset(startupCameraActive)}, countdown={StartupOffset(startupCountdown)}, prepComplete={StartupOffset(startupPrepComplete)}, handoffStart={StartupOffset(startupHandoffStart)} ({(startupHandoffLoading?"loading":"raid")}), started={StartupOffset(startupStarted)}, active={StartupOffset(startupActive)}; Hi-Z active {relative}; handoff {StartupNumber(startupActive-startupHandoffStart)} s wall, {pending.HandoffFrames} cursor advances, {StartupNumber(pending.HandoffCpuMs)} ms CPU");
         }
         VisibilityEngine.StartupPreparation preparation;
         bool preparationReported;
@@ -286,13 +290,12 @@ namespace FuckThisCulling
             double elapsed=(System.Diagnostics.Stopwatch.GetTimestamp()-startupHandoffClock)*1000d/System.Diagnostics.Stopwatch.Frequency;
             LogStartupStep("C",elapsed,pending.HandoffTotals);
             LogStartupActive(pending);
-            Logger.LogInfo($"Hi-Z activation: preparation={pending.TotalMs:F1} ms, candidates={pending.HandoffCandidateCount} [{pending.PhaseTotals}]; switch [{pending.HandoffTotals}] ms");
+            Log.Info($"Hi-Z activation: preparation={pending.TotalMs:F1} ms, candidates={pending.HandoffCandidateCount} [{pending.PhaseTotals}]; switch [{pending.HandoffTotals}] ms");
             Report("Hi-Z culling on; PC static geometry writers suppressed; PC dynamic grid kept live for bot/player culling; "+gate.Status+engine.DisabledLodStatus);
             LogConfigurationMenuState("Hi-Z culling on");
         }
         void AdvancePreparation()
         {
-            if(BlockHiZDuringShadowExperiment())return;
             if(!hiZSetting.Value)
             {
                 if(preparation!=null){CancelPreparation("Hi-Z disabled");notice="Hi-Z culling off; vanilla Perfect Culling";}
@@ -313,7 +316,7 @@ namespace FuckThisCulling
                 for(int i=0;i<SceneManager.sceneCount;i++)if(VisibilityEngine.StartupPreparation.LocationScene(SceneManager.GetSceneAt(i))){locations=true;break;}
                 if(!locations)return;
                 ClearStartupAttempt();startupPrepStart=Time.realtimeSinceStartupAsDouble;
-                Logger.LogInfo($"Hi-Z startup event: preparation start at {StartupOffset(startupPrepStart)} s after Running (realtime {StartupNumber(startupPrepStart)} s)");
+                Log.Debug($"Hi-Z startup event: preparation start at {StartupOffset(startupPrepStart)} s after Running (realtime {StartupNumber(startupPrepStart)} s)");
                 preparation=new VisibilityEngine.StartupPreparation(this,gate);
                 for(int i=0;i<SceneManager.sceneCount;i++)preparation.AddScene(SceneManager.GetSceneAt(i));
                 Report("Hi-Z preparing: vanilla Perfect Culling remains active");
@@ -336,46 +339,37 @@ namespace FuckThisCulling
         }
         void Awake()
         {
-            try
-            {
-                var legacyConfig=Path.Combine(Path.GetDirectoryName(Config.ConfigFilePath),PluginInfo.LegacyGuid+".cfg");
-                if(!File.Exists(Config.ConfigFilePath)&&File.Exists(legacyConfig))
-                {
-                    File.Copy(legacyConfig,Config.ConfigFilePath);
-                    Config.Reload();
-                    Logger.LogInfo("Imported legacy configuration from "+legacyConfig);
-                }
-            }
-            catch(Exception error){Logger.LogWarning("Legacy configuration import failed; continuing with defaults: "+error.Message);}
             Directory=Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
             BindSettings();
-            try { NativeCullingManager.Install(value=>Logger.LogInfo(value),value=>Logger.LogError(value)); }
-            catch(Exception error)
-            {
-                NativeCullingManager.SetUnsupported(error.Message);
-                Logger.LogWarning("Native CullingManager interception unavailable; leaving native Update untouched: "+error.Message);
-            }
-            ChangeDetection.SettingChanged+=(_,__)=>coveragePolicyChanged=true;
-            benchmark=new Benchmark(this);
-            shadowExperiment=new ShadowExperiment(this);
+            Log.Init(Logger,()=>DebugLogging.Value);
+            TryStart("Native CullingManager interception",StartNativeCullingManager);
+            TryStart("Benchmark",()=>benchmark=new Benchmark(this));
             foreach(var setting in new[]{CullLoot,CullMovables,CullWindows,IncludePanes})
                 setting.SettingChanged+=(_,__)=>coveragePolicyChanged=true;
             DetailPolicy.SettingChanged+=(_,__)=>coveragePolicyChanged=true;
             foreach(var setting in new[]{DetailDistance,DetailDiameter,DetailVisibleArea,HeldGlimpseArea})
                 setting.SettingChanged+=(_,__)=>coveragePolicyChanged=true;
             SceneManager.sceneUnloaded+=SceneUnloaded;SceneManager.sceneLoaded+=SceneLoaded;
-            Report(PluginInfo.Name+" "+PluginInfo.Version+" loaded; Hi-Z culling "+(hiZSetting.Value?"enabled: registers the map while the raid loads, adds loot when it is spawned, switches on at the deployment countdown from Perfect Culling's computed visibility":"off")+". Toggle in BepInEx ConfigurationManager → "+PluginInfo.Name+" → 1. Hi-Z culling → Enable HiZ culling.");
+            Log.Info(PluginInfo.Name+" "+PluginInfo.Version+" loaded; Hi-Z culling "+(hiZSetting.Value?"enabled":"off")+".");
+            Report(PluginInfo.Name+" "+PluginInfo.Version+" loaded; Hi-Z culling "+(hiZSetting.Value?"enabled: registers the map while the raid loads, adds loot when it is spawned, switches on at the deployment countdown from Perfect Culling's computed visibility":"off")+". Toggle in BepInEx ConfigurationManager → "+PluginInfo.Name+" → 1. General → Enable HiZ culling.");
         }
-        internal void Report(string value){notice=value;Logger.LogInfo(value);nextOverlay=0;}
-        internal void ReportBenchmarkProgress(string value,bool log){notice=value;if(log)Logger.LogInfo(value);nextOverlay=0;}
-        internal void Diagnostic(string value)=>Logger.LogInfo(value);
+        // On-screen notice; the log echo is debug-only. Failures use ReportFailure so they stay in the default log.
+        internal void Report(string value){notice=value;Log.Debug(value);nextOverlay=0;}
+        internal void ReportFailure(string value){notice=value;Log.Warning(value);nextOverlay=0;}
+        internal void ReportBenchmarkProgress(string value,bool log){notice=value;if(log)Log.Debug(value);nextOverlay=0;}
+        internal void Diagnostic(string value)=>Log.Debug(value);
+        // Runs one feature's start. A failure logs one error and leaves only that feature off; the plugin keeps running.
+        internal static bool TryStart(string feature,Action start)
+        {
+            try { start();return true; }
+            catch(Exception error){Log.Error("Feature '"+feature+"' failed to start and is disabled: "+error);return false; }
+        }
         void Update()
         {
             try
             {
                 var current=Singleton<GameWorld>.Instantiated?Singleton<GameWorld>.Instance:null;
                 bool dead=current!=null&&current.MainPlayer?.HealthController?.IsAlive==false;
-                if(shadowExperiment?.Active==true&&!RaidReady)shadowExperiment.Stop("raid ended");
                 if(engine!=null&&!gate.TopologyValid)
                 {
                     LogStartupPhaseRestart("map bake topology",PcGeometryGate.TopologyMutationSource,"GateTopology, ShadowTopology","active",0);
@@ -394,19 +388,18 @@ namespace FuckThisCulling
                     DrainStartup(engine.RefreshPreparedCameraSteps(gameplay));
                     camera=gameplay;
                 }
-                if(engine!=null&&engine.Invalid){Reset("Validation failure; Hi-Z culling disabled. See log.",true);}
+                if(engine!=null&&engine.Invalid){Log.Warning("Hi-Z invalidated: "+engine.Rejection);Reset("Validation failure; Hi-Z culling disabled. See log.",true);}
                 ObserveStartup(current);
                 engine?.SyncDepthMapping();
                 if(engine?.TraceComplete==true)Report(engine.ExportTrace());
                 AdvancePreparation();
                 ProcessControls();
             }
-            catch(Exception ex){Logger.LogError(ex);Reset("Failure: "+ex.Message+"; Hi-Z culling disabled",true);}
+            catch(Exception ex){Log.Error(ex);Reset("Failure: "+ex.Message+"; Hi-Z culling disabled",true);}
         }
         void LateUpdate(){if(benchmark!=null)benchmark.Sample(Mode,engine,DebugVisible,overlaySetting.Value);UpdateOverlay();}
         internal void SetMode(TestMode next)
         {
-            if(next==TestMode.D&&BlockHiZDuringShadowExperiment())return;
             // Never synchronously catch up a loading registry at the ownership switch.
             if(next==TestMode.D&&(preparation==null||!preparation.Complete))return;
             coveragePolicyChanged=false;
@@ -429,7 +422,7 @@ namespace FuckThisCulling
                 startupHandoffStart=Time.realtimeSinceStartupAsDouble;
                 startupHandoffClock=System.Diagnostics.Stopwatch.GetTimestamp();
                 startupHandoffLoading=Singleton<AbstractGame>.Instance.Status==GameStatus.Running;
-                Logger.LogInfo($"Hi-Z startup event: handoff start at {StartupOffset(startupHandoffStart)} s after Running ({(startupHandoffLoading?"loading":"raid")}, blocking)");
+                Log.Debug($"Hi-Z startup event: handoff start at {StartupOffset(startupHandoffStart)} s after Running ({(startupHandoffLoading?"loading":"raid")}, blocking)");
                 preparation.BeginHandoff();
                 FinishStartupHandoff();
             }
@@ -445,12 +438,12 @@ namespace FuckThisCulling
         {
             try { engine?.Dispose(); }
             finally { ReturnToVanilla(disable,message); }
-            Report(message+"; "+gate.Status);
+            if(disable)ReportFailure(message+"; "+gate.Status);
+            else Report(message+"; "+gate.Status);
             benchmark?.AbortMatched(message);
         }
         void ReturnToVanilla(bool disable,string reason="return to vanilla / lifecycle reset")
         {
-            shadowExperiment?.Stop("return to vanilla / lifecycle reset");
             engine=null;engineWorld=null;
             try
             {
@@ -480,13 +473,13 @@ namespace FuckThisCulling
             gate.ClearCensusHandoffHistory();
             PcGeometryGate.TopologyChanged();
         }
-        void OnDisable(){InvalidateJitResolution();shadowExperiment?.Stop("plugin disabled");ReleaseOverlay();benchmark?.Stop();Reset("Plugin disabled; vanilla Perfect Culling",false);}
+        void OnDisable(){InvalidateJitResolution();ReleaseOverlay();benchmark?.Stop();Reset("Plugin disabled; vanilla Perfect Culling",false);}
         void OnDestroy()
         {
-            if(shuttingDown)return;shuttingDown=true;shadowExperiment?.Stop("plugin destroyed");ReleaseOverlay();
+            if(shuttingDown)return;shuttingDown=true;ReleaseOverlay();
             InvalidateJitResolution();
             try { NativeCullingManager.Uninstall(); }
-            catch(Exception error){Logger.LogWarning("Native CullingManager unpatch failed: "+error.Message);}
+            catch(Exception error){Log.Warning("Native CullingManager unpatch failed: "+error.Message);}
             SceneManager.sceneUnloaded-=SceneUnloaded;SceneManager.sceneLoaded-=SceneLoaded;
             benchmark?.Stop();Reset("Plugin destroyed; vanilla Perfect Culling",false);
             if(bundle!=null)bundle.Unload(true);

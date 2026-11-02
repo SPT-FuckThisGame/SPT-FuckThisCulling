@@ -20,7 +20,7 @@ object Engine(int capacity)
     var h=Empty(ht);Set(h,"<Mode>k__BackingField",Enum.Parse(a.GetType("FuckThisCulling.TestMode"),"D"));
     Set(h,"debugSetting",Config(false));Set(h,"<Directory>k__BackingField","@@OUT@@/coverage-trace-fixture");
     foreach(string n in new[]{"CullLoot","CullMovables","CullWindows","IncludePanes"})Set(h,n,Config(true));
-    Set(h,"KeepShadows",Config(false));Set(h,"CoverJitterCycle",Config(false));Set(h,"StableQueries",Config(1));Set(h,"BoundsScale",Config(1.05f));Set(h,"BoundsPadding",Config(.75f));Set(h,"HideBudget",Config(256));Set(h,"DisabledCheckBudget",Config(32));
+    Set(h,"KeepShadows",Config(false));Set(h,"CoverJitterCycle",Config(false));Set(h,"StableQueries",Config(1));Set(h,"BoundsScale",Config(1.05f));Set(h,"BoundsPadding",Config(.75f));Set(h,"HideBudget",Config(256));Set(h,"MaxExternalStatusChecksPerFrame",Config(32));
     var engine=Empty(et);Set(engine,"host",h);Set(engine,"pc",Activator.CreateInstance(a.GetType("FuckThisCulling.PcGeometryGate"),true));Set(engine,"mask",-1);Set(engine,"registryReady",true);Set(engine,"generation",1);Set(engine,"pendingHead",-1);Set(engine,"pendingTail",-1);Set(engine,"budgetFrame",-1);Set(engine,"coverageFrame",-1);
     foreach(string n in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline"}){var f=et.GetField(n,flags);f.SetValue(engine,Activator.CreateInstance(f.FieldType));}
     foreach(string n in new[]{"Eligible","InFrustum","Suppressed","AlreadyDisabled"})Set(engine,n,new int[3]);
@@ -30,10 +30,10 @@ object Engine(int capacity)
 var outcomes=new List<string>();
 try
 {
-    foreach(bool gpu in new[]{false,true})
+    foreach(bool gpu in new[]{true})
     {
         var engine=Engine(260);var host=Get(engine,"host");Set(host,"StableQueries",Config(3));Set(host,"StabilizeTinyHoles",Config(true));Set(engine,"detailMode",2);
-        Set(engine,"gpuChanges",gpu);Set(engine,"compactWords",69);Set(engine,"lastDecodedToken",-1);
+        Set(engine,"compactWords",69);Set(engine,"dirtyMaskWords",3);Set(engine,"words",73);Set(engine,"lastDecodedToken",-1);
         var go=Cube("HiZ tiny-hole memory cube "+gpu);var renderer=go.GetComponent<MeshRenderer>();Call(engine,"AddCandidate",renderer,go.GetComponent<MeshFilter>(),renderer.sharedMaterials);
         int token=0;uint previousRaw=0;var cache=Get(engine,"deltaCache");
         object Packet(byte raw,Vector3 position=default(Vector3),bool mask=true)

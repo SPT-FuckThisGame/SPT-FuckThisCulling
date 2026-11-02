@@ -10,8 +10,8 @@ if(shader==null){bundle.Unload(true);throw new Exception("Packaged compute unava
 const int size=128;
 var boxType=assembly.GetType("FuckThisCulling.VisibilityEngine").GetNestedType("Box",BindingFlags.NonPublic);
 var buffers=new List<ComputeBuffer>();var textures=new List<Texture2D>();var targets=new List<RenderTexture>();var failures=new List<string>();
-int remaining=58; // Five exact cases x two Z conventions x full/compact/legacy, four optic merges, twelve policy/detail cases x two Z conventions.
-var state=new Dictionary<string,object>{{"status","pending"},{"checks",0},{"expectedChecks",256},{"errors",0},{"callbacks",0},{"expectedCallbacks",remaining},{"version",assembly.GetName().Version.ToString()}};
+int remaining=48; // Five exact cases x two Z conventions x full/compact, four optic merges, twelve policy/detail cases x two Z conventions.
+var state=new Dictionary<string,object>{{"status","pending"},{"checks",0},{"expectedChecks",216},{"errors",0},{"callbacks",0},{"expectedCallbacks",remaining},{"version",assembly.GetName().Version.ToString()}};
 AppDomain.CurrentDomain.SetData(key,state);
 void Check(bool okay,string label){state["checks"]=(int)state["checks"]+1;if(!okay){state["errors"]=(int)state["errors"]+1;failures.Add(label);}}
 void Finish()
@@ -21,7 +21,7 @@ void Finish()
     if((int)state["checks"]!=(int)state["expectedChecks"]||(int)state["callbacks"]!=(int)state["expectedCallbacks"]){state["errors"]=(int)state["errors"]+1;failures.Add("completion counts expected "+state["expectedChecks"]+" checks/"+state["expectedCallbacks"]+" callbacks observed "+state["checks"]+"/"+state["callbacks"]);}
     state["failures"]=string.Join("\n",failures);state["status"]=(int)state["errors"]==0?"PASS":"FAIL";
     System.IO.Directory.CreateDirectory("@@OUT@@");
-    System.IO.File.WriteAllText("@@OUT@@/exact-refinement-gpu-fixture.txt","EXACT_REFINEMENT_GPU_FIXTURE status="+state["status"]+" checks="+state["checks"]+" errors="+state["errors"]+" callbacks="+state["callbacks"]+"; packaged TestBounds/TestCompact, legacy coarse control, CopyDepth/ReduceDepth and MergeOptic; exact refinement, held-glimpse budget and policy gates, larger detail-hole span, held tiny-detail hysteresis band and optic ring hold/reveal/FPS-outside preservation; both Z conventions; all resources retired. Synthetic only, no live visual or performance acceptance.\n"+state["failures"]);
+    System.IO.File.WriteAllText("@@OUT@@/exact-refinement-gpu-fixture.txt","EXACT_REFINEMENT_GPU_FIXTURE status="+state["status"]+" checks="+state["checks"]+" errors="+state["errors"]+" callbacks="+state["callbacks"]+"; packaged TestBounds/TestCompact, CopyDepth/ReduceDepth and MergeOptic; exact refinement, held-glimpse budget and policy gates, larger detail-hole span, held tiny-detail hysteresis band and optic ring hold/reveal/FPS-outside preservation; both Z conventions; all resources retired. Synthetic only, no live visual or performance acceptance.\n"+state["failures"]);
 }
 ComputeBuffer Buffer(int count,int stride){var b=new ComputeBuffer(count,stride);buffers.Add(b);return b;}
 ComputeBuffer Boxes(int count,Vector3 center,Vector3 extent)
@@ -86,10 +86,9 @@ for(int reverse=0;reverse<2;reverse++)for(int scenario=0;scenario<5;scenario++)
     cb.SetComputeMatrixParam(shader,"VP",p);cb.SetComputeMatrixParam(shader,"RasterVP",p);cb.SetComputeVectorParam(shader,"CameraPosition",new Vector3(0,0,-10));
     cb.SetComputeFloatParam(shader,"NearPlane",.1f);cb.SetComputeFloatParam(shader,"DepthBias",.00001f);cb.SetComputeFloatParam(shader,"SmallCullDistance",0);cb.SetComputeIntParam(shader,"DetailMode",0);
     cb.SetComputeIntParams(shader,"FullSize",size,size);cb.SetComputeIntParam(shader,"BoxCount",1);cb.SetComputeIntParam(shader,"LevelCount",pyramid.Count);cb.SetComputeIntParam(shader,"TopOrigin",0);
-    var full=Buffer(1,48);var compact=Buffer(5,4);var legacy=Buffer(5,4);
+    var full=Buffer(1,48);var compact=Buffer(5,4);
     int fullKernel=shader.FindKernel("TestBounds");Bind(fullKernel,scenarioInput,null,null,source,pyramid);cb.SetComputeBufferParam(shader,fullKernel,"Results",full);cb.DispatchCompute(shader,fullKernel,1,1,1);
     int compactKernel=shader.FindKernel("TestCompact");Bind(compactKernel,scenarioInput,info,compact,source,pyramid);cb.DispatchCompute(shader,compactKernel,1,1,1);
-    int legacyKernel=shader.FindKernel("TestCompactLegacy");Bind(legacyKernel,scenarioInput,info,legacy,source,pyramid);cb.DispatchCompute(shader,legacyKernel,1,1,1);
     // State 0 carries a why-visible reason: 24 = the exact walk reached a nonoccluding H0 cell (finest level). Reason 25 (walk budget exhausted) needs >1024 reads and is not reachable at this size.
     bool visibleCase=test==1||test==4;uint expected=visibleCase?0u:1u,reason=test==0||test==3?36u:visibleCase?24u:0u;
     // Expected walk loads (hand-derived, plus the coarse test's 16 level-mip cells): case 0 16+72, case 1 16+36 (depth-first order stops at top cell (6,6)), case 2 16 (coarse proof),
@@ -108,21 +107,17 @@ for(int reverse=0;reverse<2;reverse++)for(int scenario=0;scenario<5;scenario++)
         }
         catch(Exception error){Check(false,label+" full exception "+error);}finally{Finish();}
     });
-    foreach(bool control in new[]{false,true})
+    cb.RequestAsyncReadback(compact,request=>
     {
-        bool coarseControl=control;var output=control?legacy:compact;
-        cb.RequestAsyncReadback(output,request=>
+        try
         {
-            try
-            {
-                string suffix=coarseControl?" legacy coarse":" compact";Check(!request.hasError,label+suffix+" readback");if(request.hasError)return;var data=request.GetData<uint>();Check(data.Length==5,label+suffix+" ABI");if(data.Length!=5)return;
-                Check(data[0]==size&&data[1]==size&&data[2]==0&&data[3]==(uint)token,label+suffix+" metadata");
-                uint lane=data[4]&255u,want=coarseControl?(test==2?1u:0u):expected,why=coarseControl?0u:reason;
-                Check((lane&3u)==want&&(lane>>2)==why,label+suffix+" expected "+want+"/"+why+" observed "+(lane&3u)+"/"+(lane>>2));
-            }
-            catch(Exception error){Check(false,label+" compact exception "+error);}finally{Finish();}
-        });
-    }
+            Check(!request.hasError,label+" compact readback");if(request.hasError)return;var data=request.GetData<uint>();Check(data.Length==5,label+" compact ABI");if(data.Length!=5)return;
+            Check(data[0]==size&&data[1]==size&&data[2]==0&&data[3]==(uint)token,label+" compact metadata");
+            uint lane=data[4]&255u;
+            Check((lane&3u)==expected&&(lane>>2)==reason,label+" compact expected "+expected+"/"+reason+" observed "+(lane&3u)+"/"+(lane>>2));
+        }
+        catch(Exception error){Check(false,label+" compact exception "+error);}finally{Finish();}
+    });
     if(test!=2)continue;
     // Both boxes are inside the widened margin (|x|<1), but wholly outside the optic (x>.25).
     var opticVP=p;opticVP.m00=4;

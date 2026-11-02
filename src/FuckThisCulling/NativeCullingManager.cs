@@ -18,7 +18,6 @@ namespace FuckThisCulling
         static bool measureUpdateTimings,logUpdateTimings,stateMirrorLoop,validateStateMirrorEveryFrame;
         static bool faulted,resolutionAttempted,mirrorResolutionAttempted,stepMeasuring;
         static string faultReason,mirrorUnsupported;
-        static Action<string> logInfo,logError;
         static Harmony harmony;
         static MethodInfo updateMethod;
         static AccessTools.FieldRef<CullingManager,List<int>> activeIndices;
@@ -48,9 +47,8 @@ namespace FuckThisCulling
             if(restart||wasMeasuring!=(measure||log)){ResetWindow(0);stepMeasuring=false;}
             RefreshStatus();
         }
-        internal static void Install(Action<string> info,Action<string> error)
+        internal static void Install()
         {
-            logInfo=info;logError=error;
             if(harmony!=null)return;
             try
             {
@@ -85,7 +83,7 @@ namespace FuckThisCulling
             try { harmony?.UnpatchSelf(); }
             finally
             {
-                harmony=null;logInfo=null;logError=null;
+                harmony=null;
                 ResetWindow(0);stepMeasuring=false;
             }
         }
@@ -339,7 +337,7 @@ namespace FuckThisCulling
                 if(mismatchLogLines<5)
                 {
                     mismatchLogLines++;
-                    logInfo?.Invoke("CullingManager state mirror mismatch: "+obj.name+" slot="+slot);
+                    Log.Debug("CullingManager state mirror mismatch: "+obj.name+" slot="+slot);
                 }
             }
         }
@@ -410,8 +408,7 @@ namespace FuckThisCulling
             Relinquish("fault");
             if(!first)return;
             ResetWindow(0);stepMeasuring=false;RefreshStatus();
-            try { logError?.Invoke("CullingManager interception faulted; using native Update until a toggle changes: "+error); }
-            catch(Exception) { /* Observers must never throw into EFT. */ }
+            Log.Error("CullingManager interception faulted; using native Update until a toggle changes: "+error);
         }
         static void ResetWindow(long start)
         {
@@ -428,7 +425,7 @@ namespace FuckThisCulling
                 finishTicks*perFrame,applyTicks*perFrame,scheduleTicks*perFrame,SetVisibilityCalls,CustomUpdateCalls,LightCustomUpdateCalls,
                 MirrorActive?"on":"off",MirrorMismatches)+Reasons();
             ResetWindow(now);
-            if(logUpdateTimings)logInfo?.Invoke(Status);
+            if(logUpdateTimings)Log.Debug(Status);
         }
         static string Reasons()
         {

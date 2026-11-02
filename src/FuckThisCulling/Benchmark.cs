@@ -6,6 +6,7 @@ using Comfort.Common;
 using EFT;
 using Unity.Profiling;
 using UnityEngine;
+using static FuckThisCulling.DiagnosticFormat;
 
 namespace FuckThisCulling
 {
@@ -13,6 +14,7 @@ namespace FuckThisCulling
     // completely inactive unless the user starts frame CSV capture in Controls.
     internal sealed class Benchmark
     {
+        const int Capacity=72000;
         struct Row
         {
             internal int frame,mode,modeAge,age,trees,meshes,panes; internal bool debug,overlay,frozen;
@@ -24,30 +26,149 @@ namespace FuckThisCulling
             internal int nativeJitterCycle,effectiveConfirmation;internal bool flipY;
             internal int pendingHides,disabledChecks,dynamicRenderers,coverageAuditChecks;internal double coverageMs;internal long coverageInvalidations,coverageRestorations,capacityDrops;
             internal int detailPolicy,detailDisplayWidth,detailDisplayHeight;
-            internal float detailDistance,detailDiameter,detailVisibleArea;
-            internal string rejection;internal float sourceTranslation,sourceRotation,sourceProjectionDelta;internal long classificationResets;
+            // Held as double so the CSV keeps the widened-float text it has always had.
+            internal double detailDistance,detailDiameter,detailVisibleArea;
+            internal string rejection;internal double sourceTranslation,sourceRotation,sourceProjectionDelta;internal long classificationResets;
             internal long incrementalPoseResults,staleExpiryRestores;internal int confirmationVisits,startupSuppressed;
             internal double decodeSetup,packedScan,classification,confirmation,diagnosticDecode,restore,hideApply;
             internal int actionableRenderers,scannedWords,scanRepairWords,tinyHoleHeldVisible;internal long tinyHoleViewResets;
-            internal int scanPath,scanForcedWords,queryInterval,sourceJitterPhase,sourceJitterPhases,changeDetectionMode;
-            internal long cadenceSkipped,gpuMaskQueries,gpuMaskFallbacks,phaseCoverageHolds;
-            internal bool querySubmitted,phaseCoverageReady;
-            internal int snapshotSourceToken,snapshotSliceIndex,snapshotSliceCount,snapshotDepthBytes;internal bool stagedSnapshotPath;
-            internal int stagedHideBudget;
+            internal int scanPath,scanForcedWords;
+            internal long gpuMaskQueries;
+            internal bool querySubmitted;
             internal int metricRow;
-            internal int shadowExperiment;
             internal string armLabel;
             internal bool armWarmup;
             internal long mainThreadKcycles,renderThreadKcycles,jobWorkerKcycles,processKcycles;
             internal bool uiOpen;
             internal int behindHidden,pcGateHidden;internal long behindQueued,behindApplied,behindRevealed;
         }
-        readonly Plugin host; readonly Row[] rows=new Row[72000]; readonly FrameTiming[] timing=new FrameTiming[1];
+        // The CSV header and every row are generated from Columns, one ordered table, so they cannot drift apart.
+        // Cells never write a leading delimiter; a group (recorder or metrics block) writes its own leading delimiters.
+        delegate void CellWriter(TextWriter writer,in Row row);
+        delegate void GroupWriter(Benchmark benchmark,TextWriter writer,int index,in Row row,bool header);
+        delegate int IntOf(in Row row);
+        delegate long LongOf(in Row row);
+        delegate double DoubleOf(in Row row);
+        delegate bool BoolOf(in Row row);
+        delegate string TextOf(in Row row);
+        readonly struct Column
+        {
+            internal readonly string Name;internal readonly CellWriter Cell;internal readonly GroupWriter Group;
+            internal Column(string name,CellWriter cell,GroupWriter group){Name=name;Cell=cell;Group=group;}
+        }
+        static Column Int(string name,IntOf get)=>new Column(name,(TextWriter writer,in Row row)=>writer.Write(get(in row).ToString(CultureInfo.InvariantCulture)),null);
+        static Column Long(string name,LongOf get)=>new Column(name,(TextWriter writer,in Row row)=>writer.Write(get(in row).ToString(CultureInfo.InvariantCulture)),null);
+        static Column Dbl(string name,DoubleOf get)=>new Column(name,(TextWriter writer,in Row row)=>writer.Write(R(get(in row))),null);
+        static Column Flag(string name,BoolOf get)=>new Column(name,(TextWriter writer,in Row row)=>writer.Write(get(in row)?'1':'0'),null);
+        static Column Text(string name,TextOf get)=>new Column(name,(TextWriter writer,in Row row)=>writer.Write(get(in row)),null);
+        static Column Block(GroupWriter write)=>new Column(null,null,write);
+        static readonly Column[] Columns=BuildColumns();
+        // Everything from armLabel on: the part a matched run appends after the recorder blocks.
+        static readonly int TailStart=Array.FindIndex(Columns,column=>column.Name=="armLabel");
+        static Column[] BuildColumns()=>new[]
+        {
+            Int("frame",(in Row r)=>r.frame),
+            Text("mode",(in Row r)=>((TestMode)r.mode).ToString()),
+            Int("modeAgeFrames",(in Row r)=>r.modeAge),
+            Dbl("frameMs",(in Row r)=>r.dt),
+            Dbl("cpuMainMs",(in Row r)=>r.cpuMain),
+            Dbl("cpuRenderMs",(in Row r)=>r.cpuRender),
+            Dbl("gpuFrameMs",(in Row r)=>r.gpuFrame),
+            Long("drawCalls",(in Row r)=>r.draws),
+            Long("batches",(in Row r)=>r.batches),
+            Dbl("prepMs",(in Row r)=>r.prep),
+            Dbl("consumeMs",(in Row r)=>r.consume),
+            Dbl("callbackMs",(in Row r)=>r.callback),
+            Dbl("hizMs",(in Row r)=>r.hiz),
+            Dbl("queryMs",(in Row r)=>r.query),
+            Int("readbackAge",(in Row r)=>r.age),
+            Int("treesSuppressed",(in Row r)=>r.trees),
+            Int("meshesSuppressed",(in Row r)=>r.meshes),
+            Int("panesSuppressed",(in Row r)=>r.panes),
+            Long("accepted",(in Row r)=>r.accepted),
+            Long("rejected",(in Row r)=>r.rejected),
+            Long("busyDrops",(in Row r)=>r.busy),
+            Long("readbackErrors",(in Row r)=>r.errors),
+            Flag("debugVisible",(in Row r)=>r.debug),
+            Flag("overlay",(in Row r)=>r.overlay),
+            Dbl("decodeMs",(in Row r)=>r.decode),
+            Dbl("applyMs",(in Row r)=>r.apply),
+            Int("applyOperations",(in Row r)=>r.applyOperations),
+            Long("stateWrites",(in Row r)=>r.writes),
+            Long("gameplayCallbacks",(in Row r)=>r.gameplayCallbacks),
+            Long("otherCallbacks",(in Row r)=>r.otherCallbacks),
+            Long("otherRestorations",(in Row r)=>r.otherRestorations),
+            Long("otherRestoredRenderers",(in Row r)=>r.otherRestoredRenderers),
+            Dbl("lastOtherRestoreMs",(in Row r)=>r.lastOtherRestore),
+            Flag("frozen",(in Row r)=>r.frozen),
+            Int("newHides",(in Row r)=>r.newHides),
+            Int("newRestores",(in Row r)=>r.newRestores),
+            Long("hideTransitions",(in Row r)=>r.hideTransitions),
+            Long("restoreTransitions",(in Row r)=>r.restoreTransitions),
+            Int("changedRenderers",(in Row r)=>r.changedRenderers),
+            Int("decodedWords",(in Row r)=>r.decodedWords),
+            Int("externalRetries",(in Row r)=>r.externalRetries),
+            Int("pendingAdmissions",(in Row r)=>r.pendingAdmissions),
+            Int("nativeJitterCycle",(in Row r)=>r.nativeJitterCycle),
+            Int("effectiveConfirmation",(in Row r)=>r.effectiveConfirmation),
+            Flag("depthFlipY",(in Row r)=>r.flipY),
+            Int("pendingHides",(in Row r)=>r.pendingHides),
+            Int("externalDisabledChecks",(in Row r)=>r.disabledChecks),
+            Int("dynamicRenderers",(in Row r)=>r.dynamicRenderers),
+            Dbl("coverageSafetyMs",(in Row r)=>r.coverageMs),
+            Long("coverageInvalidations",(in Row r)=>r.coverageInvalidations),
+            Long("dynamicCapacityDrops",(in Row r)=>r.capacityDrops),
+            Long("coverageRestorations",(in Row r)=>r.coverageRestorations),
+            Int("coverageAuditChecks",(in Row r)=>r.coverageAuditChecks),
+            Int("distantDetailPolicy",(in Row r)=>r.detailPolicy),
+            Dbl("distantDetailMinDistance",(in Row r)=>r.detailDistance),
+            Dbl("distantDetailMaxDiameterPixels",(in Row r)=>r.detailDiameter),
+            Dbl("distantDetailMaxVisibleAreaPixels",(in Row r)=>r.detailVisibleArea),
+            Int("detailDisplayWidth",(in Row r)=>r.detailDisplayWidth),
+            Int("detailDisplayHeight",(in Row r)=>r.detailDisplayHeight),
+            Text("rejectionReason",(in Row r)=>r.rejection),
+            Dbl("sourceTranslationMetres",(in Row r)=>r.sourceTranslation),
+            Dbl("sourceRotationDegrees",(in Row r)=>r.sourceRotation),
+            Dbl("sourceProjectionDelta",(in Row r)=>r.sourceProjectionDelta),
+            Long("classificationResets",(in Row r)=>r.classificationResets),
+            Long("incrementalPoseResults",(in Row r)=>r.incrementalPoseResults),
+            Long("staleExpiryRestores",(in Row r)=>r.staleExpiryRestores),
+            Int("confirmationVisits",(in Row r)=>r.confirmationVisits),
+            Int("startupSuppressed",(in Row r)=>r.startupSuppressed),
+            Dbl("decodeSetupMs",(in Row r)=>r.decodeSetup),
+            Dbl("packedScanMs",(in Row r)=>r.packedScan),
+            Dbl("classificationMs",(in Row r)=>r.classification),
+            Dbl("confirmationMs",(in Row r)=>r.confirmation),
+            Dbl("diagnosticDecodeMs",(in Row r)=>r.diagnosticDecode),
+            Dbl("restoreMs",(in Row r)=>r.restore),
+            Dbl("hideApplyMs",(in Row r)=>r.hideApply),
+            Int("actionableRenderers",(in Row r)=>r.actionableRenderers),
+            Int("scannedWords",(in Row r)=>r.scannedWords),
+            Int("scanPath",(in Row r)=>r.scanPath),
+            Int("scanForcedWords",(in Row r)=>r.scanForcedWords),
+            Long("gpuMaskQueries",(in Row r)=>r.gpuMaskQueries),
+            Flag("querySubmitted",(in Row r)=>r.querySubmitted),
+            Int("scanRepairWords",(in Row r)=>r.scanRepairWords),
+            Int("tinyHoleHeldVisible",(in Row r)=>r.tinyHoleHeldVisible),
+            Long("tinyHoleViewResets",(in Row r)=>r.tinyHoleViewResets),
+            Block((Benchmark b,TextWriter w,int i,in Row r,bool header)=>{w.Write(',');w.Write(header?RuntimeMetrics.CsvHeader:b.metrics.CsvRow(r.metricRow));}),
+            Block((Benchmark b,TextWriter w,int i,in Row r,bool header)=>{if(header)b.shadows.WriteHeader(w);else b.shadows.WriteRow(w,i);}),
+            Block((Benchmark b,TextWriter w,int i,in Row r,bool header)=>{if(header)b.render.WriteHeader(w);else b.render.WriteRow(w,i);}),
+            Text("armLabel",(in Row r)=>r.armLabel),
+            Flag("armWarmup",(in Row r)=>r.armWarmup),
+            Block((Benchmark b,TextWriter w,int i,in Row r,bool header)=>{if(header)ThreadCpuRecorders.WriteHeader(w);else ThreadCpuRecorders.WriteRow(w,r.mainThreadKcycles,r.renderThreadKcycles,r.jobWorkerKcycles,r.processKcycles);}),
+            Flag("uiOpen",(in Row r)=>r.uiOpen),
+            Int("behindHidden",(in Row r)=>r.behindHidden),
+            Long("behindQueued",(in Row r)=>r.behindQueued),
+            Long("behindApplied",(in Row r)=>r.behindApplied),
+            Long("behindRevealed",(in Row r)=>r.behindRevealed),
+            Int("pcGateHidden",(in Row r)=>r.pcGateHidden)
+        };
+        readonly Plugin host; readonly FrameTiming[] timing=new FrameTiming[1];
+        // Row storage and the recorders exist only for the duration of a capture (Start to the end of Stop).
+        Row[] rows;ShadowRecorders shadows;RenderRecorders render;ThreadCpuRecorders cpu;
         int count,lastMode=-1,modeStart; ProfilerRecorder draws,batches; string start;
         RuntimeMetrics metrics;string outputFile;
-        readonly ShadowRecorders shadows=new ShadowRecorders();
-        readonly RenderRecorders render=new RenderRecorders();
-        readonly ThreadCpuRecorders cpu=new ThreadCpuRecorders();
         BenchmarkCaptureClock captureClock;
         double captureStarted,anchorRealtime,nextProgress,progressExpires;
         DateTime anchorUtc;
@@ -68,7 +189,6 @@ namespace FuckThisCulling
             if(MatchedActive){Stop("user stop");return;}
             if(Active){host.Report("Stop the current frame CSV capture before starting a matched benchmark.");return;}
             if(!host.RaidReady){host.Report("Matched A/D benchmark requires a started, live raid.");return;}
-            if(host.ShadowExperimentState!=0){host.Report("Stop the shadow experiment before starting a matched benchmark.");return;}
             originalHiZ=host.BenchmarkRequestedHiZ;
             matched=new MatchedArmSchedule(host.MatchedArmSeconds.Value,host.MatchedWarmupSeconds.Value,host.MatchedRepeats.Value);
             try
@@ -87,21 +207,24 @@ namespace FuckThisCulling
         {
             count=0;lastMode=-1;anchorRealtime=Time.realtimeSinceStartupAsDouble;anchorUtc=DateTime.UtcNow;start=anchorUtc.ToString("yyyyMMdd-HHmmss-fffffff",CultureInfo.InvariantCulture);
             captureStarted=anchorRealtime;captureClock=new BenchmarkCaptureClock();nextProgress=0;progressPhase="";progressExpires=0;
-            outputFile=Path.Combine(host.Directory,"captures","runtime-"+start+".csv");
+            outputFile=Path.Combine(ModPaths.EnsureCaptures(),"runtime-"+start+".csv");
             metrics=Plugin.StartRuntimeMeasurement(outputFile+".metrics.csv","Benchmark; classification="+(Application.isEditor?"editor-actual-plugin":"normal-client")+"; LateUpdate sample; legacy last-call columns retained",host);
+            rows=new Row[Capacity];shadows=new ShadowRecorders();render=new RenderRecorders();cpu=new ThreadCpuRecorders();
             try
             {
-                try{draws=ProfilerRecorder.StartNew(ProfilerCategory.Render,"Draw Calls Count",1);batches=ProfilerRecorder.StartNew(ProfilerCategory.Render,"Batches Count",1);}catch{draws.Dispose();batches.Dispose();}
+                draws=ProfilerRecorders.Open(ProfilerCategory.Render,"Draw Calls Count");batches=ProfilerRecorders.Open(ProfilerCategory.Render,"Batches Count");
                 shadows.Start(outputFile);render.Start();cpu.Start();WriteMetadata();
             }
             catch(Exception error)
             {
-                cpu.Dispose();draws.Dispose();batches.Dispose();shadows.Dispose();render.Dispose();Plugin.StopRuntimeMeasurement(host);metrics=null;
+                cpu.Dispose();draws.Dispose();batches.Dispose();shadows.Dispose();render.Dispose();ReleaseStorage();Plugin.StopRuntimeMeasurement(host);metrics=null;
                 progressText="aborted: benchmark start failed: "+error.Message;progressExpires=Time.realtimeSinceStartupAsDouble+10;
                 host.ReportBenchmarkProgress(progressText,true);throw;
             }
             Active=true;UpdateProgress(captureStarted,true);
         }
+        void ReleaseStorage()
+        {rows=null;shadows=null;render=null;cpu=null;}
         bool AdvanceMatched(double now)
         {
             if(matched==null)return true;
@@ -126,16 +249,17 @@ namespace FuckThisCulling
             var camera=host.MeasurementCamera;
             if(camera==null)camera=Camera.main;
             string map="unavailable";
-            try{var world=Singleton<GameWorld>.Instantiated?Singleton<GameWorld>.Instance:null;if(world!=null&&!string.IsNullOrEmpty(world.LocationId))map=world.LocationId;}catch{}
+            try{var world=Singleton<GameWorld>.Instantiated?Singleton<GameWorld>.Instance:null;if(world!=null&&!string.IsNullOrEmpty(world.LocationId))map=world.LocationId;}
+            catch(Exception error){Log.InfoOnce("benchmark-map","Benchmark metadata: map unavailable ("+error.GetType().Name+": "+error.Message+")");}
             using(var writer=new StreamWriter(outputFile+".benchmark-meta.txt"))
             {
                 writer.WriteLine("plugin_version="+PluginInfo.Version);
                 writer.WriteLine("assembly_mvid="+typeof(Plugin).Assembly.ManifestModule.ModuleVersionId);
                 writer.WriteLine("config_sha256="+VisibilityEngine.CensusConfigSha256(host));
                 writer.WriteLine("map="+map);
-                writer.WriteLine("camera_position="+(camera==null?"unavailable":N(camera.transform.position.x)+","+N(camera.transform.position.y)+","+N(camera.transform.position.z)));
-                writer.WriteLine("camera_rotation="+(camera==null?"unavailable":N(camera.transform.rotation.x)+","+N(camera.transform.rotation.y)+","+N(camera.transform.rotation.z)+","+N(camera.transform.rotation.w)));
-                writer.WriteLine("camera_fov="+(camera==null?"unavailable":N(camera.fieldOfView)));
+                writer.WriteLine("camera_position="+(camera==null?"unavailable":R(camera.transform.position.x)+","+R(camera.transform.position.y)+","+R(camera.transform.position.z)));
+                writer.WriteLine("camera_rotation="+(camera==null?"unavailable":R(camera.transform.rotation.x)+","+R(camera.transform.rotation.y)+","+R(camera.transform.rotation.z)+","+R(camera.transform.rotation.w)));
+                writer.WriteLine("camera_fov="+(camera==null?"unavailable":R(camera.fieldOfView)));
                 writer.WriteLine("screen="+Screen.width+"x"+Screen.height);
                 writer.WriteLine("matched_arm_seconds="+(matched==null?"0":matched.ArmSeconds.ToString(CultureInfo.InvariantCulture)));
                 writer.WriteLine("matched_warmup_seconds="+(matched==null?"0":matched.WarmupSeconds.ToString(CultureInfo.InvariantCulture)));
@@ -193,14 +317,9 @@ namespace FuckThisCulling
             value.confirmation=engine?.ConfirmationMs??0;value.diagnosticDecode=engine?.DiagnosticDecodeMs??0;value.restore=engine?.RestoreMs??0;value.hideApply=engine?.HideApplyMs??0;
             value.actionableRenderers=engine?.ActionableRenderers??0;value.scannedWords=engine?.ScannedWords??0;
             value.scanPath=engine?.ScanPath??-1;value.scanForcedWords=engine?.ScanForcedWords??0;
-            value.queryInterval=engine?.CurrentQueryInterval??1;value.querySubmitted=engine?.SubmittedThisFrame??false;value.cadenceSkipped=engine?.CadenceSkipped??0;
-            value.gpuMaskQueries=engine?.GpuMaskQueries??0;value.gpuMaskFallbacks=engine?.GpuMaskFallbacks??0;
-            value.phaseCoverageReady=engine?.PhaseCoverageReady??true;value.phaseCoverageHolds=engine?.PhaseCoverageHolds??0;
-            value.sourceJitterPhase=engine?.SourceJitterPhase??-1;value.sourceJitterPhases=engine?.SourceJitterPhases??1;value.changeDetectionMode=engine?.CurrentChangeDetection??0;
+            value.querySubmitted=engine?.SubmittedThisFrame??false;value.gpuMaskQueries=engine?.GpuMaskQueries??0;
             value.scanRepairWords=engine?.ScanRepairWords??0;value.tinyHoleHeldVisible=engine?.TinyHoleHeldVisible??0;value.tinyHoleViewResets=engine?.TinyHoleViewResets??0;
-            value.stagedSnapshotPath=engine?.StagedSnapshotPath??false;value.snapshotSourceToken=engine?.SnapshotSourceToken??0;value.snapshotSliceIndex=engine?.SnapshotSliceIndex??0;value.snapshotSliceCount=engine?.SnapshotSliceCount??1;value.snapshotDepthBytes=engine?.SnapshotDepthBytes??0;
-            value.stagedHideBudget=engine?.StagedHideBudget??0;
-            value.shadowExperiment=host.ShadowExperimentState;shadows.Sample(count);
+            shadows.Sample(count);
             render.Sample(count);value.armLabel=matched?.Label??"";value.armWarmup=matched?.Warmup(now)??false;
             value.mainThreadKcycles=mainThreadKcycles;value.renderThreadKcycles=renderThreadKcycles;value.jobWorkerKcycles=jobWorkerKcycles;value.processKcycles=processKcycles;value.uiOpen=captureClock.UiOpen;
             value.behindHidden=engine?.BehindHiddenCount??0;value.behindQueued=engine?.BehindQueuedTotal??0;value.behindApplied=engine?.BehindAppliedTotal??0;value.behindRevealed=engine?.BehindRevealedTotal??0;value.pcGateHidden=engine?.PcGateHidden??0;
@@ -213,7 +332,10 @@ namespace FuckThisCulling
         }
         internal void Stop(string reason="user stop")
         {
-            if(!Active)return;Active=false;double now=Time.realtimeSinceStartupAsDouble;cpu.Dispose();draws.Dispose();batches.Dispose();shadows.Dispose();render.Dispose();
+            if(!Active)return;Active=false;
+            try
+            {
+            double now=Time.realtimeSinceStartupAsDouble;cpu.Dispose();draws.Dispose();batches.Dispose();shadows.Dispose();render.Dispose();
             bool restore=matched!=null,complete=reason=="matched schedule complete"||(!restore&&reason=="user stop");
             if(matched?.Running==true)host.Diagnostic("Benchmark arm "+matched.Label+" ended: "+reason+".");
             matched?.Close(now);var arms=matched;matched=null;
@@ -222,27 +344,21 @@ namespace FuckThisCulling
             string file=outputFile;
             try
             {
-            using(var writer=new StreamWriter(file+".benchmark-meta.txt",true))cpu.WriteNotes(writer);
-            if(arms!=null)
-            {
-                using(var writer=new StreamWriter(file+".arms.csv"))
+                using(var writer=new StreamWriter(file+".benchmark-meta.txt",true))cpu.WriteNotes(writer);
+                if(arms!=null)
                 {
-                    writer.WriteLine("label,completed,paused,startUtc,warmupEndUtc,endUtc");
-                    foreach(var window in arms.Windows)writer.WriteLine(string.Join(",",window.Label,window.Completed?1:0,window.Paused?1:0,ArmUtc(window.Start),ArmUtc(window.WarmupEnd),ArmUtc(window.End)));
+                    using(var writer=new StreamWriter(file+".arms.csv"))
+                    {
+                        writer.WriteLine("label,completed,paused,startUtc,warmupEndUtc,endUtc");
+                        foreach(var window in arms.Windows)writer.WriteLine(string.Join(",",window.Label,window.Completed?1:0,window.Paused?1:0,ArmUtc(window.Start),ArmUtc(window.WarmupEnd),ArmUtc(window.End)));
+                    }
                 }
-            }
-            using(var writer=new StreamWriter(file))
-            {
-                writer.Write("frame,mode,modeAgeFrames,frameMs,cpuMainMs,cpuRenderMs,gpuFrameMs,drawCalls,batches,prepMs,consumeMs,callbackMs,hizMs,queryMs,readbackAge,treesSuppressed,meshesSuppressed,panesSuppressed,accepted,rejected,busyDrops,readbackErrors,debugVisible,overlay,decodeMs,applyMs,applyOperations,stateWrites,gameplayCallbacks,otherCallbacks,otherRestorations,otherRestoredRenderers,lastOtherRestoreMs,frozen,newHides,newRestores,hideTransitions,restoreTransitions,changedRenderers,decodedWords,externalRetries,pendingAdmissions,nativeJitterCycle,effectiveConfirmation,depthFlipY,pendingHides,externalDisabledChecks,dynamicRenderers,coverageSafetyMs,coverageInvalidations,dynamicCapacityDrops,coverageRestorations,coverageAuditChecks,distantDetailPolicy,distantDetailMinDistance,distantDetailMaxDiameterPixels,distantDetailMaxVisibleAreaPixels,detailDisplayWidth,detailDisplayHeight,rejectionReason,sourceTranslationMetres,sourceRotationDegrees,sourceProjectionDelta,classificationResets,incrementalPoseResults,staleExpiryRestores,confirmationVisits,startupSuppressed,decodeSetupMs,packedScanMs,classificationMs,confirmationMs,diagnosticDecodeMs,restoreMs,hideApplyMs,actionableRenderers,scannedWords,scanPath,scanForcedWords,queryInterval,sourceJitterPhase,sourceJitterPhases,cadenceSkipped,gpuMaskQueries,gpuMaskFallbacks,phaseCoverageHolds,querySubmitted,phaseCoverageReady,changeDetectionMode,scanRepairWords,tinyHoleHeldVisible,tinyHoleViewResets,"+RuntimeMetrics.CsvHeader+",stagedSnapshotPath,snapshotSourceToken,snapshotSliceIndex,snapshotSliceCount,snapshotDepthBytes,stagedHideBudget");
-                writer.Write(",shadowExperiment");shadows.WriteHeader(writer);render.WriteHeader(writer);WriteTailHeader(writer);writer.WriteLine();
-                for(int i=0;i<count;i++)
+                using(var writer=new StreamWriter(file))
                 {
-                    var r=rows[i];writer.Write(string.Join(",",r.frame,((TestMode)r.mode).ToString(),r.modeAge,N(r.dt),N(r.cpuMain),N(r.cpuRender),N(r.gpuFrame),r.draws,r.batches,N(r.prep),N(r.consume),N(r.callback),N(r.hiz),N(r.query),r.age,r.trees,r.meshes,r.panes,r.accepted,r.rejected,r.busy,r.errors,r.debug?1:0,r.overlay?1:0,N(r.decode),N(r.apply),r.applyOperations,r.writes,r.gameplayCallbacks,r.otherCallbacks,r.otherRestorations,r.otherRestoredRenderers,N(r.lastOtherRestore),r.frozen?1:0,r.newHides,r.newRestores,r.hideTransitions,r.restoreTransitions,r.changedRenderers,r.decodedWords,r.externalRetries,r.pendingAdmissions,r.nativeJitterCycle,r.effectiveConfirmation,r.flipY?1:0,r.pendingHides,r.disabledChecks,r.dynamicRenderers,N(r.coverageMs),r.coverageInvalidations,r.capacityDrops,r.coverageRestorations,r.coverageAuditChecks,r.detailPolicy,N(r.detailDistance),N(r.detailDiameter),N(r.detailVisibleArea),r.detailDisplayWidth,r.detailDisplayHeight,r.rejection,N(r.sourceTranslation),N(r.sourceRotation),N(r.sourceProjectionDelta),r.classificationResets,r.incrementalPoseResults,r.staleExpiryRestores,r.confirmationVisits,r.startupSuppressed,N(r.decodeSetup),N(r.packedScan),N(r.classification),N(r.confirmation),N(r.diagnosticDecode),N(r.restore),N(r.hideApply),r.actionableRenderers,r.scannedWords,r.scanPath,r.scanForcedWords,r.queryInterval,r.sourceJitterPhase,r.sourceJitterPhases,r.cadenceSkipped,r.gpuMaskQueries,r.gpuMaskFallbacks,r.phaseCoverageHolds,r.querySubmitted?1:0,r.phaseCoverageReady?1:0,r.changeDetectionMode,r.scanRepairWords,r.tinyHoleHeldVisible,r.tinyHoleViewResets)+","+metrics.CsvRow(r.metricRow)+","+string.Join(",",r.stagedSnapshotPath?1:0,r.snapshotSourceToken,r.snapshotSliceIndex,r.snapshotSliceCount,r.snapshotDepthBytes,r.stagedHideBudget));
-                    writer.Write(',');writer.Write(r.shadowExperiment);shadows.WriteRow(writer,i);render.WriteRow(writer,i);writer.Write(',');writer.Write(r.armLabel);writer.Write(',');writer.Write(r.armWarmup?1:0);
-                    ThreadCpuRecorders.WriteRow(writer,r.mainThreadKcycles,r.renderThreadKcycles,r.jobWorkerKcycles,r.processKcycles);writer.Write(',');writer.Write(r.uiOpen?1:0);
-                    writer.Write(',');writer.Write(r.behindHidden);writer.Write(',');writer.Write(r.behindQueued);writer.Write(',');writer.Write(r.behindApplied);writer.Write(',');writer.Write(r.behindRevealed);writer.Write(',');writer.WriteLine(r.pcGateHidden);
+                    for(int c=0;c<Columns.Length;c++)WriteColumnHeader(writer,this,c);
+                    writer.WriteLine();
+                    for(int i=0;i<count;i++)WriteRow(writer,i);
                 }
-            }
             }
             catch(Exception error)
             {
@@ -252,9 +368,31 @@ namespace FuckThisCulling
             metrics=null;
             progressText=BenchmarkProgress.Finished(Time.realtimeSinceStartupAsDouble-captureStarted,file,reason,complete);progressExpires=Time.realtimeSinceStartupAsDouble+10;
             host.ReportBenchmarkProgress(progressText,true);
+            }
+            finally{ReleaseStorage();}
         }
+        static void WriteColumnHeader(TextWriter writer,Benchmark benchmark,int column)
+        {
+            var entry=Columns[column];
+            if(entry.Group!=null){entry.Group(benchmark,writer,-1,default(Row),true);return;}
+            if(column>0)writer.Write(',');
+            writer.Write(entry.Name);
+        }
+        void WriteRow(TextWriter writer,int index)
+        {
+            ref readonly Row row=ref rows[index];
+            for(int c=0;c<Columns.Length;c++)
+            {
+                var entry=Columns[c];
+                if(entry.Group!=null){entry.Group(this,writer,index,in row,false);continue;}
+                if(c>0)writer.Write(',');
+                entry.Cell(writer,in row);
+            }
+            writer.WriteLine();
+        }
+        // The columns a matched run appends after the recorder blocks, with their leading delimiter.
         internal static void WriteTailHeader(TextWriter writer)
-        {writer.Write(",armLabel,armWarmup");ThreadCpuRecorders.WriteHeader(writer);writer.Write(",uiOpen,behindHidden,behindQueued,behindApplied,behindRevealed,pcGateHidden");}
+        {for(int c=TailStart;c<Columns.Length;c++)WriteColumnHeader(writer,null,c);}
         void UpdateProgress(double now,bool force)
         {
             string phase=!captureClock.Ready?(captureClock.CountdownSeconds>0?"countdown":"menu"):captureClock.Paused?"paused":matched==null?"plain":!matched.Running?"waiting":matched.Warmup(now)?"warmup":"arm";
@@ -281,7 +419,6 @@ namespace FuckThisCulling
             finally{GUI.depth=depth;}
         }
         string ArmUtc(double time)=>double.IsNaN(time)?"":anchorUtc.AddSeconds(time-anchorRealtime).ToString("O",CultureInfo.InvariantCulture);
-        static string N(double n)=>n.ToString("R",CultureInfo.InvariantCulture);
     }
     // Pure clock/state model: labels are allocated once, never by the frame sampler.
     internal sealed class MatchedArmSchedule
@@ -321,7 +458,6 @@ namespace FuckThisCulling
         }
         internal double Elapsed(double now)=>Running?Math.Max(0,(double.IsNaN(pausedAt)?now:pausedAt)-startedAt):0;
         internal bool Warmup(double now)=>Running&&Elapsed(now)<WarmupSeconds;
-        internal bool Tick(double now,bool targetActive)=>Tick(now,targetActive,false);
         internal bool Tick(double now,bool targetActive,bool paused)
         {
             if(Complete)return false;

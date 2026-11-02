@@ -1,7 +1,6 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.Linq.Expressions;
 using Koenigz.PerfectCulling;
 using Koenigz.PerfectCulling.EFT;
 using UnityEngine;
@@ -33,7 +32,6 @@ namespace FuckThisCulling
         private string lightFailure;
         private double lightNotReadySince=double.NaN;
         private const int LightStepsPerFrame=512;
-        private const double LightReadinessTimeout=5d;
         private string LightStatus=>$"; lights followed {lightFollowed}, light passes={lightRefreshPasses}, enables={lightEnables}, disables={lightDisables}, relinquished={lightRelinquished}, light fail-open={lightFailure??"none"}";
 
         private void PrepareLightEligibility(PerfectCullingCrossSceneGroup[] components,Layout layout,Snapshot saved)
@@ -42,10 +40,8 @@ namespace FuckThisCulling
             lightStopped=false;lightGeneration=-1;lightNotReadySince=double.NaN;
             try
             {
-                // Compile at handoff; reflection would box every component counter read.
-                var parameter=Expression.Parameter(typeof(PerfectCullingCrossSceneGroup),"component");
-                lightGroupCounter=Expression.Lambda<Func<PerfectCullingCrossSceneGroup,int>>(
-                    Expression.Field(parameter,layout.GroupCounter),parameter).Compile();
+                // Compiled once per Layout; reflection would box every component counter read.
+                lightGroupCounter=layout.GroupCounterAccessor;
                 foreach(var component in components??Array.Empty<PerfectCullingCrossSceneGroup>())
                 {
                     if(!SceneObject(component))continue;
@@ -103,20 +99,6 @@ namespace FuckThisCulling
             if(visible)lightEnables++;else lightDisables++;
         }
 
-        private bool TryLightSourceVisible(LightSource source,out bool visible)
-        {
-            if(!SceneObject(source.Component)||source.Group==null||source.SyncRoot==null)
-                throw new InvalidOperationException("light bake membership lost");
-            lock(source.SyncRoot)
-            {
-                int counter=lightGroupCounter(source.Component);
-                if(source.Component.AllowAdaptiveGridMapping&&!PcDynamicGridPassthrough.GroupDecoded(source.Component,counter))
-                {visible=false;return false;}
-                visible=source.Group.updateCounter==counter;
-                return true;
-            }
-        }
-
         // Each step visits one captured membership (or retires one dead/relinquished light).
         // Native PC writes last-writer-wins; OR across all groups is deliberately conservative.
         private sealed class LightRefreshCursor : IEnumerator
@@ -148,7 +130,8 @@ namespace FuckThisCulling
                 {index++;sourceIndex=0;visible=false;return true;}
                 if(sourceIndex<state.Sources.Count)
                 {
-                    if(!gate.TryLightSourceVisible(state.Sources[sourceIndex],out bool sourceVisible))
+                    var source=state.Sources[sourceIndex];
+                    if(!TryGroupVisible(source.Component,source.Group,source.SyncRoot,gate.lightGroupCounter,"light",out bool sourceVisible))
                     {Abort();return false;}
                     visible|=sourceVisible;sourceIndex++;
                 }
@@ -206,7 +189,7 @@ namespace FuckThisCulling
         private void LightReadinessLost(double now,string reason)
         {
             if(double.IsNaN(lightNotReadySince))lightNotReadySince=now;
-            if((reason!=null&&reason.IndexOf("failed",StringComparison.OrdinalIgnoreCase)>=0)||now-lightNotReadySince>=LightReadinessTimeout)
+            if((reason!=null&&reason.IndexOf("failed",StringComparison.OrdinalIgnoreCase)>=0)||now-lightNotReadySince>=ReadinessTimeout)
                 FailOpenLights(reason??"desired decode readiness timed out");
         }
         private void FailOpenLights(string reason)
@@ -226,8 +209,7 @@ namespace FuckThisCulling
                 catch(Exception) { /* Preserve the journal so Restore can retry the native baseline. */ }
             }
             lightFollowed=0;
-            try{RetainedLog?.Invoke("PC light eligibility failed open: "+reason+"; followed lights released, following stopped");}
-            catch(Exception) { }
+            SafeLog("PC light eligibility failed open: "+reason+"; followed lights released, following stopped");
         }
         private bool CanRestoreLight(CullingObject light,Snapshot saved)
         {

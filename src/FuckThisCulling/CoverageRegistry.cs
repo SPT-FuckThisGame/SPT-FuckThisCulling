@@ -150,7 +150,8 @@ namespace FuckThisCulling
         {
             var e=entries[index];e.coldAuditRemaining=0;
             DetachDisabledLod(index,e);
-            foreach(var owner in Owners(e).ToArray())if(ownerEntries.TryGetValue(owner,out var list)){list.Remove(index);if(list.Count==0)ownerEntries.Remove(owner);}
+            // The body only edits ownerEntries, never e's owner fields, so the lazy sequence needs no copy.
+            foreach(var owner in Owners(e))if(ownerEntries.TryGetValue(owner,out var list)){list.Remove(index);if(list.Count==0)ownerEntries.Remove(owner);}
             var r=e.renderer;ReadOwners(e);
             e.unsupportedRecoveryDriver=HasUnsupportedDriver(e);
             e.kind=MaterialKind(r.sharedMaterials,out e.decal);if(e.window!=null)e.kind=2;
@@ -288,7 +289,7 @@ namespace FuckThisCulling
             auditStudy?.Change(e,4);
             RemoveCoverageAudit(index);
             if(!ReferenceEquals(e.renderer,null)){rendererIndex.Remove(e.renderer);scanSeen.Remove(e.renderer);}
-            foreach(var owner in Owners(e).ToArray())
+            foreach(var owner in Owners(e))
                 if(ownerEntries.TryGetValue(owner,out var indices)){indices.Remove(index);if(indices.Count==0)ownerEntries.Remove(owner);}
             if(e.dynamic)
             {
@@ -339,14 +340,6 @@ namespace FuckThisCulling
             Walk(owner.transform,false);
         }
         void RefreshCoverage()
-        {RefreshCoverageCore(false);}
-        void RefreshOwnedCoverage()
-        {
-            // Settled objects keep their cached world-space proof. Known native
-            // mutations revoke it synchronously through CoverageLifecycle. Do
-            // not re-walk every held object before each camera render.
-        }
-        void RefreshCoverageCore(bool ownedOnly)
         {
             if(dynamicEntries==null){Metrics?.Add(RuntimeMetrics.Counter.CoverageNoRegistry);return;} // Isolated uninitialized CPU fixtures.
             AttachAuditPopulation(Metrics);auditStudy?.Batch();
@@ -380,11 +373,8 @@ namespace FuckThisCulling
                 // they retain cached bounds until a native lifecycle mutation.
                 // Only unrecognized entries have a bounded fallback audit.
                 // A queued hide still checks its actual geometry before writing.
-                if(!ownedOnly)
-                {
-                    if(!auditLanesReady)InitializeAuditLanes();
-                    RunBackgroundAudit(ColdRecoveryCount>0||coldRecovery.Phase!=FuckThisCulling.ColdRecoveryPhase.Idle?Time.unscaledTimeAsDouble:0);
-                }
+                if(!auditLanesReady)InitializeAuditLanes();
+                RunBackgroundAudit(ColdRecoveryCount>0||coldRecovery.Phase!=FuckThisCulling.ColdRecoveryPhase.Idle?Time.unscaledTimeAsDouble:0);
             }
             catch(Exception ex){Fail(ex);}
             finally{double elapsed=MillisecondsSince(start);CoverageMs+=elapsed;Metrics?.Duration(RuntimeMetrics.Counter.CoverageMs,elapsed);Metrics?.Add(RuntimeMetrics.Counter.CoverageCalls);}
@@ -514,8 +504,6 @@ namespace FuckThisCulling
                 // Mutations mark all captured packets synchronously, including
                 // busy readbacks and retained data. No full dynamic sweep.
                 foreach(int index in slot.invalidatedEntries)GuardCoverageLane(slot,index);
-                if(slot.ranged)
-                    for(int index=slot.sourceBoxCount;index<entries.Count;index++)GuardCoverageLane(slot,index);
                 return;
             }
             // Legacy isolated fixtures construct versioned packets directly.
@@ -527,16 +515,14 @@ namespace FuckThisCulling
         }
         void GuardCoverageLane(Slot slot,int index)
         {
-            int local=PacketLocalWord(slot,index/4);if(local<0)return;
-            int word=4+local,shift=(index&3)*8;
+            int word=4+index/4,shift=(index&3)*8;
             if(word>=slot.data.Length)return;
             slot.data[word]=(slot.data[word]&~(255u<<shift))|((22u<<2|2u)<<shift);
         }
         void InvalidateCoveragePackets(int index)
         {
-            if(snapshotActive)snapshot.invalidatedEntries.Add(index);
             if(slots==null)return;
-            foreach(var slot in slots)if(slot!=null&&slot.coverageRecorded&&PacketLocalWord(slot,index/4)>=0)slot.invalidatedEntries.Add(index);
+            foreach(var slot in slots)if(slot!=null&&slot.coverageRecorded)slot.invalidatedEntries.Add(index);
         }
         void SnapshotCoverage(Slot slot)
         {

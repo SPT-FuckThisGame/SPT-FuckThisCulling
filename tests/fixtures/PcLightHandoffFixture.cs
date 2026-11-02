@@ -12,7 +12,6 @@ var layout=Activator.CreateInstance(gt.GetNestedType("Layout",BindingFlags.NonPu
 object Get(object o,string n)=>o.GetType().GetField(n,flags).GetValue(o);
 void Set(object o,string n,object value)=>o.GetType().GetField(n,flags).SetValue(o,value);
 object Call(object o,string n,params object[] args)=>o.GetType().GetMethod(n,flags).Invoke(o,args);
-object StaticCall(string n,params object[] args)=>gt.GetMethod(n,staticFlags).Invoke(null,args);
 var worker=((FieldInfo)Get(layout,"Threads")).DeclaringType;var switcher=((FieldInfo)Get(layout,"SwitcherRenderers")).DeclaringType;
 object StaticValue(Type t,string n)=>t.GetField(n,staticFlags)?.GetValue(null)??t.GetProperty(n,staticFlags)?.GetValue(null)??throw new Exception("Missing native static flag "+n);
 bool WorkerFlag()=>(bool)StaticValue(worker,"disableWorkThread");bool SwitcherFlag()=>(bool)StaticValue(switcher,"AllowRuntimeUpdate");
@@ -131,7 +130,9 @@ try
         visible._componentsToTurnOff.Clear();visible.IsVisible=false;
     }
     {
-        var gate=Gate();var saved=Get(gate,"snapshot");StaticCall("CaptureLightAutocull",saved,Typed(componentType,null,owner,other));
+        // Production capture only: Collect fills the prepared light set, SnapshotSteps records originals; no handoff, eligibility or worker write.
+        var gate=Gate();Call(gate,"Collect",Typed(componentType,null,owner,other),Array.CreateInstance(switcherType,0),layout);
+        var capture=(System.Collections.IEnumerator)Call(gate,"SnapshotSteps");while(capture.MoveNext()){}
         Check(Lights(gate).Count==3&&!hidden.IsAutocullVisible,"capture alone has no eligibility mutation and skips null owner");
         Check(NativeWorker(hidden)==null,"capturing originals creates no native component worker");
         Call(gate,"Restore");

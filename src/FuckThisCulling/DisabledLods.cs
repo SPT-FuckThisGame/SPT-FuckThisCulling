@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace FuckThisCulling
 {
-    // Experimental (opt-in, captured when Hi-Z starts). While every renderer of an enabled LODGroup is fully hidden
+    // Hidden-LOD disabling (`[Experiments] DisableHiddenLodGroups`, default on, captured when Hi-Z starts). While every renderer of an enabled LODGroup is fully hidden
     // (enabled=false or forceRenderingOff; never ShadowsOnly), LODGroup.enabled=false removes the group from Unity's
     // LODGroupManager so CalculateLODMasks no longer visits it. A member is hidden when engine-owned-hidden or held hidden by the
     // PC gate's own write (retained/follower state; PcGeometryGate.HidesDetail). Disabling clears every member's LOD registration and a
@@ -190,7 +190,10 @@ namespace FuckThisCulling
                 g=new DisabledLodGroup{group=group,go=group.gameObject};
                 lodGroups.Add(group,g);LodGroupsTracked++;
                 e.lodGroup=g;
-                // A Perfect Culling cell group is a separate ownership boundary.
+                // A Perfect Culling cell group is a separate ownership boundary. Ordering contract: IsPcLodGroup answers from the groups the
+                // gate captured in the handoff Snapshot phase (PcGeometryGate.CaptureLodGroupsSteps); it cannot tell "not captured yet" from
+                // "no cell groups", so it is not asserted. Resolution is deferred while shadowTopologyPreparing/shadowFinalizing
+                // (DisabledLodResolutionDeferred), which spans the whole handoff, so no group resolves before that capture.
                 if(pc!=null&&pc.IsPcLodGroup(group)){InvalidateDisabledLod(g,"pc-cell");return;}
                 if(disabledLodShadowStates==null)DisabledLodShadowState(r);
                 disabledLodRenderers.Clear();disabledLodMembers.Clear();disabledLodShadowMembers.Clear();
@@ -320,7 +323,11 @@ namespace FuckThisCulling
                 }
                 group.enabled=true;
             }
-            catch{if(!g.ineligible){g.ineligible=true;g.ineligibleReason="setter-exception";LodGroupsIneligible++;}}
+            catch(Exception error)
+            {
+                if(!g.ineligible){g.ineligible=true;g.ineligibleReason="setter-exception:"+error.GetType().Name;LodGroupsIneligible++;}
+                Log.WarningOnce("lodgroup-setter:"+group.GetInstanceID(),"Re-enabling LODGroup (instance "+group.GetInstanceID()+") threw "+error.GetType().Name+": "+error.Message+"; the group is left ineligible for hidden-LOD disabling.");
+            }
         }
         bool DisabledLodMemberHidden(Entry e)
         {
@@ -415,10 +422,11 @@ namespace FuckThisCulling
             {
                 if(disabledLodMembershipCursor>=disabledLodActive.Count)disabledLodMembershipCursor=0;
                 var g=disabledLodActive[disabledLodMembershipCursor];
-                bool valid;
-                try{valid=g.group!=null&&ValidateDisabledLodMembers(g);}catch{valid=false;}
+                bool valid;string failure=null;
+                try{valid=g.group!=null&&ValidateDisabledLodMembers(g);}catch(Exception error){valid=false;failure=error.GetType().Name;}
                 if(valid){g.membershipValidatedAt=now;if(++disabledLodMembershipCursor>=disabledLodActive.Count)disabledLodMembershipCursor=0;continue;}
-                InvalidateDisabledLod(g,"membership-changed");
+                if(failure!=null)Log.InfoOnce("lodgroup-membership:"+failure,"Hidden-LOD membership validation threw "+failure+"; the group is released and left ineligible.");
+                InvalidateDisabledLod(g,failure==null?"membership-changed":"membership-exception:"+failure);
                 DisabledLodAuditReleases++;
                 Metrics?.Add(RuntimeMetrics.Counter.DisabledLodAuditReleased);
             }

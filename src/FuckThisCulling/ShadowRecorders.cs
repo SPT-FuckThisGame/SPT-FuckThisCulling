@@ -24,8 +24,6 @@ namespace FuckThisCulling
             "Shadows.CullShadowCastersDirectional","Shadows.CullShadowCastersLocal","Shadows.PrepareShadowmap","Shadows.ExtractCasters","Shadows.SplitAndSortCasters","Culling","DistantShadowObjects"};
         static int Compare(Entry a,Entry b)
         {int n=StringComparer.Ordinal.Compare(a.name,b.name);return n!=0?n:StringComparer.Ordinal.Compare(a.category.Name,b.category.Name);}
-        static ProfilerRecorder Open(Entry entry)
-        {try{return ProfilerRecorder.StartNew(entry.category,entry.name,1,ProfilerRecorderOptions.Default|ProfilerRecorderOptions.SumAllSamplesInFrame);}catch{return default(ProfilerRecorder);}}
         internal void Start(string output)
         {
             Dispose();count=0;
@@ -58,7 +56,7 @@ namespace FuckThisCulling
                     writer.WriteLine("index\tname\tcategory\tunitType\tdataType\tValidAtStart");
                     foreach(var entry in selected)
                     {
-                        int index=count++;recorders[index]=Open(entry);
+                        int index=count++;recorders[index]=ProfilerRecorders.Open(entry.category,entry.name,true);
                         writer.WriteLine(index+"\t"+entry.name+"\t"+entry.category.Name+"\t"+entry.unit+"\t"+entry.data+"\t"+recorders[index].Valid);
                     }
                     writer.WriteLine("ALL available handles containing Shadow or Cull (ordinal name order):");

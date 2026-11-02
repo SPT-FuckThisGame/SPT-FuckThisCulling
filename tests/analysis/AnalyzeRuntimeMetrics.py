@@ -170,7 +170,7 @@ def group_report(rows, numeric, warmup, first_group):
                   coverageRejectionCheckOccurrences=summed(selected, BACKGROUND_AUDIT_COVERAGE) if scoped_available else None,
                   reasonScope='Full eligibility CHECK occurrences inside the serial main-thread background audit batch only, including partial work on failure. Cold-deferred visits retain renderer-liveness/immediate-parent checks but do not evaluate these reasons. Outside pending-geometry/static checks are excluded. Not necessarily one check per renderer or an exhaustive AuditVisits partition; Coverage reasons overlap EligibilityCoverage.')
     scans = ['delta' + name for name in (
-        'ScanCpuPolicy', 'ScanDiagnosticFallback', 'ScanTokenGapFallback',
+        'ScanTokenGapFallback',
         'ScanInitialFallback', 'ScanDenseFallback', 'ScanGpuSparse',
     ) if 'delta' + name in delta]
     scan_total = summed(selected, scans)
@@ -187,7 +187,7 @@ def group_report(rows, numeric, warmup, first_group):
         n, d = total(selected, 'delta' + numerator), total(selected, 'delta' + denominator)
         ages[name] = dict(frameSum=n, samples=d, meanFrames=ratio(n, d))
     visits = total(selected, 'deltaAuditVisits')
-    fallback_names = ('deltaScanDiagnosticFallback', 'deltaScanTokenGapFallback', 'deltaScanInitialFallback', 'deltaScanDenseFallback')
+    fallback_names = ('deltaScanTokenGapFallback', 'deltaScanInitialFallback', 'deltaScanDenseFallback')
     return dict(engineEpoch=rows[0]['engineEpoch'], mode=rows[0]['metricMode'],
                 inputCount=len(rows), count=len(selected), durationSeconds=duration,
                 epochObservedSeconds=origin, warmupEndsSeconds=boundary,

@@ -8,11 +8,11 @@ namespace FuckThisCulling.UnitTests
         sealed class Consumer
         {
             internal readonly string Name;internal readonly VisibilityDeltaCache Cache;internal readonly DeltaCacheReference Reference;
-            internal readonly uint[] Previous;internal readonly bool[] NeedsBaseline;internal readonly int Stride;
-            internal Consumer(string name,int count,bool actions,int stride=1,bool tiny=false)
+            internal readonly uint[] Previous;internal readonly bool[] NeedsBaseline;
+            internal Consumer(string name,int count,bool actions,bool tiny=false)
             {
                 Name=name;Cache=new VisibilityDeltaCache(count);Reference=new DeltaCacheReference(count,actions,tiny);
-                Previous=new uint[(count+3)/4];NeedsBaseline=new bool[Previous.Length];Stride=stride;
+                Previous=new uint[(count+3)/4];NeedsBaseline=new bool[Previous.Length];
                 if(actions)Cache.EnableActionFiltering();if(tiny)Cache.SetTinyHoleFiltering(true);
             }
         }
@@ -69,11 +69,10 @@ namespace FuckThisCulling.UnitTests
             for(int i=0;i<raw.Length;i++)result[i/4]|=(uint)raw[i]<<((i%4)*8);
             return result;
         }
-        static List<int> Scope(int words,int stride,int cohort)
+        static List<int> All(int words)
         {
-            var result=new List<int>();
-            for(int group=cohort;group*32<words;group+=stride)
-                for(int j=0;j<Math.Min(32,words-group*32);j++)result.Add(group*32+j);
+            var result=new List<int>(words);
+            for(int word=0;word<words;word++)result.Add(word);
             return result;
         }
         static uint[] Packet(Random random,uint[] words,uint[] previous,IReadOnlyList<int> scope,int count,int token,int predecessor,bool full=false,int extraCap=int.MaxValue,bool[] baseline=null)
@@ -116,9 +115,8 @@ namespace FuckThisCulling.UnitTests
             {
                 var random=new Random(seed);bool actions=seed%2==0;int words=(count+3)/4;
                 var linear=new Consumer("L",count,actions);var masked=new Consumer("M",count,actions);
-                var range=new Consumer("R",count,actions);var stride2=new Consumer("S2",count,actions,2);var stride3=new Consumer("S3",count,actions,3);
-                var negative=new Consumer("M-prime",count,actions);Consumer[] consumers={linear,masked,range,stride2,stride3,negative};
-                Setup(random,count,consumers);var raw=new byte[count];var generated=new uint[words];var all=Scope(words,1,0);
+                var negative=new Consumer("M-prime",count,actions);Consumer[] consumers={linear,masked,negative};
+                Setup(random,count,consumers);var raw=new byte[count];var generated=new uint[words];var all=All(words);
                 int predecessor=-1,lastConsumedToken=-1;bool diverged=false;
                 for(int step=0;step<40;step++)
                 {
@@ -136,8 +134,7 @@ namespace FuckThisCulling.UnitTests
                     {
                         foreach(var c in consumers)
                         {
-                            var scope=c.Stride==1?all:Scope(words,c.Stride,step%c.Stride);
-                            c.Reference.Consume(raw,scope);
+                            c.Reference.Consume(raw,all);
                             if(c==linear)c.Cache.Update(maskPacket,4);
                             else if(c==masked)
                             {
@@ -150,15 +147,8 @@ namespace FuckThisCulling.UnitTests
                                 var packet=Packet(random,packed,generated,all,count,token,predecessor,baseline:c.NeedsBaseline);
                                 c.Cache.AdvanceGpuRepairs();c.Cache.UpdateGpuMask(packet,4+words+1,4);
                             }
-                            else
-                            {
-                                var packet=Packet(random,packed,c.Previous,scope,count,token,predecessor,baseline:c.NeedsBaseline);
-                                int first=scope.Count==0?0:scope[0];
-                                c.Cache.AdvanceGpuRepairsRange(first,scope.Count,c.Stride);
-                                c.Cache.UpdateRange(packet,first,scope.Count,4+scope.Count+1,c.Stride);
-                            }
                             if(c==negative)diverged|=Difference(c,count)!=null;else AssertConsumer(c,count);
-                            foreach(int word in scope){c.Previous[word]=packed[word];c.NeedsBaseline[word]=false;}
+                            foreach(int word in all){c.Previous[word]=packed[word];c.NeedsBaseline[word]=false;}
                         }
                         lastConsumedToken=token;
                     }
@@ -175,7 +165,7 @@ namespace FuckThisCulling.UnitTests
             {
                 var random=new Random(seed);var consumer=new Consumer("tiny-sparse",count,seed%2==0,tiny:true);Consumer[] consumers={consumer};
                 Setup(random,count,consumers);var raw=new byte[count];int words=(count+3)/4,budget=Math.Max(32,words/8);
-                var all=Scope(words,1,0);var pendingRaw=new HashSet<int>();var pendingMetadata=new HashSet<int>();
+                var all=All(words);var pendingRaw=new HashSet<int>();var pendingMetadata=new HashSet<int>();
                 for(int step=0;step<40;step++)
                 {
                     Program.Context=$"seed={seed} step={step} count={count} tiny";
@@ -352,7 +342,6 @@ namespace FuckThisCulling.UnitTests
             Throws<ArgumentException>(()=>cache.Update(new uint[4]));
             var tail=new uint[40];tail[39]=2;
             Throws<ArgumentException>(()=>cache.UpdateGpuMask(tail,38),"GPU mask exceeds packed capacity");
-            Throws<ArgumentException>(()=>cache.UpdateRange(new uint[5],0,1));
         }
     }
 }

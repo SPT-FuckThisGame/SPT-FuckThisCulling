@@ -20,13 +20,13 @@ object Engine(int capacity)
     var h=Empty(ht);Set(h,"<Mode>k__BackingField",Enum.Parse(a.GetType("FuckThisCulling.TestMode"),"D"));
     Set(h,"debugSetting",Config(false));Set(h,"<Directory>k__BackingField","@@OUT@@/coverage-trace-fixture");
     foreach(string n in new[]{"CullLoot","CullMovables","CullWindows","IncludePanes"})Set(h,n,Config(true));
-    Set(h,"KeepShadows",Config(false));Set(h,"CoverJitterCycle",Config(false));Set(h,"StableQueries",Config(1));Set(h,"BoundsScale",Config(1.05f));Set(h,"BoundsPadding",Config(.75f));Set(h,"HideBudget",Config(256));Set(h,"DisabledCheckBudget",Config(32));
+    Set(h,"KeepShadows",Config(false));Set(h,"CoverJitterCycle",Config(false));Set(h,"StableQueries",Config(1));Set(h,"BoundsScale",Config(1.05f));Set(h,"BoundsPadding",Config(.75f));Set(h,"HideBudget",Config(256));Set(h,"MaxExternalStatusChecksPerFrame",Config(32));
     var engine=Empty(et);Set(engine,"host",h);Set(engine,"pc",Activator.CreateInstance(a.GetType("FuckThisCulling.PcGeometryGate"),true));Set(engine,"mask",-1);Set(engine,"registryReady",true);Set(engine,"generation",1);Set(engine,"pendingHead",-1);Set(engine,"pendingTail",-1);Set(engine,"budgetFrame",-1);Set(engine,"coverageFrame",-1);
     foreach(string n in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline"}){var f=et.GetField(n,flags);f.SetValue(engine,Activator.CreateInstance(f.FieldType));}
     foreach(string n in new[]{"Eligible","InFrustum","Suppressed","AlreadyDisabled"})Set(engine,n,new int[3]);
     Set(engine,"boxes",Array.CreateInstance(boxType,capacity));Set(engine,"applyQueue",new int[capacity]);Set(engine,"slots",Array.CreateInstance(slotType,3));Set(engine,"deltaCache",Activator.CreateInstance(a.GetType("FuckThisCulling.VisibilityDeltaCache"),flags,null,new object[]{capacity},null));return engine;
 }
-var engine=Engine(8);var host=Get(engine,"host");Set(host,"StableQueries",Config(1));Set(engine,"gpuChanges",true);Set(engine,"compactWords",6);Set(engine,"dirtyMaskWords",1);Set(engine,"lastDecodedToken",-1);
+var engine=Engine(8);var host=Get(engine,"host");Set(host,"StableQueries",Config(1));Set(engine,"compactWords",6);Set(engine,"dirtyMaskWords",1);Set(engine,"words",8);Set(engine,"lastDecodedToken",-1);
 var go=Cube("HiZ GPU mask chain cube");var r=go.GetComponent<MeshRenderer>();Call(engine,"AddCandidate",r,go.GetComponent<MeshFilter>(),r.sharedMaterials);
 var entries=(System.Collections.IList)Get(engine,"entries");var e=entries[0];var slots=(Array)Get(engine,"slots");
 object Packet(int token,byte raw,int predecessor,uint mask)
@@ -36,16 +36,16 @@ object Packet(int token,byte raw,int predecessor,uint mask)
 void Consume(object s){Set(engine,"retained",s);Set(engine,"budgetFrame",-1);Call(engine,"ConsumeRetained","");}
 try
 {
-    Consume(Packet(1,1,0,1));Check(r.forceRenderingOff&&(long)Get(engine,"GpuMaskFallbacks")==1,"first GPU packet establishes full CPU baseline");
-    Consume(Packet(3,0,2,0));Check(!r.forceRenderingOff&&(long)Get(engine,"GpuMaskFallbacks")==2,"dropped visible predecessor with empty GPU mask still reveals through full fallback");
+    Consume(Packet(1,1,0,1));Check(r.forceRenderingOff&&(long)Get(engine,"GpuMaskQueries")==0,"first GPU packet establishes full CPU baseline");
+    Consume(Packet(3,0,2,0));Check(!r.forceRenderingOff&&(long)Get(engine,"GpuMaskQueries")==0,"dropped visible predecessor with empty GPU mask still reveals through full fallback");
     Consume(Packet(4,1,3,1));Check(r.forceRenderingOff&&(long)Get(engine,"GpuMaskQueries")==1,"consecutive predecessor uses dirty mask and normal hide proof");
     var guarded=Packet(5,1,4,0);Call(engine,"InvalidateEntry",0);Consume(guarded);
     Check(!r.forceRenderingOff&&((uint[])Get(guarded,"data"))[4]==(22u<<2|2u),"current CPU geometry guard uses sparse repair and uncertainty");
-    long fallback=(long)Get(engine,"GpuMaskFallbacks");Consume(Packet(6,1,5,0));
-    Check(r.forceRenderingOff&&(long)Get(engine,"GpuMaskFallbacks")==fallback&&(int)Get(engine,"ScanRepairWords")==1,"packet after a CPU guard repairs one word even when GPU raw state never changed");
+    long queries=(long)Get(engine,"GpuMaskQueries");Consume(Packet(6,1,5,0));
+    Check(r.forceRenderingOff&&(long)Get(engine,"GpuMaskQueries")==queries+1&&(int)Get(engine,"ScanRepairWords")==1,"packet after a CPU guard repairs one word even when GPU raw state never changed");
     Consume(Packet(7,3,6,1));Check(r.forceRenderingOff&&((int[])Get(engine,"InFrustum"))[0]==0,"GPU frustum-only delta retains owned hidden state");
-    Call(engine,"RestoreAll");fallback=(long)Get(engine,"GpuMaskFallbacks");Consume(Packet(8,3,7,0));
-    Check(!r.forceRenderingOff&&!(bool)Get(e,"desired")&&(long)Get(engine,"GpuMaskFallbacks")==fallback,"CPU ownership force is processed sparsely despite empty GPU mask");
+    Call(engine,"RestoreAll");queries=(long)Get(engine,"GpuMaskQueries");Consume(Packet(8,3,7,0));
+    Check(!r.forceRenderingOff&&!(bool)Get(e,"desired")&&(long)Get(engine,"GpuMaskQueries")==queries+1,"CPU ownership force is processed sparsely despite empty GPU mask");
     Consume(Packet(9,1,8,1));Check(r.forceRenderingOff,"chain resumes after forced fallback without missed visibility");
     var ct=a.GetType("FuckThisCulling.VisibilityDeltaCache");var cache=Activator.CreateInstance(ct,flags,null,new object[]{260},null);const int words=65,maskOffset=69;
     var baseline=new uint[72];for(int w=0;w<words;w++)baseline[4+w]=0x01010101;

@@ -15,6 +15,8 @@ string N(double v)=>v.ToString("R",System.Globalization.CultureInfo.InvariantCul
 string Hash(byte[] b){using(var s=System.Security.Cryptography.SHA256.Create())return BitConverter.ToString(s.ComputeHash(b)).Replace("-","").ToLowerInvariant();}
 object Empty(Type t)=>System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t);
 void Set(object o,string n,object v)=>o.GetType().GetField(n,flags).SetValue(o,v);
+// The installed baseline image can predate the key-matching field names; set whichever name the image has.
+void SetEither(object o,string n,string baselineName,object v){var f=o.GetType().GetField(n,flags)??o.GetType().GetField(baselineName,flags);if(f==null)throw new Exception("Missing field "+n+" ("+baselineName+") on "+o.GetType().FullName);f.SetValue(o,v);}
 object Get(object o,string n)=>o.GetType().GetField(n,flags).GetValue(o);
 object Call(object o,string n,params object[] args){try{return o.GetType().GetMethod(n,flags).Invoke(o,args);}catch(TargetInvocationException e){throw new Exception(n+" failed",e.InnerException??e);}}
 Delegate Bind(MethodInfo m,Type d)
@@ -63,7 +65,7 @@ string run="@@OUT@@/cpu-runtime-followup-20261027/engine-"+DateTime.UtcNow.ToStr
 System.IO.Directory.CreateDirectory(run);
 var objects=new List<GameObject>();var renderers=new List<MeshRenderer>();var savedEnabled=new List<bool>();var savedForced=new List<bool>();var savedShadows=new List<UnityEngine.Rendering.ShadowCastingMode>();var engines=new List<object>();
 var oldCulture=System.Threading.Thread.CurrentThread.CurrentCulture;var oldUi=System.Threading.Thread.CurrentThread.CurrentUICulture;bool oldPause=EditorApplication.isPaused;object ownedCapture=null;
-string policy="Mode=D;KeepShadows=false;PreservedShadowMinDiameter=0;CullLoot/CullMovables/CullWindows/IncludePanes=true;CoverJitterCycle=false;StableQueries=core:2,audit:1;BoundsScale=1.05;BoundsPadding=0.75;HideBudget=256;DisabledCheckBudget=32;DynamicRefreshBudget=128;DynamicAuditMs=1000(nonbinding fixture only);SlowUnsupportedRecovery=false(explicit fast A/B arm; absent in installed baseline);optional engine policies remain uninitialized/disabled; no production config edited";
+string policy="Mode=D;KeepShadows=false;PreservedShadowMinDiameter=0;CullLoot/CullMovables/CullWindows/IncludePanes=true;CoverJitterCycle=false;StableQueries=core:2,audit:1;BoundsScale=1.05;BoundsPadding=0.75;HideBudget=256;MaxExternalStatusChecksPerFrame=32;MaxUnownedDynamicRefreshesPerFrame=128;MaxDynamicAuditMilliseconds=1000(nonbinding fixture only);SlowUnsupportedRecovery=false(explicit fast A/B arm; absent in installed baseline);optional engine policies remain uninitialized/disabled; no production config edited";
 string provenance="classification=non-live;fixture=RuntimeMetricsEngineFixture;ordinary temporary native MeshRenderer flags/actual packed consumer and fallback audit;installed.sha256="+Hash(baselineImage)+";current.sha256="+Hash(currentImage)+";"+policy;
 MeshRenderer Cube(string name)
 {
@@ -77,7 +79,7 @@ object Engine(Assembly a,int capacity,int stable)
     var ns=a.GetName().Name+".";var et=a.GetType(ns+"VisibilityEngine",true);var host=Empty(a.GetType(ns+"Plugin",true));
     Set(host,"<Mode>k__BackingField",Enum.Parse(a.GetType(ns+"TestMode"),"D"));
     foreach(string n in new[]{"CullLoot","CullMovables","CullWindows","IncludePanes"})Set(host,n,Config(true));
-    Set(host,"KeepShadows",Config(false));Set(host,"CoverJitterCycle",Config(false));Set(host,"StableQueries",Config(stable));Set(host,"BoundsScale",Config(1.05f));Set(host,"BoundsPadding",Config(.75f));Set(host,"HideBudget",Config(256));Set(host,"DisabledCheckBudget",Config(32));Set(host,"DynamicRefreshBudget",Config(budget));Set(host,"DynamicAuditMs",Config(1000f));
+    Set(host,"KeepShadows",Config(false));Set(host,"CoverJitterCycle",Config(false));Set(host,"StableQueries",Config(stable));Set(host,"BoundsScale",Config(1.05f));Set(host,"BoundsPadding",Config(.75f));Set(host,"HideBudget",Config(256));SetEither(host,"MaxExternalStatusChecksPerFrame","DisabledCheckBudget",Config(32));SetEither(host,"MaxUnownedDynamicRefreshesPerFrame","DynamicRefreshBudget",Config(budget));SetEither(host,"MaxDynamicAuditMilliseconds","DynamicAuditMs",Config(1000f));
     // Baseline images predate this setting; current image explicitly measures the same fast A/B policy.
     var recoveryPolicy=host.GetType().GetField("SlowUnsupportedRecovery",flags);if(recoveryPolicy!=null)recoveryPolicy.SetValue(host,Config(false));
     var e=Empty(et);engines.Add(e);Set(e,"host",host);Set(e,"pc",Activator.CreateInstance(a.GetType(ns+"PcGeometryGate"),true));Set(e,"mask",-1);Set(e,"registryReady",true);Set(e,"generation",1);Set(e,"pendingHead",-1);Set(e,"pendingTail",-1);Set(e,"budgetFrame",-1);Set(e,"coverageFrame",-1);

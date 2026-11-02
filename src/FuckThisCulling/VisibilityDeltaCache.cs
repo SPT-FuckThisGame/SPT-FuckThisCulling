@@ -75,7 +75,7 @@ namespace FuckThisCulling
             ref var metadata=ref wordMetadata[word];
             if (((metadata.Follow & bit) != 0) == follow) return;
             if (follow) metadata.Follow |= bit; else metadata.Follow &= ~bit;
-            if (IsWordInitialized(word)) Force(word, bit * 3u);
+            if (initialized) Force(word, bit * 3u);
         }
 
         // Behind lanes: static hide candidates plus any lane that may currently be behind-hidden. The flag only adds
@@ -87,7 +87,7 @@ namespace FuckThisCulling
             ref var metadata=ref wordMetadata[word];
             if (((metadata.Behind & bit) != 0) == behind) return;
             if (behind) metadata.Behind |= bit; else metadata.Behind &= ~bit;
-            if (IsWordInitialized(word)) Force(word, bit * 3u);
+            if (initialized) Force(word, bit * 3u);
         }
 
         // Tracking folds two extra bits per lane into the cached word: bit2 behind-hold (reasons 48..56), bit3 behind-far (48..55).
@@ -96,12 +96,12 @@ namespace FuckThisCulling
         internal void SetBehindTracking(bool enabled) { behindTracking = enabled; }
         internal bool IsBehindHold(int index)
         {
-            if (!behindTracking || index < 0 || index >= count || !IsWordInitialized(index / 4)) return false;
+            if (!behindTracking || index < 0 || index >= count || !initialized) return false;
             return ((previousWords[index / 4] >> ((index & 3) * 8 + 2)) & 1u) != 0;
         }
         internal bool IsBehindFar(int index)
         {
-            if (!behindTracking || index < 0 || index >= count || !IsWordInitialized(index / 4)) return false;
+            if (!behindTracking || index < 0 || index >= count || !initialized) return false;
             return ((previousWords[index / 4] >> ((index & 3) * 8 + 3)) & 1u) != 0;
         }
 
@@ -128,12 +128,12 @@ namespace FuckThisCulling
             if (((metadata.Owned & bit) != 0) == owned) return;
             if (owned) metadata.Owned |= bit; else metadata.Owned &= ~bit;
             // Ownership changes the mapping only for outside-frustum state.
-            if (IsWordInitialized(word) && (((previousWords[word] >> shift) & 3u) == 3u || (metadata.Follow & bit) != 0 && ((previousWords[word] >> shift) & 2u) != 0)) Force(word, bit * 3u);
+            if (initialized && (((previousWords[word] >> shift) & 3u) == 3u || (metadata.Follow & bit) != 0 && ((previousWords[word] >> shift) & 2u) != 0)) Force(word, bit * 3u);
         }
 
         internal byte GetRawState(int index)
         {
-            if (index < 0 || index >= count || !IsWordInitialized(index / 4)) return 255;
+            if (index < 0 || index >= count || !initialized) return 255;
             return (byte)((previousWords[index / 4] >> ((index & 3) * 8)) & 3u);
         }
 
@@ -217,7 +217,7 @@ namespace FuckThisCulling
             ref var metadata=ref wordMetadata[word];
             uint forced=0;
             if((forcedWordBits[group]&bit)!=0){forced=metadata.Forced;ConsumeForce(word);}
-            if(!IsWordInitialized(word)||current!=previousWords[word]||forced!=0||(observeTiny&&NeedsTinyHoleObservation(word,raw)))
+            if(!initialized||current!=previousWords[word]||forced!=0||(observeTiny&&NeedsTinyHoleObservation(word,raw)))
                 ProcessWord(word,current,forced,raw);
         }
 
@@ -225,7 +225,7 @@ namespace FuckThisCulling
         {
             ref var metadata=ref wordMetadata[word];
             if(tinyHoleFiltering)current=FilterTinyHoleWord(word,current,raw);
-            uint previous = previousWords[word];bool wasInitialized=IsWordInitialized(word);
+            uint previous = previousWords[word];bool wasInitialized=initialized;
             // Configure/Invalidate force count changes; SetOwned forces raw3,
             // the only state whose action mapping depends on ownership.
             ExaminedWords++;
@@ -236,7 +236,7 @@ namespace FuckThisCulling
             RawChangedCount += CountLanes(actionFiltering ? rawChanges & metadata.Eligible : rawChanges);
             var metrics=Plugin.ActiveRuntimeMeasurement;
             if(metrics!=null&&wasInitialized)metrics.Add(RuntimeMetrics.Counter.CanonicalStateTransitions,CountLanes((difference|(difference>>1))&valid&(actionFiltering?metadata.Eligible:LaneMask)));
-            previousWords[word] = current;MarkWordInitialized(word);
+            previousWords[word] = current;
             uint inFrustum = ~(current & (current >> 1)) & metadata.Eligible & valid;
             uint next=(inFrustum*7u)&metadata.Kinds,old=metadata.Counted;
             uint added=next&~old,removed=old&~next;
@@ -312,7 +312,6 @@ namespace FuckThisCulling
         internal void Reset()
         {
             initialized = false; ChangedCount = RawChangedCount = ExaminedWords = ScannedWords = 0;
-            ResetRangeInitialization();
             for(int word=0;word<wordMetadata.Length;word++)
             {
                 ref var metadata=ref wordMetadata[word];metadata.Forced=metadata.Action=metadata.FollowAction=0;

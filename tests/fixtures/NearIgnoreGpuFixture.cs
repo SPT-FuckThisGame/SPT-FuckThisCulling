@@ -12,7 +12,7 @@ var boxType=engineType.GetNestedType("Box",BindingFlags.NonPublic);
 var tryIgnore=engineType.GetMethod("TryNearIgnore",BindingFlags.NonPublic|BindingFlags.Static);
 var depthTerms=engineType.GetMethod("DepthProjectionTerms",BindingFlags.NonPublic|BindingFlags.Static);
 if(tryIgnore==null||depthTerms==null||boxType==null){bundle.Unload(true);throw new Exception("Engine near-ignore surface unavailable");}
-foreach(string kernel in new[]{"CopyDepth","ReduceDepth","CopyDepthSnapshot","TestCompact"})if(!shader.HasKernel(kernel)){bundle.Unload(true);throw new Exception("Missing kernel "+kernel);}
+foreach(string kernel in new[]{"CopyDepth","ReduceDepth","TestCompact"})if(!shader.HasKernel(kernel)){bundle.Unload(true);throw new Exception("Missing kernel "+kernel);}
 // Square 64x64 source (32x32 level 0), camera at (0,1.6,0) looking +Z, 60 degree FOV: a box 10 m ahead at the screen centre projects well inside the default 33% box (pixels 21..42); a box at ndc (0.7,0.7) lies fully outside it.
 const int S=64,Half=32;
 var eye=new Vector3(0,1.6f,0);
@@ -20,7 +20,7 @@ var baseProjection=GL.GetGPUProjectionMatrix(Matrix4x4.Perspective(60,1f,.1f,200
 var view=Matrix4x4.Scale(new Vector3(1,1,-1))*Matrix4x4.TRS(eye,Quaternion.identity,Vector3.one).inverse;
 var buffers=new List<ComputeBuffer>();var targets=new List<RenderTexture>();var uploads=new List<Texture>();var failures=new List<string>();var finalChecks=new List<Action>();
 int remaining=0;
-var state=new Dictionary<string,object>{{"status","pending"},{"checks",0},{"expectedChecks",196},{"errors",0},{"callbacks",0},{"expectedCallbacks",40},{"version",assembly.GetName().Version.ToString()}};
+var state=new Dictionary<string,object>{{"status","pending"},{"checks",0},{"expectedChecks",172},{"errors",0},{"callbacks",0},{"expectedCallbacks",32},{"version",assembly.GetName().Version.ToString()}};
 AppDomain.CurrentDomain.SetData(key,state);
 var cb=new UnityEngine.Rendering.CommandBuffer{name="HiZ near-ignore fixture"};
 void Check(bool okay,string label){state["checks"]=(int)state["checks"]+1;if(!okay){state["errors"]=(int)state["errors"]+1;failures.Add(label);}}
@@ -34,7 +34,7 @@ void Finish()
         if((int)state["checks"]!=(int)state["expectedChecks"]||(int)state["callbacks"]!=(int)state["expectedCallbacks"]){state["errors"]=(int)state["errors"]+1;failures.Add("completion counts expected "+state["expectedChecks"]+" checks/"+state["expectedCallbacks"]+" callbacks observed "+state["checks"]+"/"+state["callbacks"]);}
         state["failures"]=string.Join("\n",failures);state["status"]=(int)state["errors"]==0?"PASS":"FAIL";
         System.IO.Directory.CreateDirectory("@@OUT@@");
-        System.IO.File.WriteAllText("@@OUT@@/near-ignore-gpu-fixture.txt","NEAR_IGNORE_GPU_FIXTURE status="+state["status"]+" checks="+state["checks"]+" errors="+state["errors"]+" callbacks="+state["callbacks"]+"; packaged CopyDepth/ReduceDepth/CopyDepthSnapshot/TestCompact with production TryNearIgnore parameters; disabled (depth/width/height 0, gate off) byte-identical to never-bound parameters, 0.3 m occluder ignored for a centre box but not a corner box, 1.0 m occluder kept at D=0.5 and ignored at D=1.5, level-0/snapshot/ReduceDepth pyramid oracle with invalid samples, FullDepth tiny-hole refinement through the same filter; both Z conventions; all resources retired. Synthetic only, no live visual or performance acceptance.\n"+state["failures"]);
+        System.IO.File.WriteAllText("@@OUT@@/near-ignore-gpu-fixture.txt","NEAR_IGNORE_GPU_FIXTURE status="+state["status"]+" checks="+state["checks"]+" errors="+state["errors"]+" callbacks="+state["callbacks"]+"; packaged CopyDepth/ReduceDepth/TestCompact with production TryNearIgnore parameters; disabled (depth/width/height 0, gate off) byte-identical to never-bound parameters, 0.3 m occluder ignored for a centre box but not a corner box, 1.0 m occluder kept at D=0.5 and ignored at D=1.5, level-0/ReduceDepth pyramid oracle with invalid samples, FullDepth tiny-hole refinement through the same filter; both Z conventions; all resources retired. Synthetic only, no live visual or performance acceptance.\n"+state["failures"]);
     }
 }
 ComputeBuffer Buffer(int count,int stride){var b=new ComputeBuffer(count,stride);buffers.Add(b);return b;}
@@ -169,8 +169,8 @@ for(int rev=0;rev<2;rev++)for(int index=0;index<names.Length;index++)
     int r=rev,c=index,other=identicalTo[index];if(other<0)continue;
     finalChecks.Add(()=>Check(results[r,c]!=null&&results[r,other]!=null&&results[r,c].SequenceEqual(results[r,other]),names[c]+" z="+r+" byte-identical to "+names[other]));
 }
-// Pyramid oracle: 2x2 uniform cells of mixed near/far depths, a few mixed cells and NaN/negative/over-one/infinite samples. Level 0 (CopyDepth and CopyDepthSnapshot),
-// the retained SnapshotDepth and ReduceDepth (which must NOT re-apply the box) are compared exactly against a CPU model of the contract (in-rect, valid, nearer than 0.5 m -> far).
+// Pyramid oracle: 2x2 uniform cells of mixed near/far depths, a few mixed cells and NaN/negative/over-one/infinite samples. Level 0 (CopyDepth)
+// and ReduceDepth (which must NOT re-apply the box) are compared exactly against a CPU model of the contract (in-rect, valid, nearer than 0.5 m -> far).
 float[] Reduce(float[] source,int sw,int sh,int rev)
 {
     float far=rev==1?0f:1f;int dw=(sw+1)/2,dh=(sh+1)/2;var destination=new float[dw*dh];
@@ -214,20 +214,15 @@ for(int rev=0;rev<2;rev++)
     {
         var oracle=on?enabledOracle:disabledOracle;string label="pyramid "+(on?"enabled":"disabled")+" z="+r;
         Common(r,p,52000+r*2+(on?1:0),0);BindIgnore(r,p,on?.5f:0f,33f,33f,false);
-        var info=Buffer(4,4);info.SetData(new uint[4]);var h0=Target(Half,Half);var h1=Target(Half/2,Half/2);var h0s=Target(Half,Half);var snapshotDepth=Target(S,S);
-        int copy=shader.FindKernel("CopyDepth"),reduce=shader.FindKernel("ReduceDepth"),snapshotKernel=shader.FindKernel("CopyDepthSnapshot");
+        var info=Buffer(4,4);info.SetData(new uint[4]);var h0=Target(Half,Half);var h1=Target(Half/2,Half/2);
+        int copy=shader.FindKernel("CopyDepth"),reduce=shader.FindKernel("ReduceDepth");
         cb.SetComputeIntParams(shader,"SourceSize",S,S);cb.SetComputeIntParams(shader,"DestinationSize",Half,Half);cb.SetComputeIntParam(shader,"RecordSource",1);
-        cb.SetComputeTextureParam(shader,copy,"ActorMask",Texture2D.blackTexture);cb.SetComputeTextureParam(shader,snapshotKernel,"ActorMask",Texture2D.blackTexture);
+        cb.SetComputeTextureParam(shader,copy,"ActorMask",Texture2D.blackTexture);
         cb.SetComputeTextureParam(shader,copy,"Source",pattern);cb.SetComputeTextureParam(shader,copy,"Destination",h0);cb.SetComputeBufferParam(shader,copy,"DepthInfo",info);cb.DispatchCompute(shader,copy,Half/8,Half/8,1);
         cb.SetComputeIntParams(shader,"SourceSize",Half,Half);cb.SetComputeIntParams(shader,"DestinationSize",Half/2,Half/2);cb.SetComputeIntParam(shader,"RecordSource",0);
         cb.SetComputeTextureParam(shader,reduce,"Source",h0);cb.SetComputeTextureParam(shader,reduce,"Destination",h1);cb.SetComputeBufferParam(shader,reduce,"DepthInfo",info);cb.DispatchCompute(shader,reduce,Half/16,Half/16,1);
-        cb.SetComputeIntParams(shader,"SourceSize",S,S);cb.SetComputeIntParams(shader,"DestinationSize",Half,Half);cb.SetComputeIntParam(shader,"RecordSource",1);
-        cb.SetComputeTextureParam(shader,snapshotKernel,"Source",pattern);cb.SetComputeTextureParam(shader,snapshotKernel,"Destination",h0s);cb.SetComputeTextureParam(shader,snapshotKernel,"SnapshotDepth",snapshotDepth);cb.SetComputeBufferParam(shader,snapshotKernel,"DepthInfo",info);
-        cb.DispatchCompute(shader,snapshotKernel,Half/8,Half/8,1);
         ReadFloats(h0,Half,Half,label+" CopyDepth level 0",oracle[1],false,far);
         ReadFloats(h1,Half/2,Half/2,label+" ReduceDepth level 1 inherits",oracle[2],false,far);
-        ReadFloats(h0s,Half,Half,label+" CopyDepthSnapshot level 0",oracle[1],false,far);
-        ReadFloats(snapshotDepth,S,S,label+" SnapshotDepth",oracle[0],true,far);
     }
 }
 // FullDepth reads: a tiny-hole box 12 m ahead over an all-far level 0 (so only the full-resolution pixels decide) behind a full-screen 0.3 m occluder. With the ignore on, the

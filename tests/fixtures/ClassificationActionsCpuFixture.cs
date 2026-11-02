@@ -12,7 +12,7 @@ object Get(object o,string n)=>o.GetType().GetField(n,flags).GetValue(o);
 object Call(object o,string n,params object[] args){if(n=="RefreshCoverage")Set(o,"coverageFrame",-1);return o.GetType().GetMethod(n,flags).Invoke(o,args);}
 var generic=AppDomain.CurrentDomain.GetAssemblies().Select(x=>x.GetType("BepInEx.Configuration.ConfigEntry`1")).First(x=>x!=null);
 object Config<T>(T value){var c=Empty(generic.MakeGenericType(typeof(T)));Set(c,"_typedValue",value);return c;}
-int checks=0;void Check(bool okay,string why){checks++;if(!okay)throw new Exception("Coverage geometry fixture: "+why);}
+int checks=0;void Check(bool okay,string why){checks++;if(!okay)throw new Exception("Classification actions fixture: "+why);}
 var objects=new List<GameObject>();Mesh replacement=null;
 GameObject Cube(string name){var go=GameObject.CreatePrimitive(PrimitiveType.Cube);go.name=name;objects.Add(go);return go;}
 object Engine(int capacity)
@@ -20,7 +20,7 @@ object Engine(int capacity)
     var h=Empty(ht);Set(h,"<Mode>k__BackingField",Enum.Parse(a.GetType("FuckThisCulling.TestMode"),"D"));
     Set(h,"debugSetting",Config(false));Set(h,"<Directory>k__BackingField","@@OUT@@/coverage-trace-fixture");
     foreach(string n in new[]{"CullLoot","CullMovables","CullWindows","IncludePanes"})Set(h,n,Config(true));
-    Set(h,"KeepShadows",Config(false));Set(h,"CoverJitterCycle",Config(false));Set(h,"StableQueries",Config(1));Set(h,"BoundsScale",Config(1.05f));Set(h,"BoundsPadding",Config(.75f));Set(h,"HideBudget",Config(256));Set(h,"DisabledCheckBudget",Config(32));
+    Set(h,"KeepShadows",Config(false));Set(h,"CoverJitterCycle",Config(false));Set(h,"StableQueries",Config(1));Set(h,"BoundsScale",Config(1.05f));Set(h,"BoundsPadding",Config(.75f));Set(h,"HideBudget",Config(256));Set(h,"MaxExternalStatusChecksPerFrame",Config(32));
     var engine=Empty(et);Set(engine,"host",h);Set(engine,"pc",Activator.CreateInstance(a.GetType("FuckThisCulling.PcGeometryGate"),true));Set(engine,"mask",-1);Set(engine,"registryReady",true);Set(engine,"generation",1);Set(engine,"pendingHead",-1);Set(engine,"pendingTail",-1);Set(engine,"budgetFrame",-1);Set(engine,"coverageFrame",-1);
     foreach(string n in new[]{"entries","owned","desired","retry","waiting","levels","rendererIndex","ownerEntries","scanSeen","dynamicEntries","dirtyBounds","freeDynamicEntries","ownerQueue","queuedOwners","retiredOwners","activationDeadline"}){var f=et.GetField(n,flags);f.SetValue(engine,Activator.CreateInstance(f.FieldType));}
     foreach(string n in new[]{"Eligible","InFrustum","Suppressed","AlreadyDisabled"})Set(engine,n,new int[3]);
@@ -83,10 +83,10 @@ try
             bool Drawn(MeshRenderer renderer)=>renderer.enabled&&!renderer.forceRenderingOff&&renderer.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.On;
             Check(seededEntries.All(entry=>(bool)Get(entry,"owned"))&&seededRenderers.All(Hidden),"production startup seeding owns actual hidden flags, shadows="+keepShadows);
             for(int index=0;index<seededCount;index++)Held(resetEngine,index,true,"startup seeded lane "+index+" shadows="+keepShadows);
-            var cadenceType=a.GetType("FuckThisCulling.QueryCadence");var cadence=Empty(generic.MakeGenericType(cadenceType));Set(cadence,"_typedValue",Enum.ToObject(cadenceType,3));Set(resetHost,"Cadence",cadence);
-            Set(resetEngine,"queryInterval",1);Set(resetEngine,"compactWords",6);long cutoverWrites=(long)Get(resetEngine,"StateWrites");
-            Call(resetEngine,"SyncQueryCadence");
-            Check((int)Get(resetEngine,"queryInterval")==3&&(bool)Get(resetEngine,"classificationInvalid")&&seededEntries.All(entry=>(bool)Get(entry,"owned"))&&(long)Get(resetEngine,"StateWrites")==cutoverWrites,"N1-to-N3 cutover invalidates classification without restoring startup ownership");
+            Set(resetEngine,"compactWords",6);long cutoverWrites=(long)Get(resetEngine,"StateWrites");
+            // Packet-generation discard (decal policy edit, camera/ownership rebuild): the same production trigger the removed cadence cutover used.
+            Call(resetEngine,"DiscardPacketGeneration",true);
+            Check((bool)Get(resetEngine,"classificationInvalid")&&seededEntries.All(entry=>(bool)Get(entry,"owned"))&&(long)Get(resetEngine,"StateWrites")==cutoverWrites,"packet-generation discard invalidates classification without restoring startup ownership");
             void ResetPacket(byte raw)
             {
                 var resetSlot=Activator.CreateInstance(slotType,true);Set(resetSlot,"token",++token);Set(resetSlot,"data",new uint[]{0,0,0,0,(uint)raw*0x01010101u,raw});Set(resetSlot,"queryProjection",Matrix4x4.identity);

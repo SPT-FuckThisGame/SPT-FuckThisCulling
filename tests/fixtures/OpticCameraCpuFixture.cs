@@ -13,10 +13,12 @@ object Call(object o,string n,params object[] args)=>o.GetType().GetMethod(n,fla
 var generic=AppDomain.CurrentDomain.GetAssemblies().Select(x=>x.GetType("BepInEx.Configuration.ConfigEntry`1")).First(x=>x!=null);
 object Config<T>(T value){var c=Empty(generic.MakeGenericType(typeof(T)));Set(c,"_typedValue",value);return c;}
 int checks=0;void Check(bool okay,string why){checks++;if(!okay)throw new Exception("Optic camera CPU fixture: "+why);}
+var metricsType=a.GetType("FuckThisCulling.RuntimeMetrics",true);var counterType=metricsType.GetNestedType("Counter",BindingFlags.Public|BindingFlags.NonPublic);
+var activeMetrics=ht.GetField("ActiveRuntimeMeasurement",BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic);
 const int confirmationSamples=3;
 var host=Empty(ht);Set(host,"<Mode>k__BackingField",Enum.Parse(a.GetType("FuckThisCulling.TestMode"),"D"));
 Set(host,"debugSetting",Config(false));Set(host,"KeepShadows",Config(false));Set(host,"StableQueries",Config(confirmationSamples));Set(host,"CoverJitterCycle",Config(false));
-Set(host,"HideBudget",Config(256));Set(host,"DisabledCheckBudget",Config(32));
+Set(host,"HideBudget",Config(256));Set(host,"MaxExternalStatusChecksPerFrame",Config(32));
 var engine=Empty(et);Set(engine,"host",host);Set(engine,"pendingHead",-1);Set(engine,"pendingTail",-1);Set(engine,"budgetFrame",-1);Set(engine,"eligibleLayerMask",-1);Set(engine,"generation",1);
 foreach(string n in new[]{"owned","desired","retry","waiting","opticLevels"}){var f=et.GetField(n,flags);f.SetValue(engine,Activator.CreateInstance(f.FieldType));}
 foreach(string n in new[]{"Suppressed","InFrustum","AlreadyDisabled"})Set(engine,n,new int[3]);
@@ -50,9 +52,15 @@ try
     Set(engine,"opticUnsupportedLogged",true);
     Check((bool)Call(engine,"IsOpticCamera",optic),"synthetic disabled camera is recognized by reference without resolving EFT optics");
     Check(Get(engine,"shader")==null&&Get(engine,"opticCommands")==null&&Get(engine,"opticInfo")==null,"fallback starts without shader or optic GPU resources");
-    long restorations=(long)Get(engine,"OtherRestorations"),callbacks=(long)Get(engine,"OpticCallbacks");Call(engine,"OtherCamera",optic);
+    // The optic call count is the runtime-metrics counter; a bare counter array stands in for a capture only around the legacy restore.
+    Check(activeMetrics.GetValue(null)==null,"refuse to disturb another capture in this assembly");
+    var metrics=Empty(metricsType);Set(metrics,"total",new long[(int)Enum.Parse(counterType,"Count")]);
+    int opticCallsCounter=(int)Enum.Parse(counterType,"OpticCameraCalls");
+    long restorations=(long)Get(engine,"OtherRestorations");
+    activeMetrics.SetValue(null,metrics);
+    try{Call(engine,"OtherCamera",optic);}finally{activeMetrics.SetValue(null,null);}
     Check(Owned()==0&&!renderers[0].forceRenderingOff,"unsupported optic preserves legacy fail-open restoration");
-    Check((long)Get(engine,"OtherRestorations")==restorations+1&&(long)Get(engine,"OpticCallbacks")==callbacks+1,"recognized unsupported optic counts actual legacy restoration");
+    Check((long)Get(engine,"OtherRestorations")==restorations+1&&((long[])Get(metrics,"total"))[opticCallsCounter]==1,"recognized unsupported optic counts actual legacy restoration");
     Check(Get(engine,"opticCommands")==null&&Get(engine,"opticInfo")==null&&((System.Collections.IList)Get(engine,"opticLevels")).Count==0,"unsupported optic does not allocate GPU resources");
 
     // Editor cameras are not EFT optics: exercise supported-path packet semantics directly.

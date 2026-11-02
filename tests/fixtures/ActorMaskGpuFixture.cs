@@ -1,6 +1,6 @@
 // Standalone packaged-compute fixture. All GPU work shares one ordered command buffer.
 // Binds synthetic R8 actor masks to the real copy/query kernels (no camera stencil, no draw pass: the stencil pass itself is only exercised in Play/in-game).
-// Hidden-only hold: lanes whose HeldMask bit 1 is set (engine-owned hide) read actor pixels as near through the actor-flagged pyramid/snapshot (ActorChain=1); every other lane keeps reading them as far.
+// Hidden-only hold: lanes whose HeldMask bit 1 is set (engine-owned hide) read actor pixels as near through the actor-flagged pyramid (ActorChain=1); every other lane keeps reading them as far.
 EditorApplication.isPaused=true;
 const string key="FuckThisCulling.ActorMaskGpuV1";
 if(AppDomain.CurrentDomain.GetData(key)!=null)throw new Exception("Inspect prior actor-mask fixture before rerunning");
@@ -16,7 +16,7 @@ var boxType=engineType.GetNestedType("Box",BindingFlags.NonPublic);
 var tryIgnore=engineType.GetMethod("TryNearIgnore",BindingFlags.NonPublic|BindingFlags.Static);
 var depthTerms=engineType.GetMethod("DepthProjectionTerms",BindingFlags.NonPublic|BindingFlags.Static);
 if(tryIgnore==null||depthTerms==null||boxType==null){bundle.Unload(true);throw new Exception("Engine near-ignore surface unavailable");}
-foreach(string kernel in new[]{"CopyDepth","ReduceDepth","CopyDepthSnapshot","TestCompact"})if(!shader.HasKernel(kernel)){bundle.Unload(true);throw new Exception("Missing kernel "+kernel);}
+foreach(string kernel in new[]{"CopyDepth","ReduceDepth","TestCompact"})if(!shader.HasKernel(kernel)){bundle.Unload(true);throw new Exception("Missing kernel "+kernel);}
 // Square 64x64 source (32x32 level 0), camera at (0,1.6,0) looking +Z, 60 degree FOV.
 const int S=64,Half=32;
 var eye=new Vector3(0,1.6f,0);
@@ -24,9 +24,9 @@ var baseProjection=GL.GetGPUProjectionMatrix(Matrix4x4.Perspective(60,1f,.1f,200
 var view=Matrix4x4.Scale(new Vector3(1,1,-1))*Matrix4x4.TRS(eye,Quaternion.identity,Vector3.one).inverse;
 var buffers=new List<ComputeBuffer>();var targets=new List<RenderTexture>();var uploads=new List<Texture>();var failures=new List<string>();
 int remaining=0;
-// Scenarios per Z convention x 4 readbacks x 3 checks, plus 7 tiny-hole batches per convention x 1 readback x 4 checks, plus 4 hold-pyramid batches x 1 readback x 8 checks, plus 2 oracle-distinction checks per convention.
+// Scenarios per Z convention x 2 readbacks x 3 checks, plus 7 tiny-hole batches per convention x 1 readback x 4 checks, plus 4 hold-pyramid batches x 1 readback x 8 checks, plus 2 oracle-distinction checks per convention.
 const int scenarioCount=5,tinyCount=7,holdCount=4;
-int expectedCallbacks=2*(scenarioCount*4+tinyCount+holdCount),expectedChecks=2*(scenarioCount*4*3+tinyCount*4+holdCount*8+2);
+int expectedCallbacks=2*(scenarioCount*2+tinyCount+holdCount),expectedChecks=2*(scenarioCount*2*3+tinyCount*4+holdCount*8+2);
 var state=new Dictionary<string,object>{{"status","pending"},{"checks",0},{"expectedChecks",expectedChecks},{"errors",0},{"callbacks",0},{"expectedCallbacks",expectedCallbacks},{"version",assembly.GetName().Version.ToString()}};
 AppDomain.CurrentDomain.SetData(key,state);
 var cb=new UnityEngine.Rendering.CommandBuffer{name="HiZ actor-mask fixture"};
@@ -43,7 +43,7 @@ void Finish()
     {
         state["failures"]=string.Join("\n",failures);state["status"]=(int)state["errors"]==0?"PASS":"FAIL";
         System.IO.Directory.CreateDirectory("@@OUT@@");
-        System.IO.File.WriteAllText("@@OUT@@/actor-mask-gpu-fixture.txt","ACTOR_MASK_GPU_FIXTURE status="+state["status"]+" checks="+state["checks"]+" errors="+state["errors"]+" callbacks="+state["callbacks"]+"; packaged CopyDepth/ReduceDepth/CopyDepthSnapshot/TestCompact with synthetic R8 masks: masked samples (valid and invalid) read as far in level 0, SnapshotDepth and FullDepth tiny-hole refinement; unmasked samples, IgnoreActors=0, empty and dummy masks unchanged; composed with the near-occluder ignore; ReduceDepth inherits without re-applying; hidden-only hold (ActorChain, HeldMask bit 1): a hidden lane behind a masked block stays occluded through the flagged pyramid, the live mask and a flagged retained snapshot while unhidden and held-only lanes read the actors as far and a far non-actor hole still reveals a hidden lane, with ActorChain off and HeldMaskValid 0 reading plain far and a later slice without a bound mask reusing the flagged chain; both Z conventions; all resources retired. Synthetic only: the camera stencil pass, FuckTheseFX reuse and live visuals are not covered.\n"+state["failures"]);
+        System.IO.File.WriteAllText("@@OUT@@/actor-mask-gpu-fixture.txt","ACTOR_MASK_GPU_FIXTURE status="+state["status"]+" checks="+state["checks"]+" errors="+state["errors"]+" callbacks="+state["callbacks"]+"; packaged CopyDepth/ReduceDepth/TestCompact with synthetic R8 masks: masked samples (valid and invalid) read as far in level 0 and in FullDepth tiny-hole refinement; unmasked samples, IgnoreActors=0, empty and dummy masks unchanged; composed with the near-occluder ignore; ReduceDepth inherits without re-applying; hidden-only hold (ActorChain, HeldMask bit 1): a hidden lane behind a masked block stays occluded through the flagged pyramid, the live mask and a flagged FullDepth while unhidden and held-only lanes read the actors as far and a far non-actor hole still reveals a hidden lane, with ActorChain off and HeldMaskValid 0 reading plain far; both Z conventions; all resources retired. Synthetic only: the camera stencil pass, FuckTheseFX reuse and live visuals are not covered.\n"+state["failures"]);
     }
 }
 ComputeBuffer Buffer(int count,int stride){var b=new ComputeBuffer(count,stride);buffers.Add(b);return b;}
@@ -136,7 +136,7 @@ float[] Reduce(float[] source,int sw,int sh,int rev)
     return destination;
 }
 // Pyramid oracle: mixed near/far cells, NaN/negative/over-one/infinite samples; contract: near ignore (in-rect, valid, nearer than 0.5 m -> far) then actor mask (masked -> far, valid or not).
-// Level 0 (CopyDepth and CopyDepthSnapshot), the retained SnapshotDepth and ReduceDepth (which must NOT re-apply either filter) are compared exactly.
+// Level 0 (CopyDepth) and ReduceDepth (which must NOT re-apply either filter) are compared exactly.
 var names=new[]{"actors on","actors on + near ignore","actors off, mask bound","actors on, empty mask","actors on, dummy mask"};
 var ignoreCase=new[]{1,1,0,1,1};var maskCase=new[]{1,1,1,2,0};var nearCase=new[]{false,true,false,false,false};
 for(int rev=0;rev<2;rev++)
@@ -171,20 +171,15 @@ for(int rev=0;rev<2;rev++)
         Common(r,p,52000+r*10+c,0);BindIgnore(r,p,nearCase[c]?.5f:0f,33f,33f);
         cb.SetComputeIntParam(shader,"IgnoreActors",ignoreCase[c]);
         Texture mask=maskCase[c]==1?patternMask:maskCase[c]==2?emptyMask:Texture2D.blackTexture;
-        var info=Buffer(4,4);info.SetData(new uint[4]);var h0=Target(Half,Half);var h1=Target(Half/2,Half/2);var h0s=Target(Half,Half);var snapshotDepth=Target(S,S);
-        int copy=shader.FindKernel("CopyDepth"),reduce=shader.FindKernel("ReduceDepth"),snapshotKernel=shader.FindKernel("CopyDepthSnapshot");
-        cb.SetComputeTextureParam(shader,copy,"ActorMask",mask);cb.SetComputeTextureParam(shader,snapshotKernel,"ActorMask",mask);
+        var info=Buffer(4,4);info.SetData(new uint[4]);var h0=Target(Half,Half);var h1=Target(Half/2,Half/2);
+        int copy=shader.FindKernel("CopyDepth"),reduce=shader.FindKernel("ReduceDepth");
+        cb.SetComputeTextureParam(shader,copy,"ActorMask",mask);
         cb.SetComputeIntParams(shader,"SourceSize",S,S);cb.SetComputeIntParams(shader,"DestinationSize",Half,Half);cb.SetComputeIntParam(shader,"RecordSource",1);
         cb.SetComputeTextureParam(shader,copy,"Source",pattern);cb.SetComputeTextureParam(shader,copy,"Destination",h0);cb.SetComputeBufferParam(shader,copy,"DepthInfo",info);cb.DispatchCompute(shader,copy,Half/8,Half/8,1);
         cb.SetComputeIntParams(shader,"SourceSize",Half,Half);cb.SetComputeIntParams(shader,"DestinationSize",Half/2,Half/2);cb.SetComputeIntParam(shader,"RecordSource",0);
         cb.SetComputeTextureParam(shader,reduce,"Source",h0);cb.SetComputeTextureParam(shader,reduce,"Destination",h1);cb.SetComputeBufferParam(shader,reduce,"DepthInfo",info);cb.DispatchCompute(shader,reduce,Half/16,Half/16,1);
-        cb.SetComputeIntParams(shader,"SourceSize",S,S);cb.SetComputeIntParams(shader,"DestinationSize",Half,Half);cb.SetComputeIntParam(shader,"RecordSource",1);
-        cb.SetComputeTextureParam(shader,snapshotKernel,"Source",pattern);cb.SetComputeTextureParam(shader,snapshotKernel,"Destination",h0s);cb.SetComputeTextureParam(shader,snapshotKernel,"SnapshotDepth",snapshotDepth);cb.SetComputeBufferParam(shader,snapshotKernel,"DepthInfo",info);
-        cb.DispatchCompute(shader,snapshotKernel,Half/8,Half/8,1);
         ReadFloats(h0,Half,Half,label+" CopyDepth level 0",oracle[1],false,far);
         ReadFloats(h1,Half/2,Half/2,label+" ReduceDepth level 1 inherits",oracle[2],false,far);
-        ReadFloats(h0s,Half,Half,label+" CopyDepthSnapshot level 0",oracle[1],false,far);
-        ReadFloats(snapshotDepth,S,S,label+" SnapshotDepth",oracle[0],true,far);
     }
 }
 // Hidden-only hold through the real CopyDepth/ReduceDepth/TestCompact chain: a 0.3 m occluder everywhere except a far hole (unmasked) at box B; the mask covers an interior block of box A's rect.

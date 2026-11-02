@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using UnityEngine;
+using static FuckThisCulling.DiagnosticFormat;
 
 namespace FuckThisCulling
 {
@@ -44,15 +44,14 @@ namespace FuckThisCulling
             if(t.count<t.changes.Length)t.changes[t.count++]=new TraceSession.Change{frame=t.frame,token=t.token,index=index,before=previous,after=value,rendererId=e.rendererId,incarnation=e.incarnation,version=e.version,testedVersion=e.dynamic&&retained.entryVersions!=null&&(!retained.coverageRecorded||retained.versionSnapshotValid)?retained.entryVersions[index]:0};else t.dropped++;
         }
         static string Csv(string text)=>"\""+(text??"").Replace("\"","\"\"")+"\"";
-        static string F(float x)=>x.ToString("R",CultureInfo.InvariantCulture);
         internal string ExportTrace()
         {
             var t=trace;if(t==null)return "No trace";
-            string directory=Path.Combine(host.Directory,"captures",t.label);Directory.CreateDirectory(directory);
+            string directory=Path.Combine(ModPaths.EnsureCaptures(),t.label);Directory.CreateDirectory(directory);
             using(var writer=new StreamWriter(Path.Combine(directory,"frames.csv")))
             {
                 writer.WriteLine("frame,token,sourceFrame,x,y,z,qx,qy,qz,qw,m00,m11,m02,m12,nativeJitterCycle,effectiveConfirmation,depthFlipY,debugVisible,queryM00,queryM11,queryM02,queryM12");
-                foreach(var f in t.frames)writer.WriteLine(string.Join(",",f.frame,f.token,f.source,F(f.position.x),F(f.position.y),F(f.position.z),F(f.rotation.x),F(f.rotation.y),F(f.rotation.z),F(f.rotation.w),F(f.projection.m00),F(f.projection.m11),F(f.projection.m02),F(f.projection.m12),f.cycle,f.confirmation,f.flipY?1:0,f.debug?1:0,F(f.query.m00),F(f.query.m11),F(f.query.m02),F(f.query.m12)));
+                foreach(var f in t.frames)writer.WriteLine(string.Join(",",f.frame,f.token,f.source,R(f.position.x),R(f.position.y),R(f.position.z),R(f.rotation.x),R(f.rotation.y),R(f.rotation.z),R(f.rotation.w),R(f.projection.m00),R(f.projection.m11),R(f.projection.m02),R(f.projection.m12),f.cycle,f.confirmation,f.flipY?1:0,f.debug?1:0,R(f.query.m00),R(f.query.m11),R(f.query.m02),R(f.query.m12)));
             }
             using(var writer=new StreamWriter(Path.Combine(directory,"changes.csv")))
             {
@@ -66,7 +65,7 @@ namespace FuckThisCulling
                 {
                     var e=entries[i];var r=e.renderer;if(e.retired||r==null)continue;
                     var path=new List<string>();for(var p=r.transform;p!=null;p=p.parent)path.Add(p.name);path.Reverse();
-                    writer.WriteLine(string.Join(",",i,t.flips[i],e.kind,e.pc?1:0,Csv(r.name),Csv(string.Join("/",path)),Csv(string.Join(";",r.sharedMaterials.Select(m=>m==null||m.shader==null?"null":m.shader.name))),Csv(r.GetComponent<MeshFilter>()?.sharedMesh?.name),r.gameObject.activeInHierarchy?1:0,r.enabled?1:0,r.forceRenderingOff?1:0,r.shadowCastingMode,e.matrix!=r.localToWorldMatrix?1:0,F(boxes[i].center.x),F(boxes[i].center.y),F(boxes[i].center.z),F(boxes[i].extent.x),F(boxes[i].extent.y),F(boxes[i].extent.z),e.dynamic?1:0,e.version,e.loot!=null?1:0,e.interactive!=null?1:0,e.window!=null?1:0,e.rendererId,t.mixed[i]?1:0,e.incarnation));
+                    writer.WriteLine(string.Join(",",i,t.flips[i],e.kind,e.pc?1:0,Csv(r.name),Csv(string.Join("/",path)),Csv(string.Join(";",r.sharedMaterials.Select(m=>m==null||m.shader==null?"null":m.shader.name))),Csv(r.GetComponent<MeshFilter>()?.sharedMesh?.name),r.gameObject.activeInHierarchy?1:0,r.enabled?1:0,r.forceRenderingOff?1:0,r.shadowCastingMode,e.matrix!=r.localToWorldMatrix?1:0,R(boxes[i].center.x),R(boxes[i].center.y),R(boxes[i].center.z),R(boxes[i].extent.x),R(boxes[i].extent.y),R(boxes[i].extent.z),e.dynamic?1:0,e.version,e.loot!=null?1:0,e.interactive!=null?1:0,e.window!=null?1:0,e.rendererId,t.mixed[i]?1:0,e.incarnation));
                 }
             }
             string summary=$"frames={t.frames.Count} uniqueFlippers={t.flips.Count(x=>x>0)} stateFlips={t.flips.Sum()} recorded={t.count} dropped={t.dropped} identityChangedSlots={t.mixed.Count(x=>x)} directory={directory}";

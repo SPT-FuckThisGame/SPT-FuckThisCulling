@@ -10,7 +10,7 @@ Read-only inspection of the installed x64 UnityPlayer; no game launch, memory wr
 - Unity's public PDB downloaded successfully. System `dbghelp.dll` reported `SymPdb`, matching GUID and age. `dumpbin` 14.51.36260.0 produced the instruction excerpts below.
 - Raw identity, symbol CSVs and disassemblies stay in gitignored `artifacts/native-layout/`. The successful expanded capture printed `UNITYPLAYER_LAYOUT_PASS id=BD9605D7A8BC4F21AF766D4707334ADC1 symbols=66 disasm=63`.
 
-From the repository root, with `SPT_INSTALL_PATH` set (or pass `--spt <install>`):
+From the repository root, with `TARKOV_SPT_INSTALL` set (or pass `--spt <install>`):
 
 ```text
 python tests/analysis/UnityPlayerLayout.py
@@ -53,7 +53,9 @@ Addresses below are **RVAs**, including instruction addresses in excerpts. Add t
 
 ## LOD group enable state (native evidence)
 
-Source: `artifacts/native-layout/lod-investigation.md` (Ghidra on the same binary, names from the public PDB CSV, instructions checked in Ghidra or existing dumpbin artifacts). Same RVA convention. Establishes layout and control flow only, not saved time, FPS or a native-write interface; the plugin uses only the public `LODGroup.enabled` setter.
+Evidence from a Ghidra analysis of the same binary (names from the public PDB symbol CSV, instructions checked in Ghidra or the dumpbin excerpts); the working notes are not part of the repository. Same RVA convention. It establishes layout and control flow only, not saved time, FPS or a native-write interface; the plugin uses only the public `LODGroup.enabled` setter.
+
+**Verdict.** Disabling an active, registered `LODGroup` removes its slot by dense swap-remove and decrements the manager count, so later `CalculateLODMasks` scans do not visit it. Unlike `ForceLOD`, removal also skips the parent-loop visit, the `CalculateLODMask` call and its output stores, and, for perspective cameras, the group distance and square root that are computed before the forced-byte early return. Disabling clears every member's LOD registration, so enabled, otherwise eligible members bypass LOD mask testing in the traced consumer: all members must be hidden (colour, shadow and every view) while the group is disabled, and the group re-enabled before any member is revealed. Other visibility tests still apply, so "all levels draw" is shorthand. Exact per-group cost and net gain are unknown (the profiled parent own time, about 0.44 ms, covers the whole loop, not the hidden subset). Measurements are in [experiments](experiments.md#disabled-lod-groups-experiments-disablehiddenlodgroups-default-on).
 
 | Claim | Verdict | Evidence (function, RVA) | Consequence |
 |---|---|---|---|
@@ -66,6 +68,13 @@ Source: `artifacts/native-layout/lod-investigation.md` (Ghidra on the same binar
 | The perspective loop computes group distance and its square root before calling the inner function. | confirmed | `CalculateLODMasks` `0x4FC670`: ortho loop `0x4FC750`–`0x4FC791`; perspective loop `0x4FC7C0`–`0x4FC86C` loads position, squared distance and `sqrt`, then calls `CalculateLODMask`. Neither loop tests renderer count, hidden state, layer, camera mask or frustum. | `ForceLOD` returns early only inside `CalculateLODMask` (`0x4FC403`–`0x4FC41D`), after the parent visit and sqrt; only slot removal skips them. |
 | Re-adding a group resets forced state; toggle cost includes renderer walks and job waits. | confirmed | `AddLODGroup`: capacity checks (`0x4FD008`–`0x4FD02B`), count increment (`0x4FD03B`), `UpdateLODGroupParameters` (`0x4FD0FC`), view-array appends (`0x4FD110`–`0x4FD17C`), forced byte zero (`0x4FD1AA`); conditional `ujob_wait_for` `0x579570` at `0x4FD5D3`–`0x4FD5F9` (remove) and `0x4FD060`–`0x4FD080` (add). | Toggles are budgeted by the plugin; cost is unmeasured. |
 | The renderer re-enable path that reconstructs scene LOD data was not traced. | unknown | `Renderer::Deactivate` `0x4652A0` removes from the scene if the handle is valid (`0x4652AF`–`0x4652B8`). | Ordering rule (group first, member second) is a design requirement, not a traced guarantee. |
+
+Further findings from the same analysis:
+
+- **Renderer disabling alone does not remove LOD work.** The mask loop reads group descriptors, the camera and output arrays, not renderer bounds or matrices. `PositionRotationChangeJob` `0x4FC8B0` reads the group's local reference point and transform ancestry. Disabling renderers only removes renderer-specific scene and culling work; `forceRenderingOff` is not removal from `RendererScene`.
+- **Other public controls are not substitutes.** Empty `SetLODs` (`LODGroup_CUSTOM_SetLODs` `0xCC4F0` to `SetLODs_Binding` `0x4FEB20`) builds a zero-length LOD list and calls `SyncLODGroupManager` `0x4FB540`, which re-registers instead of removing the slot, and destroys the real LOD setup. `SetLocalReferencePoint` `0x4FB460` and `SetSize` `0x4FB4D0` only sync parameters. Quality LOD bias and maximum level act on the manager's scale and start level (`0x4FC6F6`, `0x4FC716`–`0x4FC721`), not the iteration bound. GameObject deactivation can reach `LODGroup::Deactivate` `0x4FB430`, but also deactivates other components and descendants; no alternative API was found that removes only the loop entry while keeping LOD masking.
+- **Toggle cost class.** Disable is O(cached member renderers) plus the moved-last-group renderer index rewrite and O(cached views); there is no O(total-groups) shift in the normal remove path. Enable registers per level and can grow the descriptor and view vectors (occasional O(total-groups) copy). `UpdateLODGroupComponents` `0x4FCAE0` runs at camera preparation; add and remove only set or clear its transform-dispatch flags.
+- **Ownership.** Perfect Culling already owns static-cell group enabled state (`PcLodGroupOwnership.cs`, journal and relinquish rules). An independent toggler must account for shadow-casting members, proxies, force-off versus `enabled=false`, shared renderers, destruction and topology changes, as [architecture](architecture.md#disabled-lod-groups) specifies.
 
 ## Setter-chain interpretation
 

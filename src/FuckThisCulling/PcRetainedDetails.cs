@@ -1,7 +1,6 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.Linq.Expressions;
 using Koenigz.PerfectCulling;
 using Koenigz.PerfectCulling.EFT;
 using UnityEngine;
@@ -46,8 +45,15 @@ namespace FuckThisCulling
         private double retainedNotReadySince=double.NaN;
         private string retainedFailure;
         internal Action<string> RetainedLog;
+        // Observers and log sinks never throw into the gate or its callers (including native workers).
+        private void SafeLog(string message)
+        {
+            try{RetainedLog?.Invoke(message);}
+            catch(Exception error){Log.InfoOnce("pc-gate-log-sink","PC gate log sink threw "+error.GetType().Name+"; the failing message was dropped.");}
+        }
         private const int RetainedStepsPerFrame=64;
-        private const double RetainedReadinessTimeout=5d;
+        // Release and resume follow log lines are each limited to one per interval (seconds).
+        private const double FollowLogInterval=5d;
         // Uncertain followers: bounded state, paced evaluation and a small per-frame step budget.
         private struct FollowNode
         {
@@ -131,10 +137,8 @@ namespace FuckThisCulling
             if(!hasRetained&&!wantFollow)return;
             try
             {
-                // Compile once at the ownership boundary: reflection would box an Int32 per source step.
-                var component=Expression.Parameter(typeof(PerfectCullingCrossSceneGroup),"component");
-                retainedGroupCounter=Expression.Lambda<Func<PerfectCullingCrossSceneGroup,int>>(
-                    Expression.Field(component,preparedLayout.GroupCounter),component).Compile();
+                // Compiled once per Layout: reflection would box an Int32 per source step.
+                retainedGroupCounter=preparedLayout.GroupCounterAccessor;
                 foreach(var state in retainedDetails.Values)if(!state.Follower)state.Sources.Clear();
                 ClearFollowers();
                 membershipUndecoded=false;buildingFollowIndex=wantFollow;
@@ -333,22 +337,6 @@ namespace FuckThisCulling
             return true;
         }
 
-        private bool TryRetainedSourceVisible(RetainedSource source,out bool visible)
-        {
-            if(!SceneObject(source.Component)||source.Group==null||source.SyncRoot==null)
-                throw new InvalidOperationException("retained bake membership lost");
-            lock(source.SyncRoot)
-            {
-                int counter=retainedGroupCounter(source.Component);
-                // DecodePrefix invalidates GroupDecoded before callbacks update the live counters.
-                // A replacement decode is transient, not a lost-membership/ownership error.
-                if(source.Component.AllowAdaptiveGridMapping&&!PcDynamicGridPassthrough.GroupDecoded(source.Component,counter))
-                {visible=false;return false;}
-                visible=source.Group.updateCounter==counter;
-                return true;
-            }
-        }
-
         // One reusable cursor per order list (startup-retained, uncertain-followed); claims remove dictionary entries
         // without invalidating this stable list. Each step reads one source (or retires one empty/dead detail). The last AND
         // source applies its decision in the SAME step, never through a budgeted reveal queue.
@@ -386,7 +374,8 @@ namespace FuckThisCulling
                 if(state.Follower!=followers){index++;sourceIndex=0;visible=true;return true;}
                 if(sourceIndex<state.Sources.Count)
                 {
-                    if(!gate.TryRetainedSourceVisible(state.Sources[sourceIndex],out bool sourceVisible))
+                    var source=state.Sources[sourceIndex];
+                    if(!TryGroupVisible(source.Component,source.Group,source.SyncRoot,gate.retainedGroupCounter,"retained",out bool sourceVisible))
                     {
                         // An undecoded group leaves one followed detail undecidable: fail it open, keep the pass going.
                         if(followers){gate.RevealUnresolvedFollower(renderer,state);index++;sourceIndex=0;visible=true;return true;}
@@ -471,7 +460,7 @@ namespace FuckThisCulling
         {
             if(retainedSuspended||!AnyStartupActive())return;
             if(double.IsNaN(retainedNotReadySince))retainedNotReadySince=now;
-            if((reason!=null&&reason.IndexOf("failed",StringComparison.OrdinalIgnoreCase)>=0)||now-retainedNotReadySince>=RetainedReadinessTimeout)
+            if((reason!=null&&reason.IndexOf("failed",StringComparison.OrdinalIgnoreCase)>=0)||now-retainedNotReadySince>=ReadinessTimeout)
                 SuspendRetained(reason??"desired decode readiness timed out");
         }
 
@@ -492,7 +481,7 @@ namespace FuckThisCulling
                     // Validate without mutating enumeration; stable order permits relinquishment.
                     if(ValidateRetainedOwnership(renderer,state)){RevealRetained(renderer,state);RecordHandoffOutcome(renderer,"released");}
                 }
-                catch(Exception) { /* Keep provenance so Restore can retry exact baseline release. */ }
+                catch(Exception error) { Log.InfoOnce("pc-retained-release","PC retained release threw "+error.GetType().Name+"; provenance kept so Restore retries the exact baseline."); }
                 retainedDetails.Remove(renderer);
             }
         }
@@ -506,8 +495,7 @@ namespace FuckThisCulling
             if(retainedRefresh!=null)retainedRefresh.Running=false;
             ReleaseRetainedKind(retainedOrder,false);
             retainedHasStartup=false;
-            try{RetainedLog?.Invoke("PC retained details failed open: "+reason+"; all retained hides released, retention suspended until completed desired decode is ready again");}
-            catch(Exception) { }
+            SafeLog("PC retained details failed open: "+reason+"; all retained hides released, retention suspended until completed desired decode is ready again");
         }
 
         // Re-derive the still-unclaimed bake-backed set once per completed decode: same eligibility as the original
@@ -524,7 +512,7 @@ namespace FuckThisCulling
                 // A mismatch means the engine or another owner wrote the renderer after fail-open: not ours to re-hide.
                 if(renderer.enabled!=state.ExpectedEnabled||renderer.forceRenderingOff!=state.ExpectedForced)continue;
                 foreach(var source in state.Sources)
-                    if(!TryRetainedSourceVisible(source,out _)){candidates.Clear();return;}
+                    if(!TryGroupVisible(source.Component,source.Group,source.SyncRoot,retainedGroupCounter,"retained",out _)){candidates.Clear();return;}
                 candidates.Add(renderer);
             }
             // The whole membership read must belong to one completed decode.
@@ -539,8 +527,7 @@ namespace FuckThisCulling
             retainedHasStartup=true;retainedFailure=null;retainedResumptions++;
             // Paced live bake-group refresh re-hides at the normal 64-step frame budget; nothing is hidden here.
             retainedGeneration=-1;
-            try{RetainedLog?.Invoke("PC retained details resumed: "+count+" unclaimed bake-backed details re-armed at decode generation "+generation+" after readiness loss ("+previous+")");}
-            catch(Exception) { }
+            SafeLog("PC retained details resumed: "+count+" unclaimed bake-backed details re-armed at decode generation "+generation+" after readiness loss ("+previous+")");
         }
 
         private void FailOpenRetained(string reason)
@@ -553,8 +540,7 @@ namespace FuckThisCulling
             ReleaseRetainedKind(retainedOrder,false);
             ClearFollowers();
             retainedDetails.Clear();
-            try{RetainedLog?.Invoke("PC retained details failed open: "+reason+"; all retained hides released, retention stopped");}
-            catch(Exception) { }
+            SafeLog("PC retained details failed open: "+reason+"; all retained hides released, retention stopped");
         }
 
         // ---- Hi-Z uncertain PC details follow PC live desired visibility ----
@@ -644,10 +630,9 @@ namespace FuckThisCulling
         // Release and resume are rate limited independently so a start-up resume line never hides the first release line.
         private void FollowLog(double now,string message,bool release)
         {
-            if(release){if(now<followLogNextRelease)return;followLogNextRelease=now+5d;}
-            else{if(now<followLogNextResume)return;followLogNextResume=now+5d;}
-            try{RetainedLog?.Invoke("PC uncertain-detail follow "+message);}
-            catch(Exception) { }
+            if(release){if(now<followLogNextRelease)return;followLogNextRelease=now+FollowLogInterval;}
+            else{if(now<followLogNextResume)return;followLogNextResume=now+FollowLogInterval;}
+            SafeLog("PC uncertain-detail follow "+message);
         }
 
         private void DisarmFollowers(double now,string reason)
@@ -662,7 +647,7 @@ namespace FuckThisCulling
                 {
                     if(ValidateRetainedOwnership(renderer,state)){RevealRetained(renderer,state);released++;}
                 }
-                catch(Exception) { }
+                catch(Exception error) { Log.InfoOnce("pc-follow-release","PC uncertain-follow release threw "+error.GetType().Name+"; provenance kept so Restore retries the exact baseline."); }
                 retainedDetails.Remove(renderer);
             }
             if(released>0)FollowLog(now,"released "+released+" details immediately: "+(reason??"desired decode readiness lost")+"; resumes when completed desired decode is ready",true);

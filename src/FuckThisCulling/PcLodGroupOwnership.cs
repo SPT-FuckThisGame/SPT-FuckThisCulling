@@ -14,14 +14,35 @@ namespace FuckThisCulling
         readonly HashSet<LODGroup> writtenLodGroups=new HashSet<LODGroup>();
         int restoredLodGroups,relinquishedLodGroups,destroyedLodGroups;
         string LodGroupStatus=>$"; lodGroups owned {writtenLodGroups.Count}, restored {restoredLodGroups}, relinquished {relinquishedLodGroups}, destroyed {destroyedLodGroups}";
+        // Shared walk over the native static-content list (null before PrepareStaticContent and after Dispose, which walks as empty): yields
+        // each AutocullLODGroupCell. Census, ownership capture and desired-visibility capture share only this traversal and keep their own
+        // filtering, counting and slicing. Allocation-free; a mutable struct, so never store it in a readonly field.
+        internal struct StaticCellWalk
+        {
+            List<IAutocullAutomated>.Enumerator entries;
+            bool open;
+            AutocullLODGroupCell current;
+            internal static StaticCellWalk Open()
+            {
+                var content=CullingGridContentSwitcher.list_0;
+                return content==null?default:new StaticCellWalk{entries=content.GetEnumerator(),open=true};
+            }
+            public StaticCellWalk GetEnumerator()=>this;
+            public AutocullLODGroupCell Current=>current;
+            public bool MoveNext()
+            {
+                while(open&&entries.MoveNext())
+                    if(entries.Current is AutocullLODGroupCell cell){current=cell;return true;}
+                return false;
+            }
+        }
         // One-shot observation only: no ownership capture, native writes or persistent topology cache.
         internal static string CensusStaticCells(Dictionary<LODGroup,bool> visibility=null)
         {
             var content=CullingGridContentSwitcher.list_0;
             int cells=0,groups=0,disabled=0;
-            if(content!=null)foreach(var entry in content)
+            foreach(var cell in StaticCellWalk.Open())
             {
-                if(!(entry is AutocullLODGroupCell cell))continue;
                 cells++;
                 if(cell._lodGroups==null)continue;
                 foreach(var group in cell._lodGroups)
@@ -39,11 +60,9 @@ namespace FuckThisCulling
         {
             if(lodGroupOriginals.Count==0)
                 restoredLodGroups=relinquishedLodGroups=destroyedLodGroups=0;
-            var content=CullingGridContentSwitcher.list_0;
-            if(content==null)yield break;
-            foreach(var entry in content)
+            foreach(var cell in StaticCellWalk.Open())
             {
-                if(entry is AutocullLODGroupCell cell&&cell._lodGroups!=null)
+                if(cell._lodGroups!=null)
                     foreach(var group in cell._lodGroups)
                     {
                         if(SceneObject(group)&&!lodGroupOriginals.ContainsKey(group))

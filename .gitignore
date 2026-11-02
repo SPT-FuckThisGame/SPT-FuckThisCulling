@@ -6,7 +6,7 @@ obj/
 *.user
 *.suo
 artifacts/
-Directory.Build.local.props
+.omp/
 workstation.md
 __pycache__/
 *.py[cod]

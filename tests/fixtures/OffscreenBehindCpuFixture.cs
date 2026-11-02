@@ -17,7 +17,7 @@ var genericEntry=AppDomain.CurrentDomain.GetAssemblies().Select(a=>a.GetType("Be
 var host=Empty(pluginType);var engine=Empty(engineType);
 object Config<T>(string name,T value){var config=Empty(genericEntry.MakeGenericType(typeof(T)));Set(config,"_typedValue",value);Set(host,name,config);return config;}
 Config("KeepShadows",true);Config("StableQueries",1);Config("CoverJitterCycle",false);
-Config("HideBudget",8);Config("DisabledCheckBudget",2);Config("MaxAge",6);
+Config("HideBudget",8);Config("MaxExternalStatusChecksPerFrame",2);Config("MaxAge",6);
 Config("StartupHideWarmupSeconds",0f);Config("StartupMaxNewHidesPerFrame",3);
 var behindSetting=Config("OffscreenBehindHides",false);var perFrame=Config("OffscreenBehindHidesPerFrame",2);
 Set(engine,"hideWarmupStartedAt",double.NaN);

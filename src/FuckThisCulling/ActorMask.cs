@@ -12,8 +12,6 @@ namespace FuckThisCulling
         // Allocated lazily on the first masked query; reflection-built engines skip field initializers.
         Material actorMaskMaterial;RenderTexture ownActorMask,boundActorMask;FtfxActorMask ftfxActorMask;
         bool actorMaskUnavailable;ActorMaskSource actorMaskSource;int actorMaskLogs;
-        // True while the Hi-Z pyramid (and staged SnapshotDepth) built by the last snapshot build carries the actor flag the hidden-only hold reads; staged slices after the first reuse it without a mask.
-        bool actorChainBuilt;
         // Diagnostics: the mask the last masked query bound (own pass or FuckTheseFX's, read-only); null while disabled. An Editor snippet may dump it; no runtime readback.
         internal RenderTexture ActorMaskTexture=>boundActorMask;
         internal string ActorMaskSourceName=>actorMaskSource==ActorMaskSource.FuckTheseFX?"FuckTheseFX":actorMaskSource==ActorMaskSource.Own?"own":"none";
@@ -23,15 +21,11 @@ namespace FuckThisCulling
         {
             cb.SetComputeIntParam(shader,ignoreActorsId,0);cb.SetComputeIntParam(shader,actorChainId,0);cb.SetComputeTextureParam(shader,kernel,actorMaskId,Texture2D.blackTexture);
         }
-        // useMask is false for ranged slices that reuse an already masked snapshot. Records the mask pass (own source only) before the level-0 copy and binds the mask to the copy and query kernels.
-        // A snapshot build with a mask writes the actor-flagged pyramid (ActorChain=1); later slices bind no mask but keep reading that pyramid with the same ActorChain.
-        void BindActorMask(CommandBuffer cb,bool useMask,int level0Kernel,int queryKernel)
+        // Records the mask pass (own source only) before the level-0 copy and binds the mask to the copy and query kernels. A build with a mask writes the actor-flagged pyramid (ActorChain=1).
+        void BindActorMask(CommandBuffer cb,int level0Kernel,int queryKernel)
         {
             RenderTexture texture=null;
-            if(host.Mode==TestMode.D&&(host.IgnoreActors?.Value??false)&&!actorMaskUnavailable)
-            {
-                if(useMask)texture=AcquireActorMask(cb);
-            }
+            if(host.Mode==TestMode.D&&(host.IgnoreActors?.Value??false)&&!actorMaskUnavailable)texture=AcquireActorMask(cb);
             else
             {
                 ReleaseOwnActorMask();boundActorMask=null;actorMaskSource=ActorMaskSource.None;
@@ -39,10 +33,9 @@ namespace FuckThisCulling
             if(texture==null)
             {
                 BindNoActorMask(cb,level0Kernel);BindNoActorMask(cb,queryKernel);
-                if(useMask)actorChainBuilt=false;else if(actorChainBuilt)cb.SetComputeIntParam(shader,actorChainId,1);
                 return;
             }
-            boundActorMask=texture;actorChainBuilt=true;
+            boundActorMask=texture;
             cb.SetComputeIntParam(shader,ignoreActorsId,1);cb.SetComputeIntParam(shader,actorChainId,1);
             cb.SetComputeTextureParam(shader,level0Kernel,actorMaskId,texture);cb.SetComputeTextureParam(shader,queryKernel,actorMaskId,texture);
         }
@@ -90,7 +83,7 @@ namespace FuckThisCulling
         void MarkActorMaskUnavailable(string reason)
         {
             actorMaskUnavailable=true;boundActorMask=null;actorMaskSource=ActorMaskSource.None;
-            host.Diagnostic("Hi-Z actor mask unavailable ("+reason+"); IgnoreActors has no effect, depth is used as before.");
+            Log.WarningOnce("actor-mask.unavailable."+reason,"Hi-Z actor mask unavailable ("+reason+"); IgnoreActors has no effect, depth is used as before.");
         }
         // One line per source change, capped so a flapping source cannot spam the log.
         void NoteActorMaskSource(ActorMaskSource source,string fallbackReason)
@@ -103,7 +96,7 @@ namespace FuckThisCulling
         // A replaced camera has a new size and a new FuckTheseFX effect: drop the own target (lazily reallocated at the new size) and the cached bridge.
         void ResetActorMaskForCamera()
         {
-            ReleaseOwnActorMask();ftfxActorMask=null;boundActorMask=null;actorMaskSource=ActorMaskSource.None;actorChainBuilt=false;
+            ReleaseOwnActorMask();ftfxActorMask=null;boundActorMask=null;actorMaskSource=ActorMaskSource.None;
         }
         void ReleaseOwnActorMask()
         {
@@ -114,7 +107,7 @@ namespace FuckThisCulling
         {
             ReleaseOwnActorMask();
             if(actorMaskMaterial!=null){UnityEngine.Object.Destroy(actorMaskMaterial);actorMaskMaterial=null;}
-            ftfxActorMask=null;boundActorMask=null;actorMaskSource=ActorMaskSource.None;actorChainBuilt=false;
+            ftfxActorMask=null;boundActorMask=null;actorMaskSource=ActorMaskSource.None;
         }
     }
 }

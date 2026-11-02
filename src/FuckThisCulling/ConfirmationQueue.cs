@@ -48,7 +48,7 @@ namespace FuckThisCulling
         void DrainConfirmations()
         {
             if(holdNewOcclusion)return;
-            BeginSuppressionBudget();int budget=StagedHideBudget;
+            BeginSuppressionBudget();int budget=EffectiveHideBudget;
             // Deadlines are FIFO: each accepted sample shares one clock and
             // the confirmation policy is fixed within a proof generation.
             // Only mature candidates are visited; admission shares the hide
@@ -57,7 +57,6 @@ namespace FuckThisCulling
             {
                 int index=confirmationHead;var e=entries[index];
                 if(e.confirmationDeadline>confirmationClock)break;
-                if(!CandidatePhaseCovered(e)){PhaseCoverageHolds++;break;}
                 confirmationAdmissions++;ConfirmationVisits++;
                 Metrics?.Add(RuntimeMetrics.Counter.ConfirmationAdmissions);
                 var metrics=Metrics;
@@ -70,7 +69,6 @@ namespace FuckThisCulling
         {
             confirmationHead=confirmationTail=-1;confirmationClock=0;
             confirmationAdmissions=0;validConfirmationSample=false;
-            ResetPhaseCoverage();
         }
     }
 }

@@ -13,11 +13,6 @@ namespace FuckThisCulling
         VisibilityEngine overlaySource;
         TestMode overlayMode;
         bool overlayFailed;
-        void BindOverlay()
-        {
-            overlayCorner=Config.Bind("General","OverlayCorner",OverlayCorner.BottomLeft,SettingDescription(CullingCategory,"Overlay corner",60,"Choose the screen corner for the read-only performance panel. Mode and capture controls stay in this menu."));
-            overlayScale=Config.Bind("General","OverlayScale",1f,SettingDescription(CullingCategory,"Overlay scale",50,"Adjust panel size relative to automatic screen-height scaling. The panel is clamped to fit the screen.",new AcceptableValueRange<float>(.65f,1.75f)));
-        }
         void UpdateOverlay()
         {
             if(!overlaySetting.Value){ReleaseOverlay();overlayFailed=false;return;}
@@ -36,17 +31,16 @@ namespace FuckThisCulling
                 bool frozen=engine?.Frozen==true;
                 string mode=Mode==TestMode.A?"Vanilla PC":"Hi-Z culling";
                 if(frozen)mode+=" · FROZEN";else if(DebugVisible)mode+=" · DEBUG VISIBLE";
-                string detector=engine==null?"No Hi-Z queries":engine.CurrentChangeDetection==1?"GPU change mask":"CPU change scan";
-                string cadence=engine==null?"":engine.CurrentQueryInterval==1?" · Every frame":" · ~Every "+engine.CurrentQueryInterval+" frames";
+                string detector=engine==null?"No Hi-Z queries":"GPU change mask · Every frame";
                 string warning=engine?.TraceActive==true?"Renderer trace active — timings include recording work":"";
                 if(benchmark?.Active==true&&warning.Length==0)warning="Frame CSV recording";
-                overlayPanel.Refresh(overlayHistory,now,mode,detector+cadence+(engine!=null?KeepShadows.Value?" · Shadows kept":" · Shadows suppressed":""),warning,frozen);
+                overlayPanel.Refresh(overlayHistory,now,mode,detector+(engine!=null?KeepShadows.Value?" · Shadows kept":" · Shadows suppressed":""),warning,frozen);
                 if(metrics!=null){metrics.Elapsed(RuntimeMetrics.Counter.OverlayRefreshMs,refreshStart);metrics.Add(RuntimeMetrics.Counter.OverlayRefreshCalls);}
             }
             catch(Exception error){FailOverlay(error);}
         }
         void FailOverlay(Exception error)
-        {overlayFailed=true;ReleaseOverlay();Logger.LogError("History overlay disabled after UI error: "+error);}
+        {overlayFailed=true;ReleaseOverlay();Log.Error("History overlay disabled after UI error: "+error);}
         void ReleaseOverlay()
         {overlayPanel?.Dispose();overlayPanel=null;overlayHistory=null;overlaySource=null;nextOverlay=0;}
         void OnGUI()

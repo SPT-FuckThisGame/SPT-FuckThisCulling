@@ -1,15 +1,15 @@
 ManifestFileVersion: 0
-CRC: 450105473
+CRC: 3655058068
 Hashes:
   AssetFileHash:
     serializedVersion: 2
-    Hash: 0a7ec811f44b6b9e8942daf70fffbd3b
+    Hash: 0723449a3d56bf63823d3250152a2169
   TypeTreeHash:
     serializedVersion: 2
     Hash: cc47f627a82a59fd500d95464fa77bad
   IncrementalBuildHash:
     serializedVersion: 2
-    Hash: 0a7ec811f44b6b9e8942daf70fffbd3b
+    Hash: 0723449a3d56bf63823d3250152a2169
 HashAppended: 0
 ClassTypes:
 - Class: 48
@@ -18,6 +18,6 @@ ClassTypes:
   Script: {instanceID: 0}
 SerializeReferenceClassIdentifiers: []
 Assets:
-- Assets/Editor/FuckThisCullingBuild/Visibility.compute
 - Assets/Editor/FuckThisCullingBuild/ActorMask.shader
+- Assets/Editor/FuckThisCullingBuild/Visibility.compute
 Dependencies: []

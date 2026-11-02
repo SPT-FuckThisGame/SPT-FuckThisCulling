@@ -6,9 +6,9 @@ var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.
 var bundle=AssetBundle.LoadFromFile("@@ASSETS@@/fuckthisculling");if(bundle==null)throw new Exception("Packaged bundle unavailable");
 var shader=bundle.LoadAsset<ComputeShader>("Assets/Editor/FuckThisCullingBuild/Visibility.compute");
 if(shader==null){bundle.Unload(true);throw new Exception("Packaged compute unavailable");}
-const int size=128,scenarioCount=32,caseCount=scenarioCount*2,lanes=7,controlCount=6;
+const int size=128,scenarioCount=32,caseCount=scenarioCount*2,lanes=4,controlCount=6;
 const int mainCallbacks=caseCount*3*lanes,controlCallbacks=2*controlCount*2*lanes,expectedCallbacks=mainCallbacks+controlCallbacks;
-const int expectedChecks=mainCallbacks*2+caseCount*46+controlCallbacks*3;
+const int expectedChecks=mainCallbacks*2+caseCount*28+controlCallbacks*3;
 var boxType=assembly.GetType("FuckThisCulling.VisibilityEngine").GetNestedType("Box",BindingFlags.NonPublic);
 var buffers=new List<ComputeBuffer>();var textures=new List<Texture2D>();var targets=new List<RenderTexture>();var failures=new List<string>();
 var samples=new Dictionary<string,uint[]>();var strictResults=new uint[caseCount][];var labels=new string[caseCount];
@@ -42,11 +42,11 @@ void Finish()
                 for(int lane=1;lane<lanes;lane++)
                 {
                     // Optic passes explicitly bind p=0, matching live runtime ownership.
-                    uint expected=lane>=3?Packed(strict):(wantState&3u)|((wantReason&63u)<<2);
-                    uint token=(uint)(lane==2?62000+test:61000+test);
+                    uint expected=lane>=2?Packed(strict):(wantState&3u)|((wantReason&63u)<<2);
+                    uint token=(uint)(61000+test);
                     Check(samples[Id(test,phase,lane)].SequenceEqual(new uint[]{size,size,0,token,expected}),label+" phase="+phase+" lane="+lane+" exact packed ABI/header");
                 }
-                for(int lane=3;lane<lanes;lane++)Check((samples[Id(test,phase,lane)][4]>>2)!=39,label+" phase="+phase+" optic lane="+lane+" strict evaluation never produces39");
+                for(int lane=2;lane<lanes;lane++)Check((samples[Id(test,phase,lane)][4]>>2)!=39,label+" phase="+phase+" optic lane="+lane+" strict evaluation never produces39");
             }
             for(int lane=0;lane<lanes;lane++)Check(samples[Id(test,0,lane)].SequenceEqual(samples[Id(test,2,lane)]),label+" lane="+lane+" zero restored byte-identically after live toggle");
             for(int phase=0;phase<3;phase+=2)Check(samples[Id(test,phase,0)].SequenceEqual(strict),label+" phase="+phase+" zero full ABI matches independent strict CPU oracle");
@@ -62,7 +62,7 @@ void Finish()
         if((int)state["checks"]!=expectedChecks||(int)state["callbacks"]!=expectedCallbacks){state["errors"]=(int)state["errors"]+1;failures.Add("completion counts expected "+expectedChecks+" checks/"+expectedCallbacks+" callbacks observed "+state["checks"]+"/"+state["callbacks"]);}
         state["failures"]=string.Join("\n",failures);state["status"]=(int)state["errors"]==0?"PASS":"FAIL";
         System.IO.Directory.CreateDirectory("@@OUT@@");
-        System.IO.File.WriteAllText("@@OUT@@/decal-visible-share-gpu-fixture.txt","DECAL_VISIBLE_SHARE_GPU_FIXTURE status="+state["status"]+" checks="+state["checks"]+" errors="+state["errors"]+" callbacks="+state["callbacks"]+"; packaged TestBounds/TestCompact/TestCompactRange/MergeOptic/MergeOpticRange; explicit percentage0/live/0 and minimum distance50; independent strict CPU pyramid/ABI oracle, tagged below/at/above base and both held-threshold arms, identical untagged geometry remains strict, held bit/validity, decal tag/kind/flags/distance gates, coarse/exact strict proofs, optic zero binding and FPS39 reveal, live distance/percentage uniforms in all five kernels, held immediate reveal despite held-glimpse/tiny-hole fallback controls; 100 complete cell-aligned cells at H0 and H1, small 36-cell decal, late invalid depth uncertainty; both Z conventions; resources retired. Synthetic only, no live visual or performance acceptance.\n"+state["failures"]);
+        System.IO.File.WriteAllText("@@OUT@@/decal-visible-share-gpu-fixture.txt","DECAL_VISIBLE_SHARE_GPU_FIXTURE status="+state["status"]+" checks="+state["checks"]+" errors="+state["errors"]+" callbacks="+state["callbacks"]+"; packaged TestBounds/TestCompact/MergeOptic; explicit percentage0/live/0 and minimum distance50; independent strict CPU pyramid/ABI oracle, tagged below/at/above base and both held-threshold arms, identical untagged geometry remains strict, held bit/validity, decal tag/kind/flags/distance gates, coarse/exact strict proofs, optic zero binding and FPS39 reveal, live distance/percentage uniforms in all three kernels, held immediate reveal despite held-glimpse/tiny-hole fallback controls; 100 complete cell-aligned cells at H0 and H1, small 36-cell decal, late invalid depth uncertainty; both Z conventions; resources retired. Synthetic only, no live visual or performance acceptance.\n"+state["failures"]);
     }
 }
 ComputeBuffer Buffer(int count,int stride){var result=new ComputeBuffer(count,stride);buffers.Add(result);return result;}
@@ -169,7 +169,7 @@ void Bind(int kernel,ComputeBuffer boxes,ComputeBuffer info,Texture source,List<
     cb.SetComputeFloatParam(shader,"SmallCullDistance",0);cb.SetComputeIntParam(shader,"DetailMode",0);cb.SetComputeIntParam(shader,"OrientedBoxes",0);cb.SetComputeIntParam(shader,"OpticRingHold",0);
     cb.SetComputeIntParam(shader,"HeldMaskValid",valid?1:0);cb.SetComputeFloatParam(shader,"HeldGlimpseMaxArea",0);cb.SetComputeBufferParam(shader,kernel,"HeldMask",held?setHeld:clearHeld);
     cb.SetComputeIntParams(shader,"FullSize",size,size);cb.SetComputeIntParam(shader,"BoxCount",1);cb.SetComputeIntParam(shader,"LevelCount",pyramid.Count);cb.SetComputeIntParam(shader,"TopOrigin",0);
-    cb.SetComputeIntParam(shader,"Reversed",reverse);cb.SetComputeIntParam(shader,"SourceToken",token);cb.SetComputeIntParam(shader,"RangeFirstWord",0);cb.SetComputeIntParam(shader,"RangeWordCount",1);cb.SetComputeIntParam(shader,"RangeGroupStride",1);
+    cb.SetComputeIntParam(shader,"Reversed",reverse);cb.SetComputeIntParam(shader,"SourceToken",token);
     cb.SetComputeFloatParam(shader,"DecalVisibleSharePercent",0);cb.SetComputeFloatParam(shader,"DecalMinimumDistanceMetres",50);
     cb.SetComputeBufferParam(shader,kernel,"Boxes",boxes);cb.SetComputeBufferParam(shader,kernel,"BoxAxes",axes);if(info!=null)cb.SetComputeBufferParam(shader,kernel,"DepthInfo",info);cb.SetComputeTextureParam(shader,kernel,"FullDepth",source);
     cb.SetComputeTextureParam(shader,kernel,"ActorMask",Texture2D.blackTexture);
@@ -190,16 +190,16 @@ for(int reverse=0;reverse<2;reverse++)for(int scenario=0;scenario<scenarioCount;
     var boxes=Boxes(tag);var info=Buffer(4,4);info.SetData(new uint[]{size,size,0,(uint)token});var pyramid=Pyramid(source,info,reverse,token);
     for(int phase=0;phase<3;phase++)for(int lane=0;lane<lanes;lane++)
     {
-        int capturedTest=test,capturedPhase=phase,capturedLane=lane;bool full=lane==0,optic=lane>=3;
-        int kernel=shader.FindKernel(new[]{"TestBounds","TestCompact","TestCompactRange","MergeOptic","MergeOpticRange","MergeOptic","MergeOpticRange"}[lane]);
-        Bind(kernel,boxes,full?null:info,source,pyramid,reverse,token,distance,held,valid);cb.SetComputeIntParam(shader,"ResultToken",62000+test);
+        int capturedTest=test,capturedPhase=phase,capturedLane=lane;bool full=lane==0,optic=lane>=2;
+        int kernel=shader.FindKernel(new[]{"TestBounds","TestCompact","MergeOptic","MergeOptic"}[lane]);
+        Bind(kernel,boxes,full?null:info,source,pyramid,reverse,token,distance,held,valid);
         cb.SetComputeFloatParam(shader,"DecalVisibleSharePercent",phase==1&&!optic?percent:0);
         var output=Buffer(full?1:5,full?48:4);
         if(optic)
         {
-            // On visible sources, lanes5/6 start with FPS reason39, proving a
+            // On visible sources, lane 3 starts with FPS reason39, proving a
             // strict optic opening immediately reveals an FPS-tolerated box.
-            uint seed=lane<5?3u|(12u<<2):holes>0?1u|(39u<<2):Packed(strictResults[test]);
+            uint seed=lane<3?3u|(12u<<2):holes>0?1u|(39u<<2):Packed(strictResults[test]);
             output.SetData(new uint[]{size,size,0,(uint)token,seed});
         }
         cb.SetComputeBufferParam(shader,kernel,full?"Results":"Compact",output);cb.DispatchCompute(shader,kernel,1,1,1);
@@ -235,7 +235,7 @@ for(int reverse=0;reverse<2;reverse++)for(int control=0;control<controlCount;con
     for(int phase=0;phase<2;phase++)for(int lane=0;lane<lanes;lane++)
     {
         int capturedControl=control,capturedPhase=phase,capturedLane=lane,capturedReverse=reverse;
-        bool full=lane==0,optic=lane>=3;int kernel=shader.FindKernel(new[]{"TestBounds","TestCompact","TestCompactRange","MergeOptic","MergeOpticRange","MergeOptic","MergeOpticRange"}[lane]);Bind(kernel,boxes,full?null:info,source,pyramid,reverse,token,50,control<2||control==5,true);cb.SetComputeIntParam(shader,"ResultToken",token);
+        bool full=lane==0,optic=lane>=2;int kernel=shader.FindKernel(new[]{"TestBounds","TestCompact","MergeOptic","MergeOptic"}[lane]);Bind(kernel,boxes,full?null:info,source,pyramid,reverse,token,50,control<2||control==5,true);
         if(invalidLevel!=null)cb.SetComputeTextureParam(shader,kernel,"H0",invalidLevel);
         if(control<2)
         {
@@ -258,10 +258,10 @@ for(int reverse=0;reverse<2;reverse++)for(int control=0;control<controlCount;con
             try
             {
                 string label="control="+capturedControl+" phase="+capturedPhase+" lane="+capturedLane+" z="+capturedReverse;Check(!request.hasError,label+" readback");var data=request.hasError?new uint[0]:request.GetData<uint>().ToArray();Check(data.Length==(capturedLane==0?12:5),label+" ABI");
-                uint wantState=capturedLane>=3?0u:capturedControl==5?(capturedPhase==0?0u:2u):capturedControl>=2?(capturedPhase==0?0u:1u):(capturedPhase==0?1u:0u);
+                uint wantState=capturedLane>=2?0u:capturedControl==5?(capturedPhase==0?0u:2u):capturedControl>=2?(capturedPhase==0?0u:1u):(capturedPhase==0?1u:0u);
                 // State 0 reasons: 24 exact walk reached a nonoccluding H0 cell, 28 decal share exceeded, 39 tolerated. The optic's lean evaluation shares the walk, so every optic lane keeps 24.
                 uint opticReason=24u;
-                uint wantReason=capturedLane>=3?opticReason:capturedControl==5?(capturedPhase==0?24u:6u):capturedControl>=2?(capturedPhase==0?(capturedControl==3?28u:24u):39u):(capturedPhase==0?(capturedControl==0?37u:33u):28u);
+                uint wantReason=capturedLane>=2?opticReason:capturedControl==5?(capturedPhase==0?24u:6u):capturedControl>=2?(capturedPhase==0?(capturedControl==3?28u:24u):39u):(capturedPhase==0?(capturedControl==0?37u:33u):28u);
                 uint packed=(wantState&3u)|((wantReason&63u)<<2);
                 bool diagnostics=true;
                 if(capturedLane==0&&data.Length==12)

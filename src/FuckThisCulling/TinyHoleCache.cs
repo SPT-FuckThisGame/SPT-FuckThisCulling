@@ -8,9 +8,10 @@ namespace FuckThisCulling
         // visibility. Bit31 is unused by lanes and marks sparse reset membership.
         const uint TinyTouched=0x80000000u;
         int[] tinyTouchedWords;
-        int tinyTouchedCount,tinyHeld;
+        // Lanes whose reason-33 claim was contradicted; the engine publishes this as TinyHoleHeldVisible.
+        internal int tinyHeld;
+        int tinyTouchedCount;
         bool tinyHoleFiltering;
-        internal int TinyHoleHeldVisible=>tinyHeld;
         internal void SetTinyHoleFiltering(bool enabled)
         {
             if(enabled==tinyHoleFiltering)return;

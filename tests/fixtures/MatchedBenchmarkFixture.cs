@@ -13,7 +13,7 @@ try
     var modeA=Enum.Parse(modeType,"A");
     var modeD=Enum.Parse(modeType,"D");
     void Check(bool okay,string why){checks++;if(!okay)throw new Exception("Matched benchmark fixture: "+why);}
-    var tickMethod=scheduleType.GetMethod("Tick",flags,null,new[]{typeof(double),typeof(bool)},null);
+    var tickMethod=scheduleType.GetMethod("Tick",flags,null,new[]{typeof(double),typeof(bool),typeof(bool)},null);
     var warmupMethod=scheduleType.GetMethod("Warmup",flags,null,new[]{typeof(double)},null);
     var closeMethod=scheduleType.GetMethod("Close",flags,null,new[]{typeof(double)},null);
     var windowsField=scheduleType.GetField("Windows",flags);
@@ -23,7 +23,7 @@ try
     string Label(object schedule)=>(string)Property(schedule,"Label");
     bool Running(object schedule)=>(bool)Property(schedule,"Running");
     bool Complete(object schedule)=>(bool)Property(schedule,"Complete");
-    bool Tick(object schedule,double now,bool active)=>(bool)tickMethod.Invoke(schedule,new object[]{now,active});
+    bool Tick(object schedule,double now,bool active)=>(bool)tickMethod.Invoke(schedule,new object[]{now,active,false});
     bool Warmup(object schedule,double now)=>(bool)warmupMethod.Invoke(schedule,new object[]{now});
     System.Collections.IList Windows(object schedule)=>(System.Collections.IList)windowsField.GetValue(schedule);
     object WindowField(object window,string name)=>window.GetType().GetField(name,flags).GetValue(window);

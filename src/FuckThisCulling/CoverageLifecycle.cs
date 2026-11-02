@@ -119,7 +119,6 @@ namespace FuckThisCulling
             }
             Installed=true;return false;
         }
-        private static void TopologyMutation()=>PcGeometryGate.TopologyChanged();
         private static void OnTopologyMutation(object __instance,MethodBase __originalMethod)
         {
             try { PcGeometryGate.RecordTopologyMutation(__instance,__originalMethod.Name); }
@@ -178,13 +177,6 @@ namespace FuckThisCulling
                 }
             }
         }
-
-        private static Dictionary<MethodBase,bool> ResolveTargets()
-        {
-            var result=new Dictionary<MethodBase,bool>();
-            var work=ResolveTargetSteps(result);while(work.MoveNext()) { }
-            return result;
-        }
         private static System.Collections.IEnumerator ResolveTargetSteps(Dictionary<MethodBase,bool> result)
         {
             var types=typeof(LootItem).Assembly.GetTypes();yield return null;
@@ -204,10 +196,6 @@ namespace FuckThisCulling
                 var work=AddFamilySteps(result,types,roots[i],families[i]);
                 while(work.MoveNext())yield return null;
             }
-        }
-        private static void AddFamily(Dictionary<MethodBase,bool> targets,Type[] types,Type root,params string[] names)
-        {
-            var work=AddFamilySteps(targets,types,root,names);while(work.MoveNext()) { }
         }
         private static System.Collections.IEnumerator AddFamilySteps(Dictionary<MethodBase,bool> targets,Type[] types,Type root,string[] names)
         {
@@ -262,7 +250,7 @@ namespace FuckThisCulling
         {
             // A fail-open handler must never turn a coverage failure into a failed game operation.
             try { _failure?.Invoke(error); }
-            catch { }
+            catch(Exception handlerError){Log.WarningOnce("coverage.failure-handler","Coverage failure handler threw while reporting another failure: "+handlerError.Message);}
         }
 
         public void Dispose()
