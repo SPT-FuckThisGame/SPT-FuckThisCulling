@@ -140,6 +140,7 @@ internal sealed class PacketDecoder
             _pcFollow.Sync(i, _deltaCache);
             _behind.SyncLane(i, _deltaCache);
             _deltaCache.SetOwned(i, _ledger.IsOwned(i));
+            _deltaCache.SetBehindHidden(i, _ledger.IsOwned(i) && _ledger.IsBehindHide(i));
         }
         _deltaCache.EnableActionFiltering();
         _classificationCacheReady = true;

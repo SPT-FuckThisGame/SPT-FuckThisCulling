@@ -27,6 +27,8 @@ int seed=int.Parse(Arg("seed","1"));float patternSeconds=float.Parse(Arg("patter
 var patterns=Arg("patterns","stepped,fast,slow").Split(',').Select(s=>s.Trim()).Where(s=>s.Length>0).ToArray();
 bool census=Arg("census","false")=="true",traces=Arg("trace","false")=="true";
 float fastSpeed=float.Parse(Arg("fastDegreesPerSecond","360"),inv),slowSpeed=float.Parse(Arg("slowDegreesPerSecond","45"),inv);
+// swing: sweep swingDegrees clockwise, then back counter-clockwise, once per swingSeconds (default 360 deg each way per second, 720 deg of motion).
+float swingDegrees=float.Parse(Arg("swingDegrees","360"),inv),swingSeconds=float.Parse(Arg("swingSeconds","1"),inv);
 // override.<setting name>=<value>: a PluginSettings entry (a Plugin ConfigEntry field on the aac2d6a baseline), set live for the run, restored on finish (installed config is never saved).
 var restores=new List<Action>();
 foreach(var kv in args.Where(a=>a.Key.StartsWith("override.")))
@@ -35,12 +37,14 @@ foreach(var kv in args.Where(a=>a.Key.StartsWith("override.")))
     var old=vp.GetValue(entry);vp.SetValue(entry,Convert.ChangeType(kv.Value,vp.PropertyType,inv));restores.Add(()=>vp.SetValue(entry,old));
 }
 var notes=new System.Text.StringBuilder();
-foreach(var p in patterns)if(p!="stepped"&&p!="fast"&&p!="slow")throw new ArgumentException("Unknown pattern "+p);
+foreach(var p in patterns)if(p!="stepped"&&p!="fast"&&p!="slow"&&p!="swing")throw new ArgumentException("Unknown pattern "+p);
 var target=new Vector3(139.905457f,4.77195168f,-111.74305f);const float baseYaw=165.802f;
 var gw=Comfort.Common.Singleton<EFT.GameWorld>.Instance;var player=gw?.MainPlayer;if(player==null)throw new InvalidOperationException("No main player");
 var dir=root+"/"+label;System.IO.Directory.CreateDirectory(dir);
 var rows=new System.Text.StringBuilder(1<<20);
-rows.AppendLine("frame,t,dt,phase,pattern,yaw,camYaw,camX,camY,camZ,engine,hidden,eligible,hideTransitions,restoreTransitions,stateWrites,lastNewHides,lastNewRestores,pending,behindHidden,behindQueued,resultAge,consumeMs,changedRenderers,actionableRenderers,gpuHizMs,gpuQueryMs,gpuSamples");
+// Per-frame CPU breakdown: the engine's last-span timings (consume phases are cleared at every consume) and the decode counters; a name the loaded build lacks writes an empty cell.
+var cpuColumns=new[]{"PrepareMs","CallbackMs","CoverageMs","DecodeSetupMs","PackedScanMs","ClassificationMs","ConfirmationMs","RestoreMs","HideApplyMs","ScanPath","ScannedWords","DecodedWords","Accepted","Rejected"};
+rows.AppendLine("frame,t,dt,phase,pattern,yaw,camYaw,camX,camY,camZ,engine,hidden,eligible,hideTransitions,restoreTransitions,stateWrites,lastNewHides,lastNewRestores,pending,behindHidden,behindQueued,resultAge,consumeMs,changedRenderers,actionableRenderers,gpuHizMs,gpuQueryMs,gpuSamples,"+string.Join(",",cpuColumns));
 // GPU timestamps exist only when [Instrumentation] GpuTimestamps was on when Hi-Z started; columns stay empty otherwise.
 // The aac2d6a layout keeps these as fields; later builds expose get-only properties.
 object GpuMember(object owner,string name){var t=owner.GetType();var f=t.GetField(name,F);return f!=null?f.GetValue(owner):t.GetProperty(name,F).GetValue(owner);}
@@ -163,6 +167,12 @@ tick=()=>
             }
             case "fast":if(phaseTime>=patternSeconds){Settle();break;}yaw+=fastSpeed*step;SetYaw(yaw);break;
             case "slow":if(phaseTime>=patternSeconds){Settle();break;}yaw+=slowSpeed*step;SetYaw(yaw);break;
+            case "swing":
+            {
+                if(phaseTime>=patternSeconds){Settle();break;}
+                float cycle=phaseTime%swingSeconds,half=swingSeconds*0.5f;
+                yaw=baseYaw+(cycle<half?cycle:swingSeconds-cycle)/half*swingDegrees;SetYaw(yaw);break;
+            }
             default:
                 if(phase.EndsWith("-settle")){if(phaseTime>=settleSeconds)NextPattern();}
                 break;
@@ -173,7 +183,9 @@ tick=()=>
             .Append(yaw.ToString("F2",inv)).Append(',').Append((cam!=null?cam.eulerAngles.y:-1f).ToString("F2",inv)).Append(',').Append(p.x.ToString("F3",inv)).Append(',').Append(p.y.ToString("F3",inv)).Append(',').Append(p.z.ToString("F3",inv)).Append(',').Append(e!=null?1:0).Append(',')
             .Append(hidden).Append(',').Append(eligible).Append(',').Append(V(get?.Invoke("HideTransitions"))).Append(',').Append(V(get?.Invoke("RestoreTransitions"))).Append(',').Append(V(get?.Invoke("StateWrites"))).Append(',')
             .Append(V(get?.Invoke("LastNewHides"))).Append(',').Append(V(get?.Invoke("LastNewRestores"))).Append(',').Append(V(get?.Invoke("PendingHides"))).Append(',').Append(V(get?.Invoke("BehindHiddenCount"))).Append(',').Append(V(get?.Invoke("BehindQueuedCount"))).Append(',')
-            .Append(V(get?.Invoke("ResultAge"))).Append(',').Append(V(get?.Invoke("ConsumeMs"))).Append(',').Append(V(get?.Invoke("ChangedRenderers"))).Append(',').Append(V(get?.Invoke("ActionableRenderers"))).Append(',').Append(Gpu(pipelineGet?.Invoke("_timing"))).AppendLine();
+            .Append(V(get?.Invoke("ResultAge"))).Append(',').Append(V(get?.Invoke("ConsumeMs"))).Append(',').Append(V(get?.Invoke("ChangedRenderers"))).Append(',').Append(V(get?.Invoke("ActionableRenderers"))).Append(',').Append(Gpu(pipelineGet?.Invoke("_timing")));
+        foreach(var column in cpuColumns)rows.Append(',').Append(V(get?.Invoke(column)));
+        rows.AppendLine();
         state["frames"]=(int)state["frames"]+1;
     }
     catch(Exception ex){state["error"]=ex.ToString();Finish("error");}

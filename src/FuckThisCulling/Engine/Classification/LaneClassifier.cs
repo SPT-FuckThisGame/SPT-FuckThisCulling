@@ -96,7 +96,9 @@ internal sealed class LaneClassifier
             actionable++;
             byte state = _deltaCache.CurrentStates[change];
             candidates.SetLastState(i, state);
-            if (_pcFollow.IsFollow(i) && !debugVisible)
+            // Transition does nothing for an owned uncertain/outside lane (the hide holds); skip the call so these lanes, most of a turn's
+            // changes, never touch the renderer record.
+            if (_pcFollow.IsFollow(i) && !debugVisible && (state <= 1 || !ledger.IsOwned(i)))
                 _follow.Transition(i, state);
             bool behindFar = false;
             bool revealBehind = false;

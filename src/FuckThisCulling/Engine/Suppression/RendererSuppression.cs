@@ -161,6 +161,7 @@ internal sealed class RendererSuppression
         _writer.SetHideKind(slot, kind);
         _heldMask.Sync(slot);
         _deltaCache?.SetOwned(slot, true);
+        _deltaCache?.SetBehindHidden(slot, kind == HideKind.Behind);
         _writer.AddOwned(slot);
         _writer.IncrementSuppressed(_registry.Kind(slot));
         _hideTransitions++;
@@ -238,6 +239,7 @@ internal sealed class RendererSuppression
     {
         _writer.SetHideKind(slot, HideKind.Proven);
         _writer.RemoveBehindHidden(slot);
+        _deltaCache?.SetBehindHidden(slot, false);
         _behindRevealedTotal++;
         Metrics?.Add(RuntimeMetrics.Counter.BehindRevealed);
     }
@@ -257,6 +259,7 @@ internal sealed class RendererSuppression
             return;
         _writer.SetHideKind(slot, HideKind.Proven);
         _writer.RemoveBehindHidden(slot);
+        _deltaCache?.SetBehindHidden(slot, false);
         _heldMask.Sync(slot);
     }
 
@@ -280,6 +283,7 @@ internal sealed class RendererSuppression
         {
             _writer.SetHideKind(slot, HideKind.Proven);
             _writer.RemoveBehindHidden(slot);
+            _deltaCache?.SetBehindHidden(slot, false);
         }
         else
             _writer.RemoveBehindHidden(slot);

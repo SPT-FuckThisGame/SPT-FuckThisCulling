@@ -27,6 +27,7 @@ internal sealed class ControlsMenu
     private ControlAction _pendingAction;
     private Func<bool> _configurationMenuOpen;
     private bool _configurationMenuResolved;
+    private bool _traceAwaitingMenuClose;
 
     internal ControlsMenu(HiZController controller, PluginSettings settings, StatusNotice notice, Func<Benchmark> benchmark, JitAddressResolution jit)
     {
@@ -48,7 +49,7 @@ internal sealed class ControlsMenu
             _pendingAction = ControlAction.Csv;
         if (GUILayout.Button(benchmark?.MatchedActive == true ? "Stop matched A/D benchmark" : "Matched A/D benchmark"))
             _pendingAction = ControlAction.MatchedBenchmark;
-        if (GUILayout.Button(engine?.TraceActive == true ? "Save renderer trace now" : "Capture renderer churn (128 queries)"))
+        if (GUILayout.Button(engine?.TraceActive == true ? "Save renderer trace now" : _traceAwaitingMenuClose ? "Cancel churn capture (starts when this menu closes)" : "Capture renderer churn (128 queries)"))
             _pendingAction = ControlAction.Trace;
         if (GUILayout.Button("Export culling census"))
             _pendingAction = ControlAction.Census;
@@ -67,6 +68,7 @@ internal sealed class ControlsMenu
         var action = _pendingAction;
         _pendingAction = ControlAction.None;
         var engine = _controller.Engine;
+        StartTraceAfterMenuClose(engine);
         switch (action)
         {
             case ControlAction.Freeze:
@@ -84,12 +86,21 @@ internal sealed class ControlsMenu
                 RunBenchmarkAction("Matched benchmark", false);
                 break;
             case ControlAction.Trace:
-                _notice.Report(
-                    engine == null || engine.Frozen
-                        ? "Renderer trace requires Hi-Z culling enabled and unfrozen"
-                        : engine.TraceActive
-                            ? engine.ExportTrace()
-                            : engine.StartTrace("churn-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss"), 128));
+                if (engine != null && engine.TraceActive)
+                    _notice.Report(engine.ExportTrace());
+                else if (_traceAwaitingMenuClose)
+                {
+                    _traceAwaitingMenuClose = false;
+                    _notice.Report("Churn capture cancelled");
+                }
+                else if (engine == null || engine.Frozen)
+                    _notice.Report("Renderer trace requires Hi-Z culling enabled and unfrozen");
+                else
+                {
+                    // Recording while the menu is open would spend the 128 queries on a still camera; start once the player can move again.
+                    _traceAwaitingMenuClose = true;
+                    _notice.Report("Churn capture starts when ConfigurationManager closes");
+                }
                 break;
             case ControlAction.Census:
                 if (engine != null)
@@ -104,6 +115,20 @@ internal sealed class ControlsMenu
                 _jit.Request();
                 break;
         }
+    }
+
+    // Arms the requested churn trace on the first Update with the menu closed (immediately when no ConfigurationManager is loaded).
+    private void StartTraceAfterMenuClose(VisibilityEngine engine)
+    {
+        if (!_traceAwaitingMenuClose || ConfigurationMenuOpen)
+            return;
+        _traceAwaitingMenuClose = false;
+        _notice.Report(
+            engine == null || engine.Frozen
+                ? "Renderer trace requires Hi-Z culling enabled and unfrozen"
+                : engine.TraceActive
+                    ? "A renderer trace is already armed"
+                    : engine.StartTrace("churn-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss"), 128));
     }
 
     // A benchmark failure (capture I/O and the like) must not escalate to Update's catch, which would disable Hi-Z.

@@ -382,8 +382,8 @@ internal static class DeltaCacheTests
         cache.Update(Pack6(0, 3, 3, 3, 3, 3));
         Program.Check(cache.ChangedCount == 1 && Emitted(1, 255, 3), "ownership change while outside forces one revisit");
     }
-    // Behind lanes: reason-only transitions inside state 3 reach the consumer for flagged lanes (owned or not), bucket-only changes stay silent,
-    // and with tracking off no behind bit or change exists (the state-only baseline).
+    // Behind lanes: reason-only transitions inside state 3 reach the consumer for flagged lanes that are unowned or held by a behind hide; a lane owned by
+    // an occlusion-proof hide stays silent. Bucket-only changes stay silent, and with tracking off no behind bit or change exists (the state-only baseline).
     internal static void BehindLanes()
     {
         Program.Context = "seed=deterministic step=behind count=8";
@@ -394,7 +394,10 @@ internal static class DeltaCacheTests
         cache.SetBehindTracking(true);
         for (int i = 0; i < 8; i++)
             cache.SetBehind(i, i < 6);
+        // Lane 2 is held by a behind hide, lane 5 by an occlusion-proof hide.
         cache.SetOwned(2, true);
+        cache.SetBehindHidden(2, true);
+        cache.SetOwned(5, true);
         byte Lane(int reason, int state = 3) => (byte)(state | (reason << 2));
         uint[] Pack8(params byte[] lanes)
         {
@@ -413,11 +416,12 @@ internal static class DeltaCacheTests
         cache.Update(Pack8(Lane(12), Lane(12), Lane(12), Lane(12), Lane(12), Lane(12), Lane(12), Lane(12)));
         Program.Check(cache.ChangedCount == 8, "first observation reports every eligible lane");
         Program.Check(!cache.IsBehindHold(0) && !cache.IsBehindFar(0), "margin reason is not behind");
-        // 0,1 far (bucket 0 and 7), 2 far while owned, 3 hold, 4 unchanged, 6 far on an unflagged lane, 7 reason 57 (not a behind reason).
-        cache.Update(Pack8(Lane(48), Lane(55), Lane(50), Lane(56), Lane(12), Lane(12), Lane(48), Lane(57)));
+        // 0,1 far (bucket 0 and 7), 2 far while behind-hidden, 3 hold, 4 unchanged, 5 far while proof-hidden, 6 far on an unflagged lane, 7 reason 57 (not a behind reason).
+        cache.Update(Pack8(Lane(48), Lane(55), Lane(50), Lane(56), Lane(12), Lane(48), Lane(48), Lane(57)));
         Program.Check(
             cache.ChangedCount == 4 && Emitted(0) && Emitted(1) && Emitted(2) && Emitted(3),
-            "flagged lanes report margin->behind, including an owned lane that action filtering would keep silent");
+            "flagged lanes report margin->behind, including a behind-hidden lane that action filtering would keep silent; a proof-hidden lane stays silent");
+        Program.Check(cache.IsBehindFar(5), "a silent proof-hidden lane still tracks its behind bits");
         Program.Check(
             cache.IsBehindFar(0) && cache.IsBehindHold(0) && cache.IsBehindFar(1) && cache.IsBehindHold(2) && cache.IsBehindFar(2),
             "far reasons 48..55 set both bits");
@@ -427,14 +431,25 @@ internal static class DeltaCacheTests
         cache.Update(Pack8(Lane(56), Lane(49), Lane(12), Lane(56), Lane(12), Lane(12), Lane(48), Lane(57)));
         Program.Check(
             cache.ChangedCount == 2 && Emitted(0) && Emitted(2) && cache.IsBehindHold(0) && !cache.IsBehindFar(0) && !cache.IsBehindHold(2),
-            "far->hold and owned behind->margin report; bucket-only changes are silent");
+            "far->hold and owned behind->margin report; bucket-only changes and a proof-hidden lane leaving behind are silent");
+        // Released while outside, the proof-hidden lane is revisited once with its current behind bits.
+        cache.Update(Pack8(Lane(56), Lane(49), Lane(12), Lane(56), Lane(12), Lane(48), Lane(48), Lane(57)));
+        Program.Check(cache.ChangedCount == 0 && cache.IsBehindFar(5), "proof-hidden lane: margin->behind stays silent");
+        cache.SetOwned(5, false);
+        cache.Update(Pack8(Lane(56), Lane(49), Lane(12), Lane(56), Lane(12), Lane(48), Lane(48), Lane(57)));
+        Program.Check(cache.ChangedCount == 1 && cache.ChangedIndices[0] == 5, "releasing a lane while outside forces one revisit, which the consumer observes as behind");
+        // A behind hide converted to an ordinary hide stops reporting behind transitions.
+        cache.SetBehindHidden(2, false);
+        cache.Update(Pack8(Lane(56), Lane(49), Lane(48), Lane(56), Lane(12), Lane(48), Lane(48), Lane(57)));
+        Program.Check(cache.ChangedCount == 0, "a converted behind hide is silent on margin->behind");
+        cache.Update(Pack8(Lane(56), Lane(49), Lane(12), Lane(56), Lane(12), Lane(48), Lane(48), Lane(57)));
         // Behind -> in view reports through the ordinary state change as before.
-        cache.Update(Pack8(Lane(0, 0), Lane(49), Lane(12), Lane(56), Lane(12), Lane(12), Lane(48), Lane(57)));
+        cache.Update(Pack8(Lane(0, 0), Lane(49), Lane(12), Lane(56), Lane(12), Lane(48), Lane(48), Lane(57)));
         Program.Check(cache.ChangedCount == 1 && cache.GetRawState(0) == 0 && !cache.IsBehindHold(0), "leaving the outside state clears both bits");
         // The sparse GPU-mask scan folds the same bits: mark word 0 dirty only.
         var masked = new uint[4 + 2 + 1 + 1];
         masked[4] = Pack8(Lane(48), Lane(49), Lane(12), Lane(56))[4];
-        masked[5] = Pack8(0, 0, 0, 0, Lane(12), Lane(12), Lane(48), Lane(57))[5];
+        masked[5] = Pack8(0, 0, 0, 0, Lane(12), Lane(48), Lane(48), Lane(57))[5];
         masked[7] = 1u;
         cache.AdvanceGpuRepairs();
         bool sparse = cache.UpdateGpuMask(masked, 4 + 2 + 1, 4);
@@ -446,7 +461,7 @@ internal static class DeltaCacheTests
         cache.Update(masked);
         Program.Check(cache.ChangedCount == 1 && cache.ChangedIndices[0] == 5, "SetBehind forces a single revisit of the lane");
         cache.SetBehindTracking(false);
-        cache.Update(Pack8(Lane(48), Lane(48), Lane(12), Lane(56), Lane(12), Lane(12), Lane(48), Lane(57)));
+        cache.Update(Pack8(Lane(48), Lane(48), Lane(12), Lane(56), Lane(12), Lane(48), Lane(48), Lane(57)));
         Program.Check(cache.ChangedCount == 0 && !cache.IsBehindHold(0) && !cache.IsBehindFar(1), "tracking off: behind reasons are plain state 3 and report nothing");
         var off = new VisibilityDeltaCache(8);
         for (int i = 0; i < 8; i++)

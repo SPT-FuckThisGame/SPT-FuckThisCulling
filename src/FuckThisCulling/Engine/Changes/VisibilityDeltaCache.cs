@@ -17,9 +17,9 @@ internal sealed partial class VisibilityDeltaCache
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
     private struct WordMetadata
     {
-        // Ten uints, 40-byte stride. Category k occupies bit k in each byte.
+        // Eleven uints, 44-byte stride. Category k occupies bit k in each byte.
         // Follow marks PC-follow lanes; FollowAction is the last emitted "uncertain/outside while unowned" bit.
-        // Behind marks lanes whose behind/margin reason transitions are reported (see SetBehind).
+        // Behind marks lanes whose behind/margin reason transitions are reported (see SetBehind); BehindHidden marks owned lanes held by a behind hide.
         internal uint Eligible;
         internal uint Owned;
         internal uint Action;
@@ -30,6 +30,7 @@ internal sealed partial class VisibilityDeltaCache
         internal uint Follow;
         internal uint FollowAction;
         internal uint Behind;
+        internal uint BehindHidden;
     }
     private readonly WordMetadata[] _wordMetadata;
     private readonly uint _lastWordMask;
@@ -131,6 +132,21 @@ internal sealed partial class VisibilityDeltaCache
             metadata.Behind &= ~bit;
         if (_initialized)
             Force(word, bit * 3u);
+    }
+
+    // Owned lanes report behind/margin/hold transitions only while a behind hide holds them (it must reveal when the lane leaves behind).
+    // A lane hidden by occlusion proof does nothing with those transitions, so they stay silent. Ownership changes force a revisit
+    // (SetOwned), so a lane released while outside is re-observed with its current behind bits.
+    internal void SetBehindHidden(int index, bool hidden)
+    {
+        if (index < 0 || index >= _count)
+            return;
+        uint bit = 1u << ((index & 3) * 8);
+        ref var metadata = ref _wordMetadata[index / 4];
+        if (hidden)
+            metadata.BehindHidden |= bit;
+        else
+            metadata.BehindHidden &= ~bit;
     }
 
     // Tracking folds two extra bits per lane into the cached word: bit2 behind-hold (reasons 48..56), bit3 behind-far (48..55).
@@ -342,9 +358,10 @@ internal sealed partial class VisibilityDeltaCache
         uint behindChanges = 0;
         if (_behindTracking)
         {
-            // Reason-only transitions between margin/behind-far/behind-hold surface for flagged lanes, regardless of ownership filtering.
+            // Reason-only transitions between margin/behind-far/behind-hold surface for flagged lanes that are unowned (behind candidates) or held by a
+            // behind hide (they reveal on leaving behind); a lane hidden by occlusion proof stays silent.
             uint behindDifference = wasInitialized ? current ^ previous : uint.MaxValue;
-            behindChanges = ((behindDifference >> 2) | (behindDifference >> 3)) & LaneMask & metadata.Behind & valid;
+            behindChanges = ((behindDifference >> 2) | (behindDifference >> 3)) & LaneMask & metadata.Behind & (~metadata.Owned | metadata.BehindHidden) & valid;
         }
         // A reset retains ownership, so every eligible first observation must
         // reach the consumer before action deltas can suppress zero actions.
