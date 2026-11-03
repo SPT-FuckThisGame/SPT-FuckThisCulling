@@ -147,6 +147,20 @@ try
         long writes=KitStat(KitShadows(engine),"ShadowLodWrites");KitHide(engine,ai);Repeat(engine,"Hide",ai,"destroyed hide");KitRestoreAll(engine);KitRestoreAll(engine);
         Check(KitStat(KitShadows(engine),"ShadowLodWrites")==writes,"destroyed proxy hide/restore/teardown never throws or writes");Totals(engine,1,1,0,"destroyed restored");
     }
+    // A sibling proxy destroyed after the Walk adopted it and before shadow preparation is skipped (pre-fix: MissingReferenceException on its transform); the survivor still forms the group.
+    {
+        var engine=Engine(false,0);var parent=Node("destroyed sibling");var survivor=Cube("surviving sibling proxy",parent.transform,true);var doomed=Cube("doomed sibling proxy",parent.transform,true);
+        Walk(engine,parent);var adopted=(System.Collections.IDictionary)KitGet(KitShadows(engine),"_siblingProxies");
+        Check(adopted.Count==2&&adopted.Contains(survivor)&&adopted.Contains(doomed),"destroyed sibling: real Walk adopts both standalone proxies under one parent");
+        // The destroyed GameObject leaves the cleanup list: the adopted map keeps its dead key, nothing else may touch it.
+        objects.Remove(doomed.gameObject);Object.DestroyImmediate(doomed.gameObject);Check(doomed==null&&survivor!=null,"destroyed sibling: only the doomed proxy is destroyed");
+        Exception failure=null;try{KitCallAny(engine,"InitializeShadowLods");}catch(Exception thrown){failure=thrown;}
+        Check(failure==null,"destroyed sibling: InitializeShadowLods skips the destroyed proxy without throwing ("+failure+")");
+        var group=Group(engine,parent.transform);var members=(Array)KitGet(group,"shadows");
+        Check(members.Length==1&&ReferenceEquals(KitGet(members.GetValue(0),"renderer"),survivor),"destroyed sibling: surviving proxy is the parent's sibling group's only shadow member");
+        Totals(engine,1,2,0,"destroyed sibling initialized");Counts(group,0,0,0,"destroyed sibling group");
+        KitRestoreAll(engine);Check(Drawn(survivor)&&KitStat(KitShadows(engine),"SiblingShadowSuppressed")==0,"destroyed sibling: RestoreAll leaves the surviving proxy drawn");
+    }
     // Sibling suppression uses enabled=false (not forceRenderingOff); drawing re-enables; disabledByUs tracks ownership.
     {
         var engine=Engine(false,0);var parent=Node("disable");var a=Cube("disable detail",parent.transform);var p=Cube("disable proxy",parent.transform,true);
@@ -200,7 +214,7 @@ try
         KitRestoreAll(engine);Check(p.enabled&&Drawn(q)&&KitStat(KitShadows(engine),"SiblingShadowSuppressed")==0,"relinquish: RestoreAll restores the remaining sibling and leaves the relinquished one alone");
     }
     Check(EditorApplication.isPaused,"Editor remains paused");
-    return "SIBLING_SHADOW_CPU_PASS checks="+checks+"; real Walk in temporary /Locations/ scene and real MeshRenderer flags; PC ownership/proxy/LOD, disabled/inactive/forced/player/wrong-layer/reserved/mesh/material/scene filters; default zero writes; both opt-ins all-linked, unlinked and independent parents; suppressed siblings end enabled=false/force=false and draw/RestoreAll/RestoreSiblingShadowProxies re-enable exactly; external-enabled-writer and no-gate siblings keep forceRenderingOff; external re-enable relinquish and finalization of disabled-by-us siblings; actual RetireEntry/AddCandidate and RefreshDynamicEntry Attach/Detach reparent counts; duplicate transitions, destroyed proxy, RestoreAll residual fallback and external disable of a drawn proxy preserved. CPU-only initialized registry; PC worker discovery, GPU and live raid not exercised; inactive EFT.Player root plus active inherited-block flag exercise player Walk pruning; objects/scene removed and Editor paused in finally.";
+    return "SIBLING_SHADOW_CPU_PASS checks="+checks+"; real Walk in temporary /Locations/ scene and real MeshRenderer flags; PC ownership/proxy/LOD, disabled/inactive/forced/player/wrong-layer/reserved/mesh/material/scene filters; default zero writes; both opt-ins all-linked, unlinked and independent parents; suppressed siblings end enabled=false/force=false and draw/RestoreAll/RestoreSiblingShadowProxies re-enable exactly; external-enabled-writer and no-gate siblings keep forceRenderingOff; external re-enable relinquish and finalization of disabled-by-us siblings; actual RetireEntry/AddCandidate and RefreshDynamicEntry Attach/Detach reparent counts; duplicate transitions, destroyed proxy, sibling proxy destroyed between Walk adoption and preparation skipped with the survivor forming the group, RestoreAll residual fallback and external disable of a drawn proxy preserved. CPU-only initialized registry; PC worker discovery, GPU and live raid not exercised; inactive EFT.Player root plus active inherited-block flag exercise player Walk pruning; objects/scene removed and Editor paused in finally.";
 }
 finally
 {

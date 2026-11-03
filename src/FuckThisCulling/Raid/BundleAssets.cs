@@ -28,7 +28,7 @@ internal sealed class BundleAssets
         return _shader;
     }
 
-    // Optional: a missing or unsupported actor mask shader only disables the IgnoreActors feature (fail-open to today's behaviour); logged once.
+    // Optional: a missing or unsupported actor mask shader only disables the IgnoreActors feature (fail-open to today's behaviour); logged once per bundle load.
     internal Shader ActorMaskShader
     {
         get
@@ -55,18 +55,27 @@ internal sealed class BundleAssets
         }
     }
 
-    // Cancelled preparation: unload the bundle and the compute shader only; the actor mask shader resolution is kept as it always was.
+    // Cancelled preparation: unload the bundle with its shaders. Unload(true) destroys every asset loaded from it, including the cached actor mask shader,
+    // so its resolution is dropped too; the next engine re-resolves it from a freshly loaded bundle instead of receiving a destroyed shader.
     internal void Unload()
     {
         var saved = _bundle;
         _bundle = null;
         _shader = null;
+        ForgetActorMaskShader();
         saved.Unload(true);
     }
 
     internal void UnloadOnDestroy()
     {
+        ForgetActorMaskShader();
         if (_bundle != null)
             _bundle.Unload(true);
+    }
+
+    private void ForgetActorMaskShader()
+    {
+        _actorMaskShader = null;
+        _actorMaskShaderResolved = false;
     }
 }

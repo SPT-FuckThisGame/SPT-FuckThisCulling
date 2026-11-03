@@ -286,6 +286,10 @@ internal sealed class ShadowProxyController
         List<ShadowLodState> roots = null;
         foreach (var pair in _siblingProxies)
         {
+            // The walk adopted the proxy frames ago and this loop yields: a renderer destroyed since then is skipped; its state keeps the destroyed
+            // renderer, which every later reader null-checks.
+            if (pair.Key == null)
+                continue;
             var parent = pair.Key.transform.parent;
             if (parent == null)
             {

@@ -2,6 +2,15 @@
 
 Full dated record: [docs/history.md](docs/history.md). Decisions D1–D9 are in `docs/history.md#040-cleanup-decisions-2026-11-02`.
 
+## Unreleased
+
+### Changed
+- Internal refactor of the engine, the Perfect Culling gate and the diagnostics into single-owner components (`docs/FTC_REFACTOR_PLAN_AMENDMENTS_PLAN_MERGED.md`). Behaviour, persisted settings, census/trace output and mode values are unchanged; measured CPU cost per consume is about 3–5% higher in Editor captures.
+
+### Fixed
+- IgnoreActors stopped working after Hi-Z was switched off and on again in a raid: the bundle unload destroyed the cached actor-mask shader, and the next activation reused it. The shader is now re-resolved after every bundle unload.
+- Hi-Z preparation could throw when a static shadows-only sibling proxy was destroyed between the map walk and the shadow-group preparation; the destroyed proxy is now skipped.
+
 ## 0.4.0
 
 Cleanup release. Persisted section and key names, A=0 / D=3 mode values and the plugin GUID are unchanged.
