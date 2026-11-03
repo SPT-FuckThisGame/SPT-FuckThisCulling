@@ -123,9 +123,13 @@ internal sealed class LaneClassifier
                     _confirmation.RemoveWaiting(i);
                 }
                 else if (!candidates.IsAdmitted(i))
+                {
                     _confirmation.AddWaiting(i);
+                }
                 else
+                {
                     _scheduler.QueueHide(i);
+                }
             }
             else if (state == 3 && ledger.IsOwned(i) && !revealBehind)
             {

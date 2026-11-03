@@ -9,7 +9,7 @@ internal readonly struct ColdRecoveryPolicy
     /// <summary>
     /// What the lanes report before any capture: recovery off and the shipped durations.
     /// </summary>
-    internal static readonly ColdRecoveryPolicy Uncaptured = new ColdRecoveryPolicy(false, SettingDefaults.ColdRecoverySweepSeconds, SettingDefaults.ColdRecoveryPauseSeconds);
+    internal static readonly ColdRecoveryPolicy Uncaptured = new(false, SettingDefaults.ColdRecoverySweepSeconds, SettingDefaults.ColdRecoveryPauseSeconds);
 
     /// <summary>Whether unsupported-driver slots may leave the fast lane for the slow cold-recovery schedule.</summary>
     internal readonly bool Enabled;

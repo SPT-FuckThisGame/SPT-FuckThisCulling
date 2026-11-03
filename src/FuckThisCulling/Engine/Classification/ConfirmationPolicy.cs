@@ -36,7 +36,7 @@ internal sealed class ConfirmationPolicy
     // Bound by the engine when the staged allocation creates the delta cache; null before, which leaves a reset's cache step out.
     private VisibilityDeltaCache _deltaCache;
     // Slots the age expiry restored this pass; re-queued (not purged) so a still-desired admitted slot is hidden again within the hide budget.
-    private readonly List<int> _expiredRequeue = new List<int>();
+    private readonly List<int> _expiredRequeue = [];
     private int _admissionToken = -1;
     private bool _reapplyDesired = true;
     private bool _reconfirmDesired;
@@ -256,7 +256,9 @@ internal sealed class ConfirmationPolicy
                     metrics.Add(RuntimeMetrics.Counter.ProofAdmissionAgeSamples);
                 }
                 else
+                {
                     metrics.Add(RuntimeMetrics.Counter.ProofAdmissionAgeUnknown);
+                }
             }
             candidates.SetOccludedSamples(index, Math.Max(1, _effectiveConfirmationQueries));
             candidates.SetAdmitted(index, true);
@@ -317,8 +319,11 @@ internal sealed class ConfirmationPolicy
             Metrics?.Add(RuntimeMetrics.Counter.DesiredRequeuePasses);
             Metrics?.Add(RuntimeMetrics.Counter.DesiredRequeueVisits, _expiredRequeue.Count);
             foreach (int index in _expiredRequeue)
+            {
                 if (index < registered)
                     _scheduler.QueueHide(index);
+            }
+
             _expiredRequeue.Clear();
         }
     }

@@ -310,8 +310,10 @@ internal sealed class BehindHides
     internal void Clear()
     {
         for (int b = 0; b < Buckets; b++)
+        {
             while (_heads[b] >= 0)
                 Unlink(_heads[b]);
+        }
     }
 
     /// <summary>
@@ -342,7 +344,7 @@ internal sealed class BehindHides
         if (raw < 0)
             return fallback;
         int reason = raw >> 2;
-        return reason >= ReasonFirst && reason < ReasonFirst + Buckets ? reason - ReasonFirst : fallback;
+        return reason is >= ReasonFirst and < (ReasonFirst + Buckets) ? reason - ReasonFirst : fallback;
     }
 
     private void Enqueue(int slot, int bucket, int generation)

@@ -157,7 +157,9 @@ internal sealed class RetainedConsumeEntry
                 metrics.Add(RuntimeMetrics.Counter.ConsumedCompletionAgeSamples);
             }
             else
+            {
                 metrics.Add(RuntimeMetrics.Counter.ConsumedCompletionAgeUnknown);
+            }
         }
         return true;
     }
@@ -202,7 +204,7 @@ internal sealed class RetainedConsumeEntry
     /// <summary>Copies the values the consumer reads from a packet; never the ring slot itself.</summary>
     /// <param name="slot">The packet.</param>
     internal RetainedSample SampleOf(QuerySlot slot) =>
-        new RetainedSample(slot.token, slot.frame, slot.generation, slot.position, slot.rotation, slot.projection, slot.queryProjection, _guards.Invalidated(slot.index), _pipeline.Words, _pipeline.CompactWords);
+        new(slot.token, slot.frame, slot.generation, slot.position, slot.rotation, slot.projection, slot.queryProjection, _guards.Invalidated(slot.index), _pipeline.Words, _pipeline.CompactWords);
 
     #endregion
 

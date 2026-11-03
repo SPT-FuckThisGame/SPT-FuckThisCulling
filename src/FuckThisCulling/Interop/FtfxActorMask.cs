@@ -8,14 +8,25 @@ using UnityEngine.Experimental.Rendering;
 
 namespace FuckThisCulling.Interop;
 
-// Read-only view of FuckTheseFX's R8 actor stencil mask for one camera (soft interop, persisted contract: see AGENTS.md).
-// FTFX (Source/Occlusion/CameraOcclusion.cs) draws that mask in its AfterGBuffer buffer "FTFX AO - material and actor masks" whenever an actor/bleed/live/foliage
-// feature needs it, allocates it at camera.pixelWidth x pixelHeight, sets Active only after a complete Record and nulls the mask when the effect is disposed.
-// Layout is resolved by reflection only on a rare retry (every ResolveIntervalFrames while no effect is cached); each frame runs cached closed delegates, never reflection.
-// The texture is never written, resized or released here. Any layout mismatch or exception disables the bridge for this engine (fail open to our own pass).
+/// <summary>
+/// Read-only view of FuckTheseFX's R8 actor stencil mask for one camera (soft interop, persisted contract: see AGENTS.md).
+/// </summary>
+/// <remarks>
+/// FTFX (<c>Source/Occlusion/CameraOcclusion.cs</c>) draws that mask in its AfterGBuffer buffer "FTFX AO - material and actor masks" whenever an actor/bleed/live/foliage
+/// feature needs it, allocates it at <c>camera.pixelWidth x camera.pixelHeight</c>, sets <c>Active</c> only after a complete Record and nulls the mask when the effect is disposed.
+/// <para>
+/// Cross-mod reflection chain, resolved by member name (renaming any of these in FuckTheseFX breaks the bridge, which then fails open):
+/// <c>Plugin.occlusion</c> -&gt; <c>XeGTAOIntegration.bindings</c> (a dictionary) -&gt; <c>Binding.Camera</c> / <c>Binding.Effect</c> -&gt; <c>CameraOcclusion.actorMask</c> / <c>CameraOcclusion.Active</c>.
+/// </para>
+/// <para>
+/// Layout is resolved by reflection only on a rare retry (at most every 120 frames while no effect is cached); each frame runs cached closed delegates, never reflection.
+/// The texture is never written, resized or released here. Any layout mismatch or exception disables the bridge for this engine (fail open to our own pass).
+/// </para>
+/// Main-thread only: it reads <c>Time.frameCount</c> and Unity render textures.
+/// </remarks>
 internal sealed class FtfxActorMask
 {
-    // Also the target of Plugin's soft BepInDependency; must match FuckTheseFX's Plugin.Guid.
+    /// <summary>The FuckTheseFX plugin GUID; also the target of <see cref="Plugin"/>'s soft BepInDependency, so it must match FuckTheseFX's <c>Plugin.Guid</c>.</summary>
     internal const string PluginGuid = "com.rootdarkarchon.fuckthesefx";
     private const BindingFlags Members = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
     private const int ResolveIntervalFrames = 120;
@@ -29,16 +40,28 @@ internal sealed class FtfxActorMask
     private Func<bool> _active;
     private int _nextResolveFrame;
 
+    /// <summary>Creates the bridge for one camera; resolution is deferred to the first <see cref="Acquire"/>.</summary>
+    /// <param name="camera">The camera whose FTFX effect binding is looked up by reference.</param>
     internal FtfxActorMask(Camera camera)
     {
         _camera = camera;
     }
 
+    #region Acquisition
+
+    /// <summary>True once the bridge is permanently disabled for this engine (FuckTheseFX absent, layout mismatch or an exception); <see cref="Acquire"/> then returns null.</summary>
     internal bool Unsupported { get; private set; }
 
+    /// <summary>Why <see cref="Unsupported"/> was set; null while the bridge is supported.</summary>
     internal string Reason { get; private set; }
 
-    // The live mask for this camera, or null when it is not provably current: no effect bound to this camera, effect inactive/disposed, or a size/format different from ours.
+    /// <summary>
+    /// The live mask for this camera, or null when it is not provably current: no effect bound to this camera, effect inactive/disposed, or a size/format different from ours.
+    /// The texture is borrowed: never write, resize or release it.
+    /// </summary>
+    /// <param name="width">Our camera's pixel width; a mask of any other width is rejected.</param>
+    /// <param name="height">Our camera's pixel height; a mask of any other height is rejected.</param>
+    /// <returns>The R8_UNorm mask texture, or null.</returns>
     internal RenderTexture Acquire(int width, int height)
     {
         if (Unsupported || _camera == null)
@@ -64,6 +87,10 @@ internal sealed class FtfxActorMask
             return null;
         }
     }
+
+    #endregion
+
+    #region Layout resolution
 
     private bool Resolve()
     {
@@ -110,7 +137,7 @@ internal sealed class FtfxActorMask
         }
         var dictionary = integration.GetType().GetField("bindings", Members);
         var arguments = dictionary?.FieldType.IsGenericType == true ? dictionary.FieldType.GetGenericArguments() : null;
-        if (arguments == null || arguments.Length != 2 || !(dictionary.GetValue(integration) is IDictionary table))
+        if (arguments == null || arguments.Length != 2 || dictionary.GetValue(integration) is not IDictionary table)
         {
             Disable("bindings layout mismatch");
             return false;
@@ -140,7 +167,7 @@ internal sealed class FtfxActorMask
     // Closed over the effect instance; skipVisibility reads FTFX's private field without per-call reflection.
     private static Func<RenderTexture> ReadField(FieldInfo field, object target)
     {
-        var method = new DynamicMethod("FuckThisCulling.FtfxActorMask", typeof(RenderTexture), new[] { typeof(object) }, typeof(FtfxActorMask).Module, true);
+        var method = new DynamicMethod("FuckThisCulling.FtfxActorMask", typeof(RenderTexture), [typeof(object)], typeof(FtfxActorMask).Module, true);
         var il = method.GetILGenerator();
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Castclass, field.DeclaringType);
@@ -156,4 +183,6 @@ internal sealed class FtfxActorMask
         _mask = null;
         _active = null;
     }
+
+    #endregion
 }

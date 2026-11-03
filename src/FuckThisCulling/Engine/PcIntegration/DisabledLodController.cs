@@ -23,33 +23,39 @@ internal sealed class DisabledLodController
 {
     #region Budgets
 
-    // Toggles walk cached renderers and may wait on transform jobs, so new disables are budgeted; releases are not.
-    // Audit visits and membership checks are deliberately small: both run every frame inside the hide-apply timer, and
-    // membership (GetLODs allocates) is additionally re-validated on apply only when the last validation is stale.
-    /// <summary>New group disables per frame.</summary>
+    /// <summary>
+    /// New group disables per frame. Toggles walk cached renderers and may wait on transform jobs, so new disables are budgeted; releases are not.
+    /// </summary>
     internal const int GroupsPerFrame = 128;
 
-    /// <summary>Active groups visited by the audit per frame.</summary>
+    /// <summary>
+    /// Active groups visited by the audit per frame. Audit visits and membership checks are deliberately small: both run every frame inside the hide-apply timer.
+    /// </summary>
     internal const int AuditGroupsPerFrame = 32;
 
-    /// <summary>Active groups whose membership the slower cursor revalidates per audit.</summary>
+    /// <summary>
+    /// Active groups whose membership the slower cursor revalidates per audit. Membership (<c>GetLODs</c> allocates) is additionally re-validated on apply only
+    /// when the last validation is stale (<see cref="MembershipRevalidateSeconds"/>).
+    /// </summary>
     internal const int MembershipChecksPerFrame = 2;
 
     /// <summary>Age in seconds after which apply re-walks a group's membership.</summary>
     internal const float MembershipRevalidateSeconds = 5f;
 
-    // A group is disabled only after every member stayed fully hidden this long (realtime, so it is frame-rate independent and
-    // matches the membership stamp). Fast turns flip small distant objects hidden<->visible within a few frames; disabling those
-    // groups only to release them on the next reveal costs setter calls and LODGroupManager churn. Any member reveal cancels the
-    // dwell with no write; releases stay immediate. Effective dwell is a minimum: a re-hidden group can wait up to one more dwell.
-    /// <summary>Seconds a group must stay completely hidden before it is disabled.</summary>
+    /// <summary>
+    /// Seconds (realtime, so it is frame-rate independent and matches the membership stamp) a group must stay completely hidden before it is disabled.
+    /// Fast turns flip small distant objects hidden&lt;-&gt;visible within a few frames; disabling those groups only to release them on the next reveal costs
+    /// setter calls and LODGroupManager churn. Any member reveal cancels the dwell with no write; releases stay immediate. The effective dwell is a minimum:
+    /// a re-hidden group can wait up to one more dwell.
+    /// </summary>
     internal const float DwellSeconds = .75f;
 
-    // Group resolution and counting are deferred while the shadow topology is being built: a member that is neither a registry entry nor
-    // a known ShadowLodState would otherwise make the group permanently ineligible only because its proxy state does not exist yet.
-    // After the topology is final the catch-up pass resolves every owned or gate-held member that was not resolved or counted, and replays gate
-    // hides that happened before the hooks were bound or before the entry was registered. Bounded per frame, idle otherwise.
-    /// <summary>Slots the catch-up pass scans per frame.</summary>
+    /// <summary>
+    /// Slots the catch-up pass scans per frame. Group resolution and counting are deferred while the shadow topology is being built: a member that is neither
+    /// a registry entry nor a known <see cref="ShadowLodState"/> would otherwise make the group permanently ineligible only because its proxy state does not
+    /// exist yet. After the topology is final the catch-up pass resolves every owned or gate-held member that was not resolved or counted, and replays gate
+    /// hides that happened before the hooks were bound or before the entry was registered. Bounded per frame, idle otherwise.
+    /// </summary>
     internal const int CatchupScanPerFrame = 4096;
 
     /// <summary>Slots the catch-up pass resolves per frame.</summary>
@@ -69,6 +75,8 @@ internal sealed class DisabledLodController
     // group resolution until the shadow topology is final; see the catch-up pass.
     private bool _topologyPreparing = true, _finalizing;
 
+    #region Construction
+
     /// <summary>
     /// Creates a controller with no per-slot storage. <see cref="Allocate"/> sizes it once the registry capacity is known.
     /// </summary>
@@ -86,6 +94,8 @@ internal sealed class DisabledLodController
         _resolver = new LodGroupResolver(registry, ledger, gateHolds, _membership, _switch);
         _census = new LodGroupCensus(registry, ledger, gateHolds, _membership, _resolver, disableLods);
     }
+
+    #endregion
 
     #region Sizing
 

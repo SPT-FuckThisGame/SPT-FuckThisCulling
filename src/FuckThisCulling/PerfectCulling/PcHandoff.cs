@@ -48,7 +48,10 @@ internal sealed class PcHandoff
                 throw new InvalidOperationException("PC topology changed while pausing native writers.");
         }
         else
+        {
             _gate.Collect(components, switchers, layout);
+        }
+
         var snapshotWork = _capture.SnapshotGeometrySteps(saved);
         while (snapshotWork.MoveNext())
         { }
@@ -206,7 +209,9 @@ internal sealed class PcHandoff
             if (renderer != null)
             {
                 if (_gate.Seed.UseDesiredSeed)
+                {
                     _gate.Retained.RetainDetail(renderer);
+                }
                 else
                 {
                     // Applied-flags fallback has no certified native desired state:

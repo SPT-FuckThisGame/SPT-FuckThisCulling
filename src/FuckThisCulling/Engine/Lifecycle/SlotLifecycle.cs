@@ -233,7 +233,10 @@ internal sealed class SlotLifecycle
             _shadows.ResetSlot(index);
         }
         else
+        {
             registry.Place(index, candidate);
+        }
+
         _auditLanes.SetUnsupportedDriver(index, candidate.UnsupportedDriver);
         _heldMask.Sync(index);
         registry.RefreshBounds(index);
@@ -286,9 +289,13 @@ internal sealed class SlotLifecycle
             _auditObserver?.Added(index);
         }
         else if (!audit)
+        {
             RemoveCoverageAudit(index);
+        }
         else
+        {
             _auditLanes.Sync(index);
+        }
     }
 
     private void RemoveCoverageAudit(int index)
@@ -572,8 +579,10 @@ internal sealed class SlotLifecycle
                 Retire(_registry.GatheredSlot(n));
         }
         else
+        {
             for (int n = 0; n < bound; n++)
                 Invalidate(_registry.GatheredSlot(n));
+        }
     }
 
     /// <summary>A native lifecycle hook finished mutating the owner: queues it for inspection (with an activation grace period for a new or inactive one).</summary>

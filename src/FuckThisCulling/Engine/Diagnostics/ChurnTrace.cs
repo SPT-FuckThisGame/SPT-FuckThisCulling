@@ -23,17 +23,24 @@ internal sealed class ChurnTrace
     /// <summary>One slot whose visibility state changed between two consumed queries.</summary>
     internal struct Change
     {
+        /// <summary>The frame, query token, registry slot, renderer id, registration incarnation, current registry version and packet-tested version (0 when none was recorded) the change was observed under.</summary>
         internal int frame, token, index, rendererId, incarnation, version, testedVersion;
+        /// <summary>The raw lane byte of the previous and of the new consume (state in the low two bits, reason above).</summary>
         internal byte before, after;
     }
 
     /// <summary>The query pose and the settings one traced frame was consumed under.</summary>
     internal struct Frame
     {
+        /// <summary>The <c>Time.frameCount</c> of the consume, the query token, the frame the query pose was taken in, the native jitter cycle length and the effective confirmation query count.</summary>
         internal int frame, token, source, cycle, confirmation;
+        /// <summary>Whether the query projection is flipped in Y, and the host's debug-visible flag.</summary>
         internal bool flipY, debug;
+        /// <summary>The query camera position.</summary>
         internal Vector3 position;
+        /// <summary>The query camera rotation.</summary>
         internal Quaternion rotation;
+        /// <summary>The camera projection and the query projection of the consumed slot.</summary>
         internal Matrix4x4 projection, query;
     }
 
@@ -46,12 +53,14 @@ internal sealed class ChurnTrace
     private readonly int[] _flips, _identities, _incarnations;
     private readonly bool[] _mixed;
     private readonly Change[] _changes = new Change[300000];
-    private readonly List<Frame> _frames = new List<Frame>(256);
+    private readonly List<Frame> _frames = new(256);
     private readonly int _target;
     private readonly string _label;
     private int _count, _dropped, _token, _frame;
 
     #endregion
+
+    #region Arming
 
     /// <summary>Arms a trace sized to the registry's slot capacity.</summary>
     /// <param name="label">The captures sub-directory name the export writes to.</param>
@@ -73,6 +82,8 @@ internal sealed class ChurnTrace
 
     /// <summary>The number of consumed queries the trace was armed for, after clamping.</summary>
     internal int Target => _target;
+
+    #endregion
 
     #region Recording
 
@@ -147,7 +158,9 @@ internal sealed class ChurnTrace
             };
         }
         else
+        {
             _dropped++;
+        }
     }
 
     #endregion
@@ -165,12 +178,14 @@ internal sealed class ChurnTrace
         {
             writer.WriteLine("frame,token,sourceFrame,x,y,z,qx,qy,qz,qw,m00,m11,m02,m12,nativeJitterCycle,effectiveConfirmation,depthFlipY,debugVisible,queryM00,queryM11,queryM02,queryM12");
             foreach (var f in _frames)
+            {
                 writer.WriteLine(string.Join(",", f.frame, f.token, f.source,
                     R(f.position.x), R(f.position.y), R(f.position.z),
                     R(f.rotation.x), R(f.rotation.y), R(f.rotation.z), R(f.rotation.w),
                     R(f.projection.m00), R(f.projection.m11), R(f.projection.m02), R(f.projection.m12),
                     f.cycle, f.confirmation, f.flipY ? 1 : 0, f.debug ? 1 : 0,
                     R(f.query.m00), R(f.query.m11), R(f.query.m02), R(f.query.m12)));
+            }
         }
         using (var writer = new StreamWriter(Path.Combine(directory, "changes.csv")))
         {

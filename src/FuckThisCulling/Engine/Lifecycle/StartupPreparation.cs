@@ -23,8 +23,8 @@ namespace FuckThisCulling.Engine;
 /// </summary>
 internal sealed class StartupPreparation
 {
-    private readonly PreparationWalker _walker = new PreparationWalker();
-    private readonly PreparationTimings _timings = new PreparationTimings();
+    private readonly PreparationWalker _walker = new();
+    private readonly PreparationTimings _timings = new();
     private readonly IEngineHost _host;
     private readonly PluginSettings _settings;
     private readonly RaidState _raid;
@@ -171,14 +171,13 @@ internal sealed class StartupPreparation
             }
             else
             {
-                if (_runtimeWork == null)
-                    _runtimeWork = RuntimeSteps();
+                _runtimeWork ??= RuntimeSteps();
                 stepStart = Stopwatch.GetTimestamp();
                 if (!_runtimeWork.MoveNext())
                     _runtimeDone = true;
             }
             _timings.EndStep(stepStart);
-            if (Phase == "WaitLoot" || Phase == "WaitCamera")
+            if (Phase is "WaitLoot" or "WaitCamera")
                 break;
             if (_runtimeDone)
                 break;
@@ -225,8 +224,7 @@ internal sealed class StartupPreparation
     private IEnumerator RuntimeSteps()
     {
         Phase = "Hooks";
-        if (_hooks == null)
-            _hooks = CoverageLifecycle.Prepare();
+        _hooks ??= CoverageLifecycle.Prepare();
         while (_hooks.InstallStep())
             yield return null;
         _ownerGeneration = _hooks.MutationGeneration;
@@ -569,8 +567,11 @@ internal sealed class StartupPreparation
             yield return null;
         // Only now can every final reconciled eligible entry have claimed its seed.
         if (initial)
+        {
             foreach (var ignored in Slices(_gate.RestoreUnclaimedSteps()))
                 yield return null;
+        }
+
         Phase = "ShadowFinalize";
         foreach (var ignored in Slices(_staged.ShadowFinalizeSteps()))
             yield return null;

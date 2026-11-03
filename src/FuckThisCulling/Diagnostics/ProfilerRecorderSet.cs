@@ -50,6 +50,7 @@ internal sealed class ProfilerRecorderSet : IDisposable
 
     private static long Read(ProfilerRecorder r, bool unit) => unit && r.Valid && r.Count > 0 ? r.LastValue : -1;
 
+    /// <inheritdoc/>
     public void Dispose()
     {
         _main.Dispose();

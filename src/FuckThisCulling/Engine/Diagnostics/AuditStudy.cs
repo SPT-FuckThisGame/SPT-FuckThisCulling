@@ -25,6 +25,7 @@ internal sealed class AuditStudy : IAuditStudyObserver
 {
     #region Persisted headers
 
+    /// <summary>The population CSV header. Persisted: column names and order are byte-stable and match <see cref="WritePopulation"/>'s row layout.</summary>
     internal const string PopulationHeader = "engineEpoch,entryIndex,incarnation,rendererId,uniqueSubjectId,cohort,rendererPath,scene,bodyDriverPath,animatorDriverPath,animationDriverPath," +
         "initialReason,initialDriverFlags,currentReason,currentDriverFlags,initialCold,initialQueryValid,currentQueryValid,visits,coldVisits,deferredVisits,fullChecks,firstVisitFrame,lastVisitFrame," +
         "firstVisitSeconds,lastVisitSeconds,policyRecoveryEvents,queryRecoveryEvents,everPolicyEligible,everQueryValid,everSuppressedAfterRecovery,boundaryPolicyRecoveryEvents,boundaryQueryRecoveryEvents," +
@@ -32,6 +33,7 @@ internal sealed class AuditStudy : IAuditStudyObserver
         "studyStatus,studyError,initialQueryInvalidReason,currentQueryInvalidReason,initialActive,currentActive,initialEnabled,currentEnabled,initialForceRenderingOff,currentForceRenderingOff," +
         "initialShadowGroups,currentShadowGroups,currentRendererPath,currentScene,currentBodyDriverPath,currentAnimatorDriverPath,currentAnimationDriverPath,driverChanges,queryChanges,hideEvents," +
         "restoreEvents,auditRemovalSeconds,boundaryStateChanges,initialAuditLane,currentAuditLane,fastVisits,coldRecoveryVisits";
+    /// <summary>The summary CSV header. Persisted: column names and order are byte-stable and match the rows <see cref="WriteSummary"/> writes.</summary>
     internal const string SummaryHeader = "engineEpoch,initialReason,initialDriverFlags,baselineUnique,addedUnique,visitedUnique,unvisitedUnique,fullCheckedUnique,coldPolicyIneligibleUnique," +
         "coldQueryInvalidUnique,everPolicyEligibleUnique,everQueryValidUnique,everSuppressedAfterRecoveryUnique,neverObservedChangeUnique,retiredUnique,removedUnique,visits,coldVisits," +
         "deferredVisits,fullChecks,policyRecoveryEvents,queryRecoveryEvents,boundaryPolicyRecoveryEvents,boundaryQueryRecoveryEvents,observationStartSeconds,observationEndSeconds,boundaryMs," +
@@ -41,38 +43,68 @@ internal sealed class AuditStudy : IAuditStudyObserver
 
     #region State
 
-    // Per-renderer record of one study. A passive record: only the study writes it.
+    /// <summary>Per-renderer record of one study, keyed by registry incarnation. A passive record: only the study writes it.</summary>
     private sealed class Subject
     {
+        /// <summary>Registry slot index, registration incarnation and renderer id; the driver flags at Add and now (bit 1 body, 2 animator, 4 animation); the first and last audit-visit frame (-1 before any).</summary>
         internal int index, incarnation, rendererId, initialFlags, currentFlags, firstFrame = -1, lastFrame = -1;
+        /// <summary>The unique subject number within the capture, then the counters exported per subject: audit visits, cold visits, deferred visits, full policy checks, policy/query recoveries, boundary recoveries, and the invalidation/parent/owner/geometry/reason change events.</summary>
         internal long id, visits, coldVisits, deferred, full, policyRecovery, queryRecovery, boundaryPolicy, boundaryQuery, invalidations, parents, owners, geometry, reasons;
+        /// <summary>Counters of driver-flag changes, query-validity changes, hide events, restore events and native boundary-state changes.</summary>
         internal long driverChanges, queryChanges, hides, restores, boundaryChanges;
+        /// <summary>Counters of audit visits taken on the fast lane and on the cold-recovery lane.</summary>
         internal long fastVisits, coldRecoveryVisits;
+        /// <summary>The audit lane at Add and at the latest observation.</summary>
         internal AuditLane initialLane, currentLane;
+        /// <summary>Cohort (<c>baseline</c> or <c>addition</c>), the path, scene and driver paths captured at Add, and the exit status (<c>observing</c> until the study closes or the subject retires).</summary>
         internal string cohort, path, scene, body, animator, animation, exit = "observing";
+        /// <summary>The query-invalid reason at Add and now, and the renderer path, scene and driver paths seen at the latest boundary pass.</summary>
         internal string initialQueryReason, currentQueryReason, currentPath, currentScene, currentBody, currentAnimator, currentAnimation;
+        /// <summary>Native state at Add and at the latest boundary pass: active, enabled and forceRenderingOff as 1/0 (-1 when the renderer is destroyed), and the shadow group count.</summary>
         internal int initialActive, currentActive, initialEnabled, currentEnabled, initialForced, currentForced, initialGroups, currentGroups;
+        /// <summary>The audit eligibility reason at Add and at the latest observation.</summary>
         internal AuditReason initialReason, currentReason;
-        // Captured at Add: keeps reading the occupant's record after the slot is retired and reused.
+        /// <summary>The registry record captured at Add: keeps reading the occupant's record after the slot is retired and reused.</summary>
         internal RendererRegistry.View view;
+        /// <summary>The query-box validity value at Add and at the latest observation (1 is valid).</summary>
         internal uint initialQuery, currentQuery;
+        /// <summary>Flags: cold at Add (not owned, queued, desired or waiting); ever recovered to policy-eligible or query-valid while cold; hidden after such a recovery; removed from the audit; retired; still an audit member.</summary>
         internal bool cold, everPolicy, everQuery, suppressed, removed, retired, member;
+        /// <summary>Capture-clock seconds of the observation start and end, the first and last audit visit, and the audit removal (-1 until each happens).</summary>
         internal double start, end, first = -1, last = -1, removal = -1;
+        /// <summary>Whether any event, removal or retirement changed the subject after Add.</summary>
         internal bool Changed => removed || retired || invalidations + parents + owners + geometry + reasons + driverChanges + queryChanges + hides + restores + boundaryChanges != 0;
     }
 
-    // The engine components the study reads; reset to default when the study closes so a retained study does not keep the engine's arrays alive.
+    /// <summary>The engine components the study reads; reset to default when the study closes so a retained study does not keep the engine's arrays alive.</summary>
     private readonly struct Sources
     {
+        /// <summary>Slot identity and the renderer record captured per subject.</summary>
         internal readonly RendererRegistry Registry;
+        /// <summary>The query boxes whose validity the study observes.</summary>
         internal readonly QueryBoxes Boxes;
+        /// <summary>The proof table that classifies a visit as cold.</summary>
         internal readonly CandidateTable Candidates;
+        /// <summary>The pending hides that classify a visit as cold.</summary>
         internal readonly HideQueue HideQueue;
+        /// <summary>The engine's owned hides.</summary>
         internal readonly SuppressionLedger Ledger;
+        /// <summary>The audit membership and lanes.</summary>
         internal readonly AuditLanes AuditLanes;
+        /// <summary>The slot lifecycle that evaluates eligibility.</summary>
         internal readonly SlotLifecycle Lifecycle;
+        /// <summary>The shadow policy's group membership per slot.</summary>
         internal readonly ShadowProxyController Shadows;
 
+        /// <summary>Binds the engine components the study reads.</summary>
+        /// <param name="registry">Slot identity and the renderer record captured per subject.</param>
+        /// <param name="boxes">The query boxes whose validity the study observes.</param>
+        /// <param name="candidates">The proof table that classifies a visit as cold.</param>
+        /// <param name="hideQueue">The pending hides that classify a visit as cold.</param>
+        /// <param name="ledger">The engine's owned hides.</param>
+        /// <param name="auditLanes">The audit membership and lanes.</param>
+        /// <param name="lifecycle">The slot lifecycle that evaluates eligibility.</param>
+        /// <param name="shadows">The shadow policy's group membership per slot.</param>
         internal Sources(RendererRegistry registry, QueryBoxes boxes, CandidateTable candidates, HideQueue hideQueue, SuppressionLedger ledger, AuditLanes auditLanes,
             SlotLifecycle lifecycle, ShadowProxyController shadows)
         {
@@ -91,8 +123,8 @@ internal sealed class AuditStudy : IAuditStudyObserver
     private readonly RuntimeMetrics _metrics;
     private readonly int _epoch;
     // Keyed by the registry's incarnation: unique per registration, so a reused slot starts a new subject.
-    private readonly Dictionary<int, Subject> _lookup = new Dictionary<int, Subject>();
-    private readonly List<Subject> _subjects = new List<Subject>();
+    private readonly Dictionary<int, Subject> _lookup = [];
+    private readonly List<Subject> _subjects = [];
     private int _frame;
     private double _seconds;
     private bool _closed;
@@ -216,7 +248,9 @@ internal sealed class AuditStudy : IAuditStudyObserver
         }
         else if (s.initialActive != s.currentActive || s.initialEnabled != s.currentEnabled || s.initialForced != s.currentForced || s.initialGroups != s.currentGroups ||
             s.path != s.currentPath || s.scene != s.currentScene || s.body != s.currentBody || s.animator != s.currentAnimator || s.animation != s.currentAnimation)
+        {
             s.boundaryChanges++;
+        }
     }
     private Subject Add(int index, bool baseline)
     {
@@ -271,6 +305,7 @@ internal sealed class AuditStudy : IAuditStudyObserver
                 s.member = true;
             }
             if (!baseline)
+            {
                 foreach (var pair in _lookup)
                 {
                     var s = pair.Value;
@@ -283,6 +318,7 @@ internal sealed class AuditStudy : IAuditStudyObserver
                     NativeBoundary(s, false);
                     s.currentLane = s.member ? _src.AuditLanes.LaneOf(s.index) : AuditLane.None;
                 }
+            }
         }
         catch (Exception ex)
         {
@@ -380,7 +416,9 @@ internal sealed class AuditStudy : IAuditStudyObserver
             if (s.currentReason != AuditReason.Eligible && reason == AuditReason.Eligible)
             {
                 if (boundary)
+                {
                     s.boundaryPolicy++;
+                }
                 else
                 {
                     s.policyRecovery++;
@@ -398,7 +436,9 @@ internal sealed class AuditStudy : IAuditStudyObserver
         if (s.currentQuery != 1 && query == 1)
         {
             if (boundary)
+            {
                 s.boundaryQuery++;
+            }
             else
             {
                 s.queryRecovery++;
@@ -422,13 +462,21 @@ internal sealed class AuditStudy : IAuditStudyObserver
         if (!Find(slot, out var s))
             return;
         if (kind == 0)
+        {
             s.invalidations++;
+        }
         else if (kind == 1)
+        {
             s.parents++;
+        }
         else if (kind == 2)
+        {
             s.owners++;
+        }
         else if (kind == 3)
+        {
             s.geometry++;
+        }
         else if (kind == 4)
         {
             s.retired = true;
@@ -442,7 +490,9 @@ internal sealed class AuditStudy : IAuditStudyObserver
                 s.suppressed = true;
         }
         else if (kind == 6)
+        {
             s.restores++;
+        }
     }
 
     #endregion
@@ -479,7 +529,7 @@ internal sealed class AuditStudy : IAuditStudyObserver
     private static string Csv(object value)
     {
         string text = value is bool ? ((bool)value ? "1" : "0") : Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
-        return text.IndexOfAny(new[] { ',', '"', '\r', '\n' }) < 0 ? text : "\"" + text.Replace("\"", "\"\"") + "\"";
+        return text.IndexOfAny([',', '"', '\r', '\n']) < 0 ? text : "\"" + text.Replace("\"", "\"\"") + "\"";
     }
     private static void Row(TextWriter writer, params object[] values)
     {
@@ -498,6 +548,7 @@ internal sealed class AuditStudy : IAuditStudyObserver
     internal void WritePopulation(TextWriter writer)
     {
         foreach (var s in _subjects)
+        {
             Row(writer, _epoch, s.index, s.incarnation, s.rendererId, s.id, s.cohort, s.path, s.scene, s.body, s.animator, s.animation,
                 s.initialReason, s.initialFlags, s.currentReason, s.currentFlags, s.cold, s.initialQuery, s.currentQuery, s.visits, s.coldVisits, s.deferred, s.full,
                 s.firstFrame, s.lastFrame, s.first, s.last, s.policyRecovery, s.queryRecovery, s.everPolicy, s.everQuery, s.suppressed, s.boundaryPolicy, s.boundaryQuery,
@@ -505,6 +556,7 @@ internal sealed class AuditStudy : IAuditStudyObserver
                 s.initialQueryReason, s.currentQueryReason, s.initialActive, s.currentActive, s.initialEnabled, s.currentEnabled, s.initialForced, s.currentForced,
                 s.initialGroups, s.currentGroups, s.currentPath, s.currentScene, s.currentBody, s.currentAnimator, s.currentAnimation, s.driverChanges, s.queryChanges,
                 s.hides, s.restores, s.removal, s.boundaryChanges, s.initialLane, s.currentLane, s.fastVisits, s.coldRecoveryVisits);
+        }
     }
 
     /// <summary>Writes the capture row and one summary row per initial reason/driver cohort.</summary>
@@ -516,10 +568,10 @@ internal sealed class AuditStudy : IAuditStudyObserver
         {
             string key = s.initialReason + ":" + s.initialFlags;
             if (!groups.TryGetValue(key, out var list))
-                groups.Add(key, list = new List<Subject>());
+                groups.Add(key, list = []);
             list.Add(s);
         }
-        Summary(writer, "__capture__", 0, new List<Subject>());
+        Summary(writer, "__capture__", 0, []);
         foreach (var group in groups)
         {
             var s = group.Value[0];

@@ -68,8 +68,11 @@ internal sealed class RestoreTriggers
         var p = current.projectionMatrix;
         var source = sample.Projection;
         for (int i = 0; i < 16; i++)
-            if (i != 8 && i != 9)
+        {
+            if (i is not 8 and not 9)
                 projectionDelta = Math.Max(projectionDelta, Math.Abs(p[i] - source[i]));
+        }
+
         _stats.RecordSourceDelta(translation, rotation, projectionDelta);
         if (sample.Generation != generation)
             return "generation";
@@ -82,8 +85,11 @@ internal sealed class RestoreTriggers
         if (rotation > _settings.MotionAngle.Value)
             return "rotation/cut";
         for (int i = 0; i < 16; i++)
+        {
             if (i != 8 && i != 9 && Math.Abs(p[i] - source[i]) > 1e-4)
                 return "projection";
+        }
+
         if (Math.Abs(p.m02 - source.m02) > 8f / width || Math.Abs(p.m12 - source.m12) > 8f / height)
             return "projection jitter";
         return "";

@@ -39,10 +39,10 @@ internal sealed class ShadowProxyController
     private bool[] _slotPreserved;
     // Null until a topology is prepared, and again after it is reset; only then may a late registration attach to it.
     private Dictionary<MeshRenderer, List<ShadowGroupState>> _rendererGroups;
-    private readonly Dictionary<MeshRenderer, ShadowLodState> _siblingProxies = new Dictionary<MeshRenderer, ShadowLodState>();
+    private readonly Dictionary<MeshRenderer, ShadowLodState> _siblingProxies = [];
     private Dictionary<Transform, ShadowGroupState> _siblingGroups;
     private ShadowGroupState _siblingRootGroup;
-    private readonly List<ShadowLodState> _preparedStates = new List<ShadowLodState>();
+    private readonly List<ShadowLodState> _preparedStates = [];
 
     private static RuntimeMetrics Metrics => RuntimeMeasurement.Active;
 
@@ -168,11 +168,17 @@ internal sealed class ShadowProxyController
             !renderer.enabled || !renderer.gameObject.activeInHierarchy || renderer.forceRenderingOff ||
             _gate.Owned.Contains(renderer) ||
             _gate.Proxies.Contains(renderer) || _gate.ShadowLods.Contains(renderer))
+        {
             return;
+        }
+
         int layer = 1 << renderer.gameObject.layer;
         if ((cameraMask & layer) == 0 || (_registry.ReservedLayerMask & layer) != 0 ||
             renderer.gameObject.scene.path.Replace('\\', '/').IndexOf("/Locations/", System.StringComparison.OrdinalIgnoreCase) < 0)
+        {
             return;
+        }
+
         if (!_siblingProxies.ContainsKey(renderer))
             _siblingProxies.Add(renderer, new ShadowLodState { renderer = renderer, sibling = true });
     }
@@ -216,7 +222,7 @@ internal sealed class ShadowProxyController
     {
         _lods.ResetShadowStates();
         var shadows = new Dictionary<Renderer, ShadowLodState>();
-        _rendererGroups = new Dictionary<MeshRenderer, List<ShadowGroupState>>();
+        _rendererGroups = [];
         foreach (var source in _gate.ShadowGroups)
         {
             if (source.Shadows.Count == 0)
@@ -225,10 +231,10 @@ internal sealed class ShadowProxyController
             foreach (var renderer in source.Details)
             {
                 yield return null;
-                if (!(renderer is MeshRenderer mesh) || mesh == null)
+                if (renderer is not MeshRenderer mesh || mesh == null)
                     continue;
                 if (!_rendererGroups.TryGetValue(mesh, out var groups))
-                    _rendererGroups.Add(mesh, groups = new List<ShadowGroupState>());
+                    _rendererGroups.Add(mesh, groups = []);
                 groups.Add(group);
                 if (!_registry.TryGetSlot(mesh, out int index))
                     continue;
@@ -281,7 +287,7 @@ internal sealed class ShadowProxyController
     {
         if (_siblingProxies.Count == 0)
             yield break;
-        _siblingGroups = new Dictionary<Transform, ShadowGroupState>();
+        _siblingGroups = [];
         var members = new Dictionary<Transform, List<ShadowLodState>>();
         List<ShadowLodState> roots = null;
         foreach (var pair in _siblingProxies)
@@ -293,13 +299,12 @@ internal sealed class ShadowProxyController
             var parent = pair.Key.transform.parent;
             if (parent == null)
             {
-                if (roots == null)
-                    roots = new List<ShadowLodState>();
+                roots ??= [];
                 roots.Add(pair.Value);
                 continue;
             }
             if (!members.TryGetValue(parent, out var list))
-                members.Add(parent, list = new List<ShadowLodState>());
+                members.Add(parent, list = []);
             list.Add(pair.Value);
             yield return null;
         }
@@ -384,10 +389,16 @@ internal sealed class ShadowProxyController
         if (_rendererGroups == null)
             return;
         foreach (var groups in _rendererGroups.Values)
+        {
             foreach (var group in groups)
+            {
                 if (group.shadows != null)
+                {
                     foreach (var state in group.shadows)
                         _lods.IndexShadowState(state);
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -412,7 +423,7 @@ internal sealed class ShadowProxyController
     private List<ShadowGroupState> Membership(MeshRenderer renderer)
     {
         if (!_rendererGroups.TryGetValue(renderer, out var groups))
-            _rendererGroups.Add(renderer, groups = new List<ShadowGroupState>());
+            _rendererGroups.Add(renderer, groups = []);
         return groups;
     }
 
@@ -436,14 +447,18 @@ internal sealed class ShadowProxyController
         _rendererGroups.TryGetValue(_registry.Renderer(slot), out var groups);
         // A renderer may return under a different parent after retirement.
         if (groups != null)
+        {
             for (int i = groups.Count - 1; i >= 0; i--)
+            {
                 if (groups[i].sibling && groups[i].parent != parent)
                     groups.RemoveAt(i);
+            }
+        }
+
         var sibling = SiblingGroup(parent);
         if (sibling != null)
         {
-            if (groups == null)
-                groups = Membership(_registry.Renderer(slot));
+            groups ??= Membership(_registry.Renderer(slot));
             if (!groups.Contains(sibling))
                 groups.Add(sibling);
         }

@@ -6,18 +6,34 @@ using UnityEngine;
 
 namespace FuckThisCulling;
 
-// Pure reads of EFT's raid singletons. It owns no state: the tracked world is the controller's.
+/// <summary>
+/// Pure reads of EFT's raid singletons. It owns no state: the tracked world is the controller's.
+/// </summary>
+/// <remarks>
+/// Main-thread only. Every probe fails soft: an exception is logged once and the answer is "not live / not available", never thrown.
+/// </remarks>
 internal sealed class RaidState
 {
     private readonly Func<GameWorld> _trackedWorld;
 
+    /// <summary>Creates the reader over the controller's tracked world.</summary>
+    /// <param name="trackedWorld">Returns the world the controller currently tracks; world-scoped answers require agreement with it.</param>
     internal RaidState(Func<GameWorld> trackedWorld)
     {
         _trackedWorld = trackedWorld;
     }
 
+    #region Raid liveness
+
+    /// <summary>True while a live raid (alive main player) has reached <see cref="GameStatus.Started"/>.</summary>
     internal bool RaidReady => TryLiveRaid(out _, out var status) && status == GameStatus.Started;
 
+    /// <summary>
+    /// Probes the live raid: both singletons exist and the main player is alive. A failing probe is logged once and reported as not live.
+    /// </summary>
+    /// <param name="current">The game world; meaningful only when the method returns true.</param>
+    /// <param name="status">The game status; meaningful only when the method returns true.</param>
+    /// <returns>True when the raid is live.</returns>
     internal bool TryLiveRaid(out GameWorld current, out GameStatus status)
     {
         current = null;
@@ -40,16 +56,37 @@ internal sealed class RaidState
         }
     }
 
+    #endregion
+
+    #region Activation readiness
+
+    /// <summary>
+    /// The activation-window decision: <see cref="GameStatus.Started"/>, or Running with an available countdown contract and the final-countdown screen showing.
+    /// A missing optional countdown contract (<paramref name="countdownAvailable"/> false) keeps only the Started route.
+    /// </summary>
+    /// <param name="started">The raid status is Started.</param>
+    /// <param name="running">The raid status is Running.</param>
+    /// <param name="countdownAvailable">The countdown contracts could be read.</param>
+    /// <param name="countdown">The final-countdown screen is showing for the local player's gameplay camera.</param>
+    /// <returns>True when the activation window is open.</returns>
     internal static bool ActivationWindow(bool started, bool running, bool countdownAvailable, bool countdown)
         => started || running && countdownAvailable && countdown;
 
+    /// <summary>
+    /// True when the live raid belongs to the tracked world, the gameplay camera is available, the activation window is open and the gate's seed is ready.
+    /// The countdown gate is activation-only, not ongoing raid liveness.
+    /// </summary>
+    /// <param name="windowStart">Realtime-since-startup seconds at which the activation window opened (<c>StartupTimeline.ActivationWindowStart</c>).</param>
+    /// <param name="gate">The Perfect Culling gate that supplies seed readiness.</param>
     internal bool ActivationReady(double windowStart, PcGeometryGate gate)
     {
         if (!TryLiveRaid(out var current, out var status) || !ReferenceEquals(current, _trackedWorld()) || !TryPreparationCamera(out var main))
             return false;
         bool window;
         if (status == GameStatus.Started)
+        {
             window = ActivationWindow(true, false, false, false);
+        }
         else
         {
             if (status != GameStatus.Running)
@@ -70,12 +107,23 @@ internal sealed class RaidState
         return window && gate.SeedReady(Time.realtimeSinceStartupAsDouble, main, windowStart);
     }
 
+    /// <summary>
+    /// True when the final-countdown screen is up and the camera manager, player camera controller and screen manager agree on the local player's gameplay camera.
+    /// </summary>
+    /// <remarks>
+    /// Not inlined; it touches optional EFT UI types, so callers wrap it in a try/catch and a failure keeps the Started route.
+    /// </remarks>
+    /// <param name="current">The live game world.</param>
+    /// <param name="main">The gameplay camera.</param>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     internal static bool CountdownReady(GameWorld current, Camera main)
     {
         if (!Singleton<AbstractGame>.Instantiated ||
             !EFT.CameraControl.CameraManager.Exist || !Singleton<EFT.CameraControl.PlayerCameraController>.Instantiated)
+        {
             return false;
+        }
+
         var manager = EFT.CameraControl.CameraManager.Instance;
         var controller = Singleton<EFT.CameraControl.PlayerCameraController>.Instance;
         var screens = EFT.UI.Screens.EftScreenManager.Instance;
@@ -84,6 +132,17 @@ internal sealed class RaidState
             screens.CheckCurrentScreen(EFT.UI.Screens.EEftScreenType.FinalCountdown);
     }
 
+    #endregion
+
+    #region Gameplay camera and loot readiness
+
+    /// <summary>
+    /// Finds the local player's active <c>FPS Camera</c>. Prefers the camera manager/controller agreement for the tracked world's main player
+    /// (used by both LocalGame and Fika CoopGame) because <see cref="Camera.main"/> can briefly select an optic or menu camera; falls back to <see cref="Camera.main"/>.
+    /// A failing probe is logged once and reported as unavailable.
+    /// </summary>
+    /// <param name="gameplay">The gameplay camera; null when the method returns false.</param>
+    /// <returns>True when an active, enabled <c>FPS Camera</c> was found.</returns>
     internal bool TryPreparationCamera(out Camera gameplay)
     {
         gameplay = null;
@@ -99,7 +158,9 @@ internal sealed class RaidState
                 var world = _trackedWorld();
                 if (manager != null && controller != null && manager.Camera == controller.Camera &&
                     world != null && controller.Player == world.MainPlayer)
+                {
                     main = manager.Camera;
+                }
             }
             if (main == null)
                 main = Camera.main;
@@ -115,6 +176,10 @@ internal sealed class RaidState
         }
     }
 
+    /// <summary>
+    /// True when loot preparation may proceed: the live raid belongs to the tracked world and is Started, or Running with the active raid camera.
+    /// A failing camera probe is logged once and waits for the Started route.
+    /// </summary>
     internal bool LootPreparationReady
     {
         get
@@ -135,6 +200,13 @@ internal sealed class RaidState
         }
     }
 
+    /// <summary>
+    /// True when the camera manager is active and its camera is the local player's, the controller's camera and <see cref="Camera.main"/>.
+    /// </summary>
+    /// <remarks>
+    /// Not inlined; it touches optional EFT camera types, so callers wrap it in a try/catch.
+    /// </remarks>
+    /// <param name="current">The live game world.</param>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     internal static bool ActiveRaidCamera(GameWorld current)
     {
@@ -145,4 +217,6 @@ internal sealed class RaidState
         return manager != null && manager.IsActive && manager.Camera != null && manager.Camera.gameObject.activeInHierarchy &&
             controller != null && controller.Player == current.MainPlayer && controller.Camera == manager.Camera && Camera.main == manager.Camera;
     }
+
+    #endregion
 }

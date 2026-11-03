@@ -9,7 +9,30 @@ using UnityEngine;
 
 namespace FuckThisCulling.Engine;
 
-// Hooks only restore/invalidate their instance owner. Reinspection belongs to the engine queue.
+/// <summary>
+/// Installs the Harmony hooks that restore or invalidate an owner's coverage before a loot, interactive-object, window or player lifecycle mutation and
+/// report it again after. Hooks only restore/invalidate their instance owner; reinspection belongs to the engine queue.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The patches belong to the Harmony id <c>PluginInfo.Guid + ".coverage"</c> and at most one instance exists at a time (a static guard); creating a second
+/// one while the first is alive throws <see cref="InvalidOperationException"/>. Targets are found by reflection over the game assembly and installed in
+/// slices (<see cref="InstallStep"/>); a target without a managed body or a missing method name throws <see cref="MissingMethodException"/> instead of
+/// leaving a silent gap. Pre-hooks run at <c>Priority.First</c>. The names <c>Kill</c>, <c>OnReturnToPool</c>, <c>OnDestroy</c> and <c>Dispose</c> are
+/// retire targets (pre-hook only, <c>retire</c> true); every other target gets a pre-hook and a post-hook, and the post-hook reports an initialization
+/// for <c>Init</c> and <c>OnEnable</c>. Perfect Culling topology methods get a post-hook that records the mutation in <see cref="PcGeometryGate"/>.
+/// </para>
+/// <para>
+/// Three modes decide what a hook does. Created by <see cref="Prepare"/> (no callbacks) it only journals the mutated owners and their subtree renderers
+/// for <see cref="DrainChanged"/>. <see cref="Attach"/> switches to the active mode: the hooks call the callbacks and stop journaling, because the engine
+/// has its own owner queue. <see cref="AttachHandoff"/> calls the callbacks and keeps journaling until the handoff has absorbed the journal.
+/// Player-owned owners are filtered: they never enter coverage, and a player-owned item other than the player itself is only retired.
+/// </para>
+/// <para>
+/// A hook never lets an exception escape into the patched game method: failures go to the failure callback, and a throwing failure callback is logged
+/// once. Dispose unpatches only this owner's patches. Main thread only.
+/// </para>
+/// </remarks>
 internal sealed class CoverageLifecycle : IDisposable
 {
     private const string HarmonyId = PluginInfo.Guid + ".coverage";
@@ -24,24 +47,34 @@ internal sealed class CoverageLifecycle : IDisposable
     private Dictionary<MethodBase, bool> _targets;
     private MethodInfo[] _topologyMethods;
     private int _topologyIndex;
+    /// <summary>Count of journaled owner mutations (wraps on overflow); a consumer compares it with the value it last saw to learn the journal changed. Journaling modes only.</summary>
     internal int MutationGeneration { get; private set; }
+    /// <summary>True once <see cref="InstallStep"/> has patched every target; false again after <see cref="Dispose"/>.</summary>
     internal bool Installed { get; private set; }
     private bool _handoff;
-    private readonly HashSet<Component> _changedOwners = new HashSet<Component>();
-    private readonly HashSet<MeshRenderer> _changedRenderers = new HashSet<MeshRenderer>();
-    private readonly HashSet<Component> _retiringOwners = new HashSet<Component>();
+    private readonly HashSet<Component> _changedOwners = [];
+    private readonly HashSet<MeshRenderer> _changedRenderers = [];
+    private readonly HashSet<Component> _retiringOwners = [];
+    /// <summary>True from an owner's pre-retire hook until its next <c>Init</c> or <c>OnEnable</c> post-hook, or until <see cref="Attach"/> clears the set.</summary>
     internal bool Retiring(Component owner) => _retiringOwners != null && _retiringOwners.Contains(owner);
+    /// <summary>Owner mutations journaled since the last report; reset by <see cref="ClearMutationReport"/>.</summary>
     internal int AbsorbedMutations { get; private set; }
     /// <summary>Entries revalidated since the last mutation report; only <see cref="NoteRevalidated"/> raises it.</summary>
     internal int RevalidatedEntries { get; private set; }
+    /// <summary>The <see cref="Describe"/> label of the first owner journaled since the last report; null when none.</summary>
     internal string MutationExample { get; private set; }
     // Written on every filtered hook, so a field behind a read-only view keeps the hook path a plain increment.
     private int _filteredPlayerEvents;
     private int _journalRendererScans;
+    /// <summary>Hook calls ignored because the owner is player-owned, counted since construction.</summary>
     internal int FilteredPlayerEvents => _filteredPlayerEvents;
+    /// <summary>Subtree scans the journal ran to collect renderers, counted since construction.</summary>
     internal int JournalRendererScans => _journalRendererScans;
-    private readonly List<Transform> _journalStack = new List<Transform>();
+    private readonly List<Transform> _journalStack = [];
 
+    #region Owner classification
+
+    /// <summary>True when <paramref name="owner"/> is the player or sits under one (inactive ancestors included). Players, bots and held or worn gear never enter coverage.</summary>
     internal static bool PlayerOwner(Component owner) => owner != null && (owner is EFT.Player || owner.GetComponentInParent<EFT.Player>(true) != null);
 
     private bool FilterPlayer(Component owner)
@@ -52,11 +85,12 @@ internal sealed class CoverageLifecycle : IDisposable
         // A pickup can reparent an already-owned world item before its next
         // hook. The registry retires bound membership only, without discovery.
         // Player Init/Dispose must never recursively inspect all equipment.
-        if (!(owner is EFT.Player))
+        if (owner is not EFT.Player)
             _beforeChange?.Invoke(owner, true);
         return true;
     }
 
+    /// <summary>A diagnostic label of the form <c>Type: root/.../name</c>; <c>destroyed owner</c> when the owner is null or destroyed.</summary>
     internal static string Describe(Component owner)
     {
         if (owner == null)
@@ -67,6 +101,11 @@ internal sealed class CoverageLifecycle : IDisposable
         return owner.GetType().Name + ": " + path;
     }
 
+    #endregion
+
+    #region Mutation report
+
+    /// <summary>Resets <see cref="AbsorbedMutations"/>, <see cref="RevalidatedEntries"/> and <see cref="MutationExample"/>.</summary>
     internal void ClearMutationReport()
     {
         AbsorbedMutations = 0;
@@ -93,6 +132,11 @@ internal sealed class CoverageLifecycle : IDisposable
 
     private double _nextMutationReport = Time.realtimeSinceStartupAsDouble + 10;
 
+    /// <summary>
+    /// Writes the absorbed and revalidated counts through <paramref name="host"/> and resets them, at most once per 10 s of real time (the first window
+    /// starts at construction). Does nothing when the host is null or neither counter moved.
+    /// </summary>
+    /// <param name="host">The engine host that receives the report line.</param>
     internal void ReportMutations(IEngineHost host)
     {
         if (host == null || (AbsorbedMutations == 0 && RevalidatedEntries == 0) || Time.realtimeSinceStartupAsDouble < _nextMutationReport)
@@ -102,8 +146,20 @@ internal sealed class CoverageLifecycle : IDisposable
         ClearMutationReport();
     }
 
+    #endregion
+
+    #region Installation
+
     private Harmony _harmony;
 
+    /// <summary>
+    /// Installs every hook synchronously; on any failure disposes the half-installed hooks and rethrows. Starts in the active mode.
+    /// </summary>
+    /// <param name="beforeChange">Pre-mutation callback <c>(owner, retire)</c>; a player-owned item other than the player itself arrives with <c>retire</c> true.</param>
+    /// <param name="afterChange">Post-mutation callback <c>(owner, initialized)</c>, where <c>initialized</c> is true after <c>Init</c> or <c>OnEnable</c>.</param>
+    /// <param name="failure">Receives every exception a hook caught instead of throwing it into the game method.</param>
+    /// <exception cref="ArgumentNullException">A callback is null.</exception>
+    /// <exception cref="InvalidOperationException">Another instance is still installed.</exception>
     internal CoverageLifecycle(
         Action<Component, bool> beforeChange,
         Action<Component, bool> afterChange,
@@ -131,7 +187,11 @@ internal sealed class CoverageLifecycle : IDisposable
         BeginInstallation();
     }
 
-    internal static CoverageLifecycle Prepare() => new CoverageLifecycle();
+    /// <summary>
+    /// Creates an instance that journals only: no callbacks, no hooks yet. The caller runs <see cref="InstallStep"/> until it returns false.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Another instance is still installed.</exception>
+    internal static CoverageLifecycle Prepare() => new();
 
     private void BeginInstallation()
     {
@@ -141,13 +201,18 @@ internal sealed class CoverageLifecycle : IDisposable
         _instance = this;
     }
 
+    /// <summary>
+    /// Advances the installation by one slice: target discovery, one Harmony patch, or the topology target resolution. Returns false once everything is
+    /// installed (<see cref="Installed"/>). Throws <see cref="MissingMethodException"/> when a target is missing or has no managed body.
+    /// </summary>
+    /// <returns>True while more slices remain.</returns>
     internal bool InstallStep()
     {
         if (Installed)
             return false;
         if (_targets == null)
         {
-            _targets = new Dictionary<MethodBase, bool>();
+            _targets = [];
             _resolution = ResolveTargetSteps(_targets);
             return true;
         }
@@ -210,19 +275,35 @@ internal sealed class CoverageLifecycle : IDisposable
         var names = new[]
         {
             new[]{"Init","PushRuntimeGroupContent","PushRuntimeRenderer","PopRuntimeGroupContent","PopRuntimeRenderer","CreateRuntimeProxies","DeleteRuntimeProxies"},
-            new[]{"Awake","OnEnable"},
-            new[]{"Start","OnDestroy"},
-            new[]{"Awake","Start","InitializeGroup","InitializeRuntime","CreateRuntimeProxies","DeleteRuntimeProxies","OnDestroy"},
-            new[]{"Awake","RuntimeCacheValues","Initialize","PerformInitialSetup","OnDestroy"}
+            ["Awake","OnEnable"],
+            ["Start","OnDestroy"],
+            ["Awake","Start","InitializeGroup","InitializeRuntime","CreateRuntimeProxies","DeleteRuntimeProxies","OnDestroy"],
+            ["Awake","RuntimeCacheValues","Initialize","PerformInitialSetup","OnDestroy"]
         };
         var targets = new List<MethodInfo>();
         for (int i = 0; i < types.Length; i++)
+        {
             foreach (var method in types[i].GetMethods(DeclaredMethods))
+            {
                 if (names[i].Contains(method.Name))
                     targets.Add(method);
+            }
+        }
+
         return targets.ToArray();
     }
 
+    #endregion
+
+    #region Attachment and journal
+
+    /// <summary>
+    /// Switches to the active mode: hooks call the callbacks and stop journaling. Clears the journal and the retiring set, so journaled preparation
+    /// mutations must have been drained before.
+    /// </summary>
+    /// <param name="before">Pre-mutation callback <c>(owner, retire)</c>.</param>
+    /// <param name="after">Post-mutation callback <c>(owner, initialized)</c>.</param>
+    /// <param name="failure">Receives every exception a hook caught.</param>
     internal void Attach(Action<Component, bool> before, Action<Component, bool> after, Action<Exception> failure)
     {
         _handoff = false;
@@ -234,6 +315,13 @@ internal sealed class CoverageLifecycle : IDisposable
         _retiringOwners?.Clear();
     }
 
+    /// <summary>
+    /// Switches to the handoff mode: hooks call the callbacks and keep journaling. The journal and the retiring set stay intact, so the handoff can still
+    /// drain what preparation journaled.
+    /// </summary>
+    /// <param name="before">Pre-mutation callback <c>(owner, retire)</c>.</param>
+    /// <param name="after">Post-mutation callback <c>(owner, initialized)</c>.</param>
+    /// <param name="failure">Receives every exception a hook caught.</param>
     internal void AttachHandoff(Action<Component, bool> before, Action<Component, bool> after, Action<Exception> failure)
     {
         _handoff = true;
@@ -251,8 +339,7 @@ internal sealed class CoverageLifecycle : IDisposable
             MutationGeneration++;
         }
         AbsorbedMutations++;
-        if (MutationExample == null)
-            MutationExample = Describe(owner);
+        MutationExample ??= Describe(owner);
         if (owner == null)
             return;
         bool first = _changedOwners.Add(owner);
@@ -277,6 +364,10 @@ internal sealed class CoverageLifecycle : IDisposable
         }
     }
 
+    #endregion
+
+    #region Target resolution
+
     private static System.Collections.IEnumerator ResolveTargetSteps(Dictionary<MethodBase, bool> result)
     {
         var types = typeof(LootItem).Assembly.GetTypes();
@@ -289,12 +380,12 @@ internal sealed class CoverageLifecycle : IDisposable
                 "Init", "StartPhysics", "StopPhysics", "OnRigidbodyStopped", "CacheComponents", "AddCacheComponents", "RemoveCacheComponents",
                 "SetItemAndRigidbody", "Board", "GetOff", "SetShift", "ResetShift", "DisableShadow", "RestoreShadows", "MakeVisible", "Kill", "OnReturnToPool",
             },
-            new[]{"ApplyNetPacket"},
-            new[]{"set_CurrentAngle","SetDoorState","InitializeSmoothOpenInteraction","SetInitialSyncState","SyncInteractState","OnEnable","OnReturnToPool","OnDestroy"},
-            new[]{"ProcessAngleAsShift","set_CurrentAngle"},
-            new[]{"KickOpen"},
-            new[]{"MakeHit","TryToBlowUp","Break","BreakByHit","BlowUp","UpdateMesh","CleanPieces"},
-            new[]{"Init","Dispose","OnDestroy"}
+            ["ApplyNetPacket"],
+            ["set_CurrentAngle","SetDoorState","InitializeSmoothOpenInteraction","SetInitialSyncState","SyncInteractState","OnEnable","OnReturnToPool","OnDestroy"],
+            ["ProcessAngleAsShift","set_CurrentAngle"],
+            ["KickOpen"],
+            ["MakeHit","TryToBlowUp","Break","BreakByHit","BlowUp","UpdateMesh","CleanPieces"],
+            ["Init","Dispose","OnDestroy"]
         };
         for (int i = 0; i < roots.Length; i++)
         {
@@ -315,25 +406,32 @@ internal sealed class CoverageLifecycle : IDisposable
             foreach (var type in types)
             {
                 if (root.IsAssignableFrom(type))
+                {
                     foreach (var method in type.GetMethods(DeclaredMethods))
                     {
                         if (method.Name != name || method.IsAbstract)
                             continue;
                         if (method.GetMethodBody() == null)
                             throw new MissingMethodException(type.FullName, name + " (managed body required)");
-                        targets[method] = name == "Kill" || name == "OnReturnToPool" || name == "OnDestroy" || name == "Dispose";
+                        targets[method] = name is "Kill" or "OnReturnToPool" or "OnDestroy" or "Dispose";
                     }
+                }
+
                 yield return null;
             }
         }
     }
+
+    #endregion
+
+    #region Hook callbacks
 
     private static void BeforeMutation(Component __instance) => _instance?.Before(__instance, false);
 
     private static void BeforeRetire(Component __instance) => _instance?.Before(__instance, true);
 
     private static void AfterMutation(Component __instance, MethodBase __originalMethod) =>
-        _instance?.After(__instance, __originalMethod.Name == "Init" || __originalMethod.Name == "OnEnable");
+        _instance?.After(__instance, __originalMethod.Name is "Init" or "OnEnable");
 
     private void Before(Component owner, bool retire)
     {
@@ -386,6 +484,14 @@ internal sealed class CoverageLifecycle : IDisposable
         }
     }
 
+    #endregion
+
+    #region Teardown
+
+    /// <summary>
+    /// Unpatches this owner's patches from every patched method (other owners' patches on the same methods stay), clears the journal and releases the
+    /// single-instance guard. Safe to call twice.
+    /// </summary>
     public void Dispose()
     {
         if (_harmony == null)
@@ -420,4 +526,6 @@ internal sealed class CoverageLifecycle : IDisposable
                 _instance = null;
         }
     }
+
+    #endregion
 }

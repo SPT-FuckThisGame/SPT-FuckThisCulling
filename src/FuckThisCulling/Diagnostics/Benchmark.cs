@@ -10,63 +10,124 @@ using static FuckThisCulling.Diagnostics.DiagnosticFormat;
 
 namespace FuckThisCulling.Diagnostics;
 
-// Fixed recording storage. Counters, frame timing capture and disk output are
-// completely inactive unless the user starts frame CSV capture in Controls.
+/// <summary>
+/// The frame CSV benchmark: fixed recording storage (72000 rows) that samples one row per frame, optionally driven by a matched A/D arm schedule.
+/// Counters, frame timing capture and disk output are completely inactive unless the user starts frame CSV capture in Controls.
+/// </summary>
+/// <remarks>
+/// Row storage and the recorders exist only from Start to the end of Stop. Output goes to the captures folder: the frame CSV (header and rows from one ordered
+/// column table), the <c>.metrics.csv</c> capture, <c>.benchmark-meta.txt</c>, shadow recorder data and, for matched runs, <c>.arms.csv</c>. Unavailable probes read -1 or NaN.
+/// Mode and the persisted checkbox are written only by the controller; a matched run asks it for A or D and restores the original request when it ends. Main-thread only.
+/// </remarks>
 internal sealed class Benchmark
 {
     private const int Capacity = 72000;
+
+    #region Row storage
+
+    /// <summary>One sampled frame. Each field feeds the ordered <c>Columns</c> table, whose names are the persisted CSV headers.</summary>
     private struct Row
     {
+        /// <summary>Frame number, metric mode, frames spent in the current mode, readback age in frames, and the suppressed tree, mesh and pane counts.</summary>
         internal int frame, mode, modeAge, age, trees, meshes, panes;
+        /// <summary>Debug-visible toggle, overlay shown, and engine frozen.</summary>
         internal bool debug, overlay, frozen;
+        /// <summary>Milliseconds: unscaled frame time; Unity frame-timing CPU main, CPU render and GPU time (NaN when unavailable); engine prepare, consume, callback, Hi-Z and query time (Hi-Z and query NaN without an engine or timing).</summary>
         internal double dt, cpuMain, cpuRender, gpuFrame, prep, consume, callback, hiz, query;
+        /// <summary>Draw calls and batches from profiler recorders (-1 when unavailable), then engine counters: accepted and rejected packets, busy drops, readback errors, native state writes, gameplay and other-camera callbacks, other-camera restorations and the renderers they restored.</summary>
         internal long draws, batches, accepted, rejected, busy, errors, writes, gameplayCallbacks, otherCallbacks, otherRestorations, otherRestoredRenderers;
+        /// <summary>Milliseconds of the latest decode, apply and other-camera restore.</summary>
         internal double decode, apply, lastOtherRestore;
+        /// <summary>Operations of the latest apply.</summary>
         internal int applyOperations;
+        /// <summary>Hides and restores of the latest consume.</summary>
         internal int newHides, newRestores;
+        /// <summary>Cumulative hide and restore transitions.</summary>
         internal long hideTransitions, restoreTransitions;
+        /// <summary>Engine counters: changed renderers, decoded words, external retries and pending confirmation admissions.</summary>
         internal int changedRenderers, decodedWords, externalRetries, pendingAdmissions;
+        /// <summary>Native jitter cycle length in frames and the effective confirmation query count.</summary>
         internal int nativeJitterCycle, effectiveConfirmation;
+        /// <summary>The depth Y-flip setting.</summary>
         internal bool flipY;
+        /// <summary>Engine counters: pending hides, external-disabled checks, dynamic renderers and coverage audit checks.</summary>
         internal int pendingHides, disabledChecks, dynamicRenderers, coverageAuditChecks;
+        /// <summary>Coverage safety time in milliseconds.</summary>
         internal double coverageMs;
+        /// <summary>Cumulative coverage invalidations and restorations, and dynamic capacity drops.</summary>
         internal long coverageInvalidations, coverageRestorations, capacityDrops;
+        /// <summary>Active distant-detail policy and the detail display size in pixels.</summary>
         internal int detailPolicy, detailDisplayWidth, detailDisplayHeight;
-        // Held as double so the CSV keeps the widened-float text it has always had.
+        /// <summary>The distant-detail minimum distance, maximum diameter and maximum visible area settings. Held as double so the CSV keeps the widened-float text it has always had.</summary>
         internal double detailDistance, detailDiameter, detailVisibleArea;
+        /// <summary>Rejection reason of the latest result; <c>none</c> without an engine.</summary>
         internal string rejection;
+        /// <summary>Pose change between the query source and the consumed pose: translation in metres, rotation in degrees and the projection delta.</summary>
         internal double sourceTranslation, sourceRotation, sourceProjectionDelta;
+        /// <summary>Cumulative classification resets.</summary>
         internal long classificationResets;
+        /// <summary>Cumulative incremental-pose results and stale-expiry restores.</summary>
         internal long incrementalPoseResults, staleExpiryRestores;
+        /// <summary>Confirmation visits and startup-suppressed renderers.</summary>
         internal int confirmationVisits, startupSuppressed;
+        /// <summary>Milliseconds of the decode phases: setup, packed scan, classification, confirmation, diagnostic decode, restore and hide apply.</summary>
         internal double decodeSetup, packedScan, classification, confirmation, diagnosticDecode, restore, hideApply;
+        /// <summary>Actionable renderers, scanned words, scan repair words and tiny-hole held-visible renderers.</summary>
         internal int actionableRenderers, scannedWords, scanRepairWords, tinyHoleHeldVisible;
+        /// <summary>Cumulative tiny-hole view resets.</summary>
         internal long tinyHoleViewResets;
+        /// <summary>Scan path of the latest decode (-1 without an engine) and its forced words.</summary>
         internal int scanPath, scanForcedWords;
+        /// <summary>Cumulative queries served by the GPU change mask.</summary>
         internal long gpuMaskQueries;
+        /// <summary>Whether a query was submitted this frame.</summary>
         internal bool querySubmitted;
+        /// <summary>Row of this frame in the <see cref="RuntimeMetrics"/> capture, selecting its metrics block.</summary>
         internal int metricRow;
+        /// <summary>Matched arm label; empty outside matched runs.</summary>
         internal string armLabel;
+        /// <summary>Whether the matched arm is still in its warm-up.</summary>
         internal bool armWarmup;
+        /// <summary>CPU busy kilocycles of the main thread, render thread, job workers and the process since the previous sample; see <see cref="ThreadCpuRecorders"/>.</summary>
         internal long mainThreadKcycles, renderThreadKcycles, jobWorkerKcycles, processKcycles;
+        /// <summary>Whether the configuration menu is open or closed within the last two seconds.</summary>
         internal bool uiOpen;
+        /// <summary>Off-screen behind hides currently held and renderers hidden by the PC gate.</summary>
         internal int behindHidden, pcGateHidden;
+        /// <summary>Cumulative off-screen behind hide queued, applied and revealed counts.</summary>
         internal long behindQueued, behindApplied, behindRevealed;
     }
+
+    #endregion
+
+    #region CSV columns
+
     // The CSV header and every row are generated from Columns, one ordered table, so they cannot drift apart.
     // Cells never write a leading delimiter; a group (recorder or metrics block) writes its own leading delimiters.
+    /// <summary>Writes one cell of a row, without a leading delimiter.</summary>
     private delegate void CellWriter(TextWriter writer, in Row row);
+    /// <summary>Writes a block of columns: the block's header names when <c>header</c>, otherwise its values for row <c>index</c>. The block writes its own leading delimiters.</summary>
     private delegate void GroupWriter(Benchmark benchmark, TextWriter writer, int index, in Row row, bool header);
+    /// <summary>Reads an int column value from a row.</summary>
     private delegate int IntOf(in Row row);
+    /// <summary>Reads a long column value from a row.</summary>
     private delegate long LongOf(in Row row);
+    /// <summary>Reads a double column value from a row.</summary>
     private delegate double DoubleOf(in Row row);
+    /// <summary>Reads a flag column value from a row.</summary>
     private delegate bool BoolOf(in Row row);
+    /// <summary>Reads a text column value from a row.</summary>
     private delegate string TextOf(in Row row);
+    /// <summary>One entry of the column table: a named cell, or a group of columns written by a <see cref="GroupWriter"/>.</summary>
     private readonly struct Column
     {
+        /// <summary>Column name, the persisted CSV header; null for a group.</summary>
         internal readonly string Name;
+        /// <summary>Cell writer; null for a group.</summary>
         internal readonly CellWriter Cell;
+        /// <summary>Group writer; null for a single-cell column.</summary>
         internal readonly GroupWriter Group;
+        /// <summary>Builds a single-cell column or, with a null name and cell, a group.</summary>
         internal Column(string name, CellWriter cell, GroupWriter group)
         {
             Name = name;
@@ -74,136 +135,139 @@ internal sealed class Benchmark
             Group = group;
         }
     }
-    private static Column Int(string name, IntOf get) => new Column(name, (TextWriter writer, in Row row) => writer.Write(get(in row).ToString(CultureInfo.InvariantCulture)), null);
-    private static Column Long(string name, LongOf get) => new Column(name, (TextWriter writer, in Row row) => writer.Write(get(in row).ToString(CultureInfo.InvariantCulture)), null);
-    private static Column Dbl(string name, DoubleOf get) => new Column(name, (TextWriter writer, in Row row) => writer.Write(R(get(in row))), null);
-    private static Column Flag(string name, BoolOf get) => new Column(name, (TextWriter writer, in Row row) => writer.Write(get(in row) ? '1' : '0'), null);
-    private static Column Text(string name, TextOf get) => new Column(name, (TextWriter writer, in Row row) => writer.Write(get(in row)), null);
-    private static Column Block(GroupWriter write) => new Column(null, null, write);
+    private static Column Int(string name, IntOf get) => new(name, (writer, in row) => writer.Write(get(in row).ToString(CultureInfo.InvariantCulture)), null);
+    private static Column Long(string name, LongOf get) => new(name, (writer, in row) => writer.Write(get(in row).ToString(CultureInfo.InvariantCulture)), null);
+    private static Column Dbl(string name, DoubleOf get) => new(name, (writer, in row) => writer.Write(R(get(in row))), null);
+    private static Column Flag(string name, BoolOf get) => new(name, (writer, in row) => writer.Write(get(in row) ? '1' : '0'), null);
+    private static Column Text(string name, TextOf get) => new(name, (writer, in row) => writer.Write(get(in row)), null);
+    private static Column Block(GroupWriter write) => new(null, null, write);
     private static readonly Column[] Columns = BuildColumns();
     // Everything from armLabel on: the part a matched run appends after the recorder blocks.
     private static readonly int TailStart = Array.FindIndex(Columns, column => column.Name == "armLabel");
-    private static Column[] BuildColumns() => new[]
-    {
-        Int("frame",(in Row r)=>r.frame),
-        Text("mode",(in Row r)=>((TestMode)r.mode).ToString()),
-        Int("modeAgeFrames",(in Row r)=>r.modeAge),
-        Dbl("frameMs",(in Row r)=>r.dt),
-        Dbl("cpuMainMs",(in Row r)=>r.cpuMain),
-        Dbl("cpuRenderMs",(in Row r)=>r.cpuRender),
-        Dbl("gpuFrameMs",(in Row r)=>r.gpuFrame),
-        Long("drawCalls",(in Row r)=>r.draws),
-        Long("batches",(in Row r)=>r.batches),
-        Dbl("prepMs",(in Row r)=>r.prep),
-        Dbl("consumeMs",(in Row r)=>r.consume),
-        Dbl("callbackMs",(in Row r)=>r.callback),
-        Dbl("hizMs",(in Row r)=>r.hiz),
-        Dbl("queryMs",(in Row r)=>r.query),
-        Int("readbackAge",(in Row r)=>r.age),
-        Int("treesSuppressed",(in Row r)=>r.trees),
-        Int("meshesSuppressed",(in Row r)=>r.meshes),
-        Int("panesSuppressed",(in Row r)=>r.panes),
-        Long("accepted",(in Row r)=>r.accepted),
-        Long("rejected",(in Row r)=>r.rejected),
-        Long("busyDrops",(in Row r)=>r.busy),
-        Long("readbackErrors",(in Row r)=>r.errors),
-        Flag("debugVisible",(in Row r)=>r.debug),
-        Flag("overlay",(in Row r)=>r.overlay),
-        Dbl("decodeMs",(in Row r)=>r.decode),
-        Dbl("applyMs",(in Row r)=>r.apply),
-        Int("applyOperations",(in Row r)=>r.applyOperations),
-        Long("stateWrites",(in Row r)=>r.writes),
-        Long("gameplayCallbacks",(in Row r)=>r.gameplayCallbacks),
-        Long("otherCallbacks",(in Row r)=>r.otherCallbacks),
-        Long("otherRestorations",(in Row r)=>r.otherRestorations),
-        Long("otherRestoredRenderers",(in Row r)=>r.otherRestoredRenderers),
-        Dbl("lastOtherRestoreMs",(in Row r)=>r.lastOtherRestore),
-        Flag("frozen",(in Row r)=>r.frozen),
-        Int("newHides",(in Row r)=>r.newHides),
-        Int("newRestores",(in Row r)=>r.newRestores),
-        Long("hideTransitions",(in Row r)=>r.hideTransitions),
-        Long("restoreTransitions",(in Row r)=>r.restoreTransitions),
-        Int("changedRenderers",(in Row r)=>r.changedRenderers),
-        Int("decodedWords",(in Row r)=>r.decodedWords),
-        Int("externalRetries",(in Row r)=>r.externalRetries),
-        Int("pendingAdmissions",(in Row r)=>r.pendingAdmissions),
-        Int("nativeJitterCycle",(in Row r)=>r.nativeJitterCycle),
-        Int("effectiveConfirmation",(in Row r)=>r.effectiveConfirmation),
-        Flag("depthFlipY",(in Row r)=>r.flipY),
-        Int("pendingHides",(in Row r)=>r.pendingHides),
-        Int("externalDisabledChecks",(in Row r)=>r.disabledChecks),
-        Int("dynamicRenderers",(in Row r)=>r.dynamicRenderers),
-        Dbl("coverageSafetyMs",(in Row r)=>r.coverageMs),
-        Long("coverageInvalidations",(in Row r)=>r.coverageInvalidations),
-        Long("dynamicCapacityDrops",(in Row r)=>r.capacityDrops),
-        Long("coverageRestorations",(in Row r)=>r.coverageRestorations),
-        Int("coverageAuditChecks",(in Row r)=>r.coverageAuditChecks),
-        Int("distantDetailPolicy",(in Row r)=>r.detailPolicy),
-        Dbl("distantDetailMinDistance",(in Row r)=>r.detailDistance),
-        Dbl("distantDetailMaxDiameterPixels",(in Row r)=>r.detailDiameter),
-        Dbl("distantDetailMaxVisibleAreaPixels",(in Row r)=>r.detailVisibleArea),
-        Int("detailDisplayWidth",(in Row r)=>r.detailDisplayWidth),
-        Int("detailDisplayHeight",(in Row r)=>r.detailDisplayHeight),
-        Text("rejectionReason",(in Row r)=>r.rejection),
-        Dbl("sourceTranslationMetres",(in Row r)=>r.sourceTranslation),
-        Dbl("sourceRotationDegrees",(in Row r)=>r.sourceRotation),
-        Dbl("sourceProjectionDelta",(in Row r)=>r.sourceProjectionDelta),
-        Long("classificationResets",(in Row r)=>r.classificationResets),
-        Long("incrementalPoseResults",(in Row r)=>r.incrementalPoseResults),
-        Long("staleExpiryRestores",(in Row r)=>r.staleExpiryRestores),
-        Int("confirmationVisits",(in Row r)=>r.confirmationVisits),
-        Int("startupSuppressed",(in Row r)=>r.startupSuppressed),
-        Dbl("decodeSetupMs",(in Row r)=>r.decodeSetup),
-        Dbl("packedScanMs",(in Row r)=>r.packedScan),
-        Dbl("classificationMs",(in Row r)=>r.classification),
-        Dbl("confirmationMs",(in Row r)=>r.confirmation),
-        Dbl("diagnosticDecodeMs",(in Row r)=>r.diagnosticDecode),
-        Dbl("restoreMs",(in Row r)=>r.restore),
-        Dbl("hideApplyMs",(in Row r)=>r.hideApply),
-        Int("actionableRenderers",(in Row r)=>r.actionableRenderers),
-        Int("scannedWords",(in Row r)=>r.scannedWords),
-        Int("scanPath",(in Row r)=>r.scanPath),
-        Int("scanForcedWords",(in Row r)=>r.scanForcedWords),
-        Long("gpuMaskQueries",(in Row r)=>r.gpuMaskQueries),
-        Flag("querySubmitted",(in Row r)=>r.querySubmitted),
-        Int("scanRepairWords",(in Row r)=>r.scanRepairWords),
-        Int("tinyHoleHeldVisible",(in Row r)=>r.tinyHoleHeldVisible),
-        Long("tinyHoleViewResets",(in Row r)=>r.tinyHoleViewResets),
-        Block((Benchmark b, TextWriter w, int i, in Row r, bool header) =>
+    private static Column[] BuildColumns() =>
+    [
+        Int("frame",(in r)=>r.frame),
+        Text("mode",(in r)=>((TestMode)r.mode).ToString()),
+        Int("modeAgeFrames",(in r)=>r.modeAge),
+        Dbl("frameMs",(in r)=>r.dt),
+        Dbl("cpuMainMs",(in r)=>r.cpuMain),
+        Dbl("cpuRenderMs",(in r)=>r.cpuRender),
+        Dbl("gpuFrameMs",(in r)=>r.gpuFrame),
+        Long("drawCalls",(in r)=>r.draws),
+        Long("batches",(in r)=>r.batches),
+        Dbl("prepMs",(in r)=>r.prep),
+        Dbl("consumeMs",(in r)=>r.consume),
+        Dbl("callbackMs",(in r)=>r.callback),
+        Dbl("hizMs",(in r)=>r.hiz),
+        Dbl("queryMs",(in r)=>r.query),
+        Int("readbackAge",(in r)=>r.age),
+        Int("treesSuppressed",(in r)=>r.trees),
+        Int("meshesSuppressed",(in r)=>r.meshes),
+        Int("panesSuppressed",(in r)=>r.panes),
+        Long("accepted",(in r)=>r.accepted),
+        Long("rejected",(in r)=>r.rejected),
+        Long("busyDrops",(in r)=>r.busy),
+        Long("readbackErrors",(in r)=>r.errors),
+        Flag("debugVisible",(in r)=>r.debug),
+        Flag("overlay",(in r)=>r.overlay),
+        Dbl("decodeMs",(in r)=>r.decode),
+        Dbl("applyMs",(in r)=>r.apply),
+        Int("applyOperations",(in r)=>r.applyOperations),
+        Long("stateWrites",(in r)=>r.writes),
+        Long("gameplayCallbacks",(in r)=>r.gameplayCallbacks),
+        Long("otherCallbacks",(in r)=>r.otherCallbacks),
+        Long("otherRestorations",(in r)=>r.otherRestorations),
+        Long("otherRestoredRenderers",(in r)=>r.otherRestoredRenderers),
+        Dbl("lastOtherRestoreMs",(in r)=>r.lastOtherRestore),
+        Flag("frozen",(in r)=>r.frozen),
+        Int("newHides",(in r)=>r.newHides),
+        Int("newRestores",(in r)=>r.newRestores),
+        Long("hideTransitions",(in r)=>r.hideTransitions),
+        Long("restoreTransitions",(in r)=>r.restoreTransitions),
+        Int("changedRenderers",(in r)=>r.changedRenderers),
+        Int("decodedWords",(in r)=>r.decodedWords),
+        Int("externalRetries",(in r)=>r.externalRetries),
+        Int("pendingAdmissions",(in r)=>r.pendingAdmissions),
+        Int("nativeJitterCycle",(in r)=>r.nativeJitterCycle),
+        Int("effectiveConfirmation",(in r)=>r.effectiveConfirmation),
+        Flag("depthFlipY",(in r)=>r.flipY),
+        Int("pendingHides",(in r)=>r.pendingHides),
+        Int("externalDisabledChecks",(in r)=>r.disabledChecks),
+        Int("dynamicRenderers",(in r)=>r.dynamicRenderers),
+        Dbl("coverageSafetyMs",(in r)=>r.coverageMs),
+        Long("coverageInvalidations",(in r)=>r.coverageInvalidations),
+        Long("dynamicCapacityDrops",(in r)=>r.capacityDrops),
+        Long("coverageRestorations",(in r)=>r.coverageRestorations),
+        Int("coverageAuditChecks",(in r)=>r.coverageAuditChecks),
+        Int("distantDetailPolicy",(in r)=>r.detailPolicy),
+        Dbl("distantDetailMinDistance",(in r)=>r.detailDistance),
+        Dbl("distantDetailMaxDiameterPixels",(in r)=>r.detailDiameter),
+        Dbl("distantDetailMaxVisibleAreaPixels",(in r)=>r.detailVisibleArea),
+        Int("detailDisplayWidth",(in r)=>r.detailDisplayWidth),
+        Int("detailDisplayHeight",(in r)=>r.detailDisplayHeight),
+        Text("rejectionReason",(in r)=>r.rejection),
+        Dbl("sourceTranslationMetres",(in r)=>r.sourceTranslation),
+        Dbl("sourceRotationDegrees",(in r)=>r.sourceRotation),
+        Dbl("sourceProjectionDelta",(in r)=>r.sourceProjectionDelta),
+        Long("classificationResets",(in r)=>r.classificationResets),
+        Long("incrementalPoseResults",(in r)=>r.incrementalPoseResults),
+        Long("staleExpiryRestores",(in r)=>r.staleExpiryRestores),
+        Int("confirmationVisits",(in r)=>r.confirmationVisits),
+        Int("startupSuppressed",(in r)=>r.startupSuppressed),
+        Dbl("decodeSetupMs",(in r)=>r.decodeSetup),
+        Dbl("packedScanMs",(in r)=>r.packedScan),
+        Dbl("classificationMs",(in r)=>r.classification),
+        Dbl("confirmationMs",(in r)=>r.confirmation),
+        Dbl("diagnosticDecodeMs",(in r)=>r.diagnosticDecode),
+        Dbl("restoreMs",(in r)=>r.restore),
+        Dbl("hideApplyMs",(in r)=>r.hideApply),
+        Int("actionableRenderers",(in r)=>r.actionableRenderers),
+        Int("scannedWords",(in r)=>r.scannedWords),
+        Int("scanPath",(in r)=>r.scanPath),
+        Int("scanForcedWords",(in r)=>r.scanForcedWords),
+        Long("gpuMaskQueries",(in r)=>r.gpuMaskQueries),
+        Flag("querySubmitted",(in r)=>r.querySubmitted),
+        Int("scanRepairWords",(in r)=>r.scanRepairWords),
+        Int("tinyHoleHeldVisible",(in r)=>r.tinyHoleHeldVisible),
+        Long("tinyHoleViewResets",(in r)=>r.tinyHoleViewResets),
+        Block((b, w, i, in r, header) =>
         {
             w.Write(',');
             w.Write(header ? RuntimeMetrics.CsvHeader : b._metrics.CsvRow(r.metricRow));
         }),
-        Block((Benchmark b, TextWriter w, int i, in Row r, bool header) =>
+        Block((b, w, i, in r, header) =>
         {
             if (header)
                 b._shadows.WriteHeader(w);
             else
                 b._shadows.WriteRow(w, i);
         }),
-        Block((Benchmark b, TextWriter w, int i, in Row r, bool header) =>
+        Block((b, w, i, in r, header) =>
         {
             if (header)
                 b._render.WriteHeader(w);
             else
                 b._render.WriteRow(w, i);
         }),
-        Text("armLabel",(in Row r)=>r.armLabel),
-        Flag("armWarmup",(in Row r)=>r.armWarmup),
-        Block((Benchmark b, TextWriter w, int i, in Row r, bool header) =>
+        Text("armLabel",(in r)=>r.armLabel),
+        Flag("armWarmup",(in r)=>r.armWarmup),
+        Block((b, w, i, in r, header) =>
         {
             if (header)
                 ThreadCpuRecorders.WriteHeader(w);
             else
                 ThreadCpuRecorders.WriteRow(w, r.mainThreadKcycles, r.renderThreadKcycles, r.jobWorkerKcycles, r.processKcycles);
         }),
-        Flag("uiOpen",(in Row r)=>r.uiOpen),
-        Int("behindHidden",(in Row r)=>r.behindHidden),
-        Long("behindQueued",(in Row r)=>r.behindQueued),
-        Long("behindApplied",(in Row r)=>r.behindApplied),
-        Long("behindRevealed",(in Row r)=>r.behindRevealed),
-        Int("pcGateHidden",(in Row r)=>r.pcGateHidden)
-    };
+        Flag("uiOpen",(in r)=>r.uiOpen),
+        Int("behindHidden",(in r)=>r.behindHidden),
+        Long("behindQueued",(in r)=>r.behindQueued),
+        Long("behindApplied",(in r)=>r.behindApplied),
+        Long("behindRevealed",(in r)=>r.behindRevealed),
+        Int("pcGateHidden",(in r)=>r.pcGateHidden)
+    ];
+
+    #endregion
+
     private readonly HiZController _controller;
     private readonly PluginSettings _settings;
     private readonly StatusNotice _notice;
@@ -226,8 +290,18 @@ internal sealed class Benchmark
     private GUIStyle _progressStyle;
     private MatchedArmSchedule _matched;
     private bool _originalHiZ;
+
+    #region State and construction
+
+    /// <summary>True while a matched A/D schedule is attached; cleared when the capture ends.</summary>
     internal bool MatchedActive => _matched != null;
+    /// <summary>True from a successful start until <see cref="Stop"/>.</summary>
     internal bool Active { get; private set; }
+    /// <summary>Builds the benchmark; it stays inert until a capture is started.</summary>
+    /// <param name="controller">The only writer of the mode and the persisted checkbox; also the source of raid state and the measurement camera.</param>
+    /// <param name="settings">Plugin settings read for matched-run timing and the detail policy columns.</param>
+    /// <param name="notice">Receives the progress text.</param>
+    /// <param name="configurationMenuOpen">Reports whether the configuration menu is open; a capture pauses while it is.</param>
     internal Benchmark(HiZController controller, PluginSettings settings, StatusNotice notice, Func<bool> configurationMenuOpen)
     {
         _controller = controller;
@@ -235,8 +309,14 @@ internal sealed class Benchmark
         _notice = notice;
         _configurationMenuOpen = configurationMenuOpen;
     }
+
+    #endregion
+
+    #region Capture start
+
     // Mode and the persisted checkbox are written only by the controller; the benchmark asks for A or D through it.
     private void RequestBenchmarkMode(bool enabled) => _controller.RequestMode(enabled ? TestMode.D : TestMode.A);
+    /// <summary>Starts a plain frame CSV capture, or stops the active one. A failed start propagates.</summary>
     internal void Toggle()
     {
         if (Active)
@@ -246,6 +326,10 @@ internal sealed class Benchmark
         }
         Start();
     }
+    /// <summary>
+    /// Starts a matched A/D benchmark, or stops the active one. Refuses, with a report, while a plain capture runs or the raid is not started and live.
+    /// A failed start stops the capture or, when none began, restores the original Hi-Z request, and rethrows.
+    /// </summary>
     internal void ToggleMatched()
     {
         if (MatchedActive)
@@ -273,7 +357,9 @@ internal sealed class Benchmark
         catch
         {
             if (Active)
+            {
                 Stop("start failed");
+            }
             else
             {
                 _matched = null;
@@ -337,6 +423,11 @@ internal sealed class Benchmark
         _render = null;
         _cpu = null;
     }
+
+    #endregion
+
+    #region Matched arms
+
     private bool AdvanceMatched(double now)
     {
         if (_matched == null)
@@ -374,6 +465,11 @@ internal sealed class Benchmark
         // Transition/preparation frames are not attributed to either stable arm.
         return _matched.Running;
     }
+
+    #endregion
+
+    #region Metadata
+
     private void WriteMetadata()
     {
         var camera = _controller.MeasurementCamera;
@@ -415,6 +511,19 @@ internal sealed class Benchmark
             writer.WriteLine("config_policy=" + CullingCensus.CensusPolicy(_settings, censusCamera));
         }
     }
+
+    #endregion
+
+    #region Sampling
+
+    /// <summary>
+    /// Records one frame row from the LateUpdate sampler; does nothing while inactive. Advances the capture clock and a matched schedule first: frames before the countdown ends,
+    /// while paused, and transition or preparation frames outside a running arm are not recorded. Stops the capture when the raid ended in a matched run or storage is full.
+    /// </summary>
+    /// <param name="mode">Metric mode of the frame.</param>
+    /// <param name="engine">The engine, or null in vanilla mode; its columns then read their unavailable values.</param>
+    /// <param name="debug">Whether the debug-visible toggle is on.</param>
+    /// <param name="overlay">Whether the overlay is shown.</param>
     internal void Sample(TestMode mode, VisibilityEngine engine, bool debug, bool overlay)
     {
         if (!Active)
@@ -491,28 +600,28 @@ internal sealed class Benchmark
             otherCallbacks = engine?.OtherCallbacks ?? 0,
             otherRestorations = engine?.OtherRestorations ?? 0,
             otherRestoredRenderers = engine?.OtherRestoredRenderers ?? 0,
-            lastOtherRestore = engine?.OtherRestoreMs ?? 0
+            lastOtherRestore = engine?.OtherRestoreMs ?? 0,
+            newHides = engine?.LastNewHides ?? 0,
+            newRestores = engine?.LastNewRestores ?? 0,
+            hideTransitions = engine?.HideTransitions ?? 0,
+            restoreTransitions = engine?.RestoreTransitions ?? 0,
+            changedRenderers = engine?.ChangedRenderers ?? 0,
+            decodedWords = engine?.DecodedWords ?? 0,
+            externalRetries = engine?.ExternalRetries ?? 0,
+            pendingAdmissions = engine?.PendingAdmissions ?? 0,
+            nativeJitterCycle = engine?.NativeJitterCycleFrames ?? 0,
+            effectiveConfirmation = engine?.EffectiveConfirmationQueries ?? 0,
+            flipY = _settings.FlipDepthY.Value,
+            pendingHides = engine?.PendingHides ?? 0,
+            disabledChecks = engine?.ExternalDisabledChecks ?? 0,
+            dynamicRenderers = engine?.DynamicCount ?? 0,
+            coverageMs = engine?.CoverageMs ?? 0,
+            coverageInvalidations = engine?.CoverageInvalidations ?? 0,
+            coverageRestorations = engine?.CoverageRestorations ?? 0,
+            capacityDrops = engine?.DynamicCapacityDrops ?? 0,
+            coverageAuditChecks = engine?.CoverageAuditChecks ?? 0,
+            detailPolicy = engine?.ActiveDetailPolicy ?? 0
         };
-        value.newHides = engine?.LastNewHides ?? 0;
-        value.newRestores = engine?.LastNewRestores ?? 0;
-        value.hideTransitions = engine?.HideTransitions ?? 0;
-        value.restoreTransitions = engine?.RestoreTransitions ?? 0;
-        value.changedRenderers = engine?.ChangedRenderers ?? 0;
-        value.decodedWords = engine?.DecodedWords ?? 0;
-        value.externalRetries = engine?.ExternalRetries ?? 0;
-        value.pendingAdmissions = engine?.PendingAdmissions ?? 0;
-        value.nativeJitterCycle = engine?.NativeJitterCycleFrames ?? 0;
-        value.effectiveConfirmation = engine?.EffectiveConfirmationQueries ?? 0;
-        value.flipY = _settings.FlipDepthY.Value;
-        value.pendingHides = engine?.PendingHides ?? 0;
-        value.disabledChecks = engine?.ExternalDisabledChecks ?? 0;
-        value.dynamicRenderers = engine?.DynamicCount ?? 0;
-        value.coverageMs = engine?.CoverageMs ?? 0;
-        value.coverageInvalidations = engine?.CoverageInvalidations ?? 0;
-        value.coverageRestorations = engine?.CoverageRestorations ?? 0;
-        value.capacityDrops = engine?.DynamicCapacityDrops ?? 0;
-        value.coverageAuditChecks = engine?.CoverageAuditChecks ?? 0;
-        value.detailPolicy = engine?.ActiveDetailPolicy ?? 0;
         var display = engine?.DetailDisplayPixels ?? Vector2.zero;
         value.detailDisplayWidth = (int)display.x;
         value.detailDisplayHeight = (int)display.y;
@@ -561,11 +670,24 @@ internal sealed class Benchmark
         value.metricRow = RuntimeMeasurement.Sample(Time.frameCount, (int)mode, engine);
         _rows[_count++] = value;
     }
+
+    #endregion
+
+    #region Capture stop
+
+    /// <summary>Stops the capture with <paramref name="reason"/> when a matched run is attached; does nothing otherwise.</summary>
+    /// <param name="reason">Abort reason shown in the final notice.</param>
     internal void AbortMatched(string reason)
     {
         if (_matched != null)
             Stop(reason);
     }
+    /// <summary>
+    /// Ends the capture: disposes the recorders, closes the open arm window, restores the original Hi-Z request after a matched run, stops the metrics capture and writes the thread
+    /// notes, the arms sidecar and the frame CSV. A completed matched schedule or a user stop of a plain capture reports as done, anything else as aborted. A failed save is reported and rethrown;
+    /// storage is released in every case.
+    /// </summary>
+    /// <param name="reason">Why the capture ended; shown in the final notice.</param>
     internal void Stop(string reason = "user stop")
     {
         if (!Active)
@@ -629,12 +751,17 @@ internal sealed class Benchmark
             ReleaseStorage();
         }
     }
+
+    #endregion
+
+    #region CSV output
+
     private static void WriteColumnHeader(TextWriter writer, Benchmark benchmark, int column)
     {
         var entry = Columns[column];
         if (entry.Group != null)
         {
-            entry.Group(benchmark, writer, -1, default(Row), true);
+            entry.Group(benchmark, writer, -1, default, true);
             return;
         }
         if (column > 0)
@@ -658,12 +785,18 @@ internal sealed class Benchmark
         }
         writer.WriteLine();
     }
-    // The columns a matched run appends after the recorder blocks, with their leading delimiter.
+    /// <summary>Writes the column names a matched run appends after the recorder blocks (from the arm label on), each with its leading delimiter.</summary>
+    /// <param name="writer">The CSV writer.</param>
     internal static void WriteTailHeader(TextWriter writer)
     {
         for (int c = TailStart; c < Columns.Length; c++)
             WriteColumnHeader(writer, null, c);
     }
+
+    #endregion
+
+    #region Progress notice and timestamps
+
     private void UpdateProgress(double now, bool force)
     {
         string phase = !_captureClock.Ready ? (_captureClock.CountdownSeconds > 0 ? "countdown" : "menu")
@@ -694,12 +827,12 @@ internal sealed class Benchmark
         }
         _progressPhase = phase;
     }
+    /// <summary>Draws the progress notice during repaint while a capture is active and for ten seconds after it ends.</summary>
     internal void DrawProgress()
     {
         if (Event.current.type != EventType.Repaint || _progressText.Length == 0 || (!Active && Time.realtimeSinceStartupAsDouble >= _progressExpires))
             return;
-        if (_progressStyle == null)
-            _progressStyle = new GUIStyle(GUI.skin.box) { alignment = TextAnchor.MiddleCenter, fontSize = 16, wordWrap = true };
+        _progressStyle ??= new GUIStyle(GUI.skin.box) { alignment = TextAnchor.MiddleCenter, fontSize = 16, wordWrap = true };
         float width = Math.Min(900, Screen.width - 24);
         int depth = GUI.depth;
         GUI.depth = -10000;
@@ -713,4 +846,6 @@ internal sealed class Benchmark
         }
     }
     private string ArmUtc(double time) => double.IsNaN(time) ? "" : _anchorUtc.AddSeconds(time - _anchorRealtime).ToString("O", CultureInfo.InvariantCulture);
+
+    #endregion
 }

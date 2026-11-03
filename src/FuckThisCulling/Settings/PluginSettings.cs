@@ -5,11 +5,20 @@ using FuckThisCulling.Overlay;
 
 namespace FuckThisCulling;
 
-// Every config bind, in the order ConfigurationManager discovers categories. Persisted sections and keys are stable;
-// only display metadata may change. Binding has no side effects beyond the ConfigFile: subscriptions and the native
-// manager configuration stay with the Plugin.
+/// <summary>
+/// Every config bind, in the order ConfigurationManager discovers categories. Persisted sections and keys are stable; only display metadata (category,
+/// display name, order, description) may change.
+/// </summary>
+/// <remarks>
+/// Binding has no side effects beyond the <see cref="ConfigFile"/>: subscriptions and the native manager configuration stay with the Plugin
+/// (<see cref="ConfigureNativeCullingManager"/>). Every description ends with its lifetime phrase: <b>Applies live.</b>, <b>Applies when Hi-Z starts.</b> or
+/// <b>Applies when the next matched run starts.</b>; the per-property docs below repeat it. Keys listed in <c>RemovedSettings</c> are dropped from the
+/// config once per start, and the saved value of <see cref="KeepAllResearchGeometryVisible"/> is discarded at every start.
+/// </remarks>
 internal sealed class PluginSettings
 {
+    #region Display categories and removed settings
+
     // Categories render in this order (bind order), numbered by importance; Debug is always last.
     private const string GeneralCategory = "1. General";
     private const string EligibilityCategory = "2. What gets culled";
@@ -19,23 +28,40 @@ internal sealed class PluginSettings
     private const string NativeCullingCategory = "6. Native CullingManager";
     private const string DebugCategory = "9. Debug";
 
-    // ConfigurationManager consumes tag fields by name. No dependency on its
-    // assembly: the plugin and overlay still work if that menu is absent.
+    /// <summary>
+    /// Tag object ConfigurationManager consumes by field name. The plugin has no dependency on its assembly, so the plugin and overlay still work if that
+    /// menu is absent; the field names are the contract and must not change.
+    /// </summary>
     private sealed class ConfigurationManagerAttributes
     {
+        /// <summary>Draws the entry in place of the default editor (the Status, Actions and native update-timings entries); null for ordinary entries.</summary>
         public Action<ConfigEntryBase> CustomDrawer;
+
+        /// <summary>Hides the reset-to-default button; set whenever a <see cref="CustomDrawer"/> is present.</summary>
         public bool HideDefaultButton;
+
+        /// <summary>Hides the setting name next to the editor; set whenever a <see cref="CustomDrawer"/> is present.</summary>
         public bool HideSettingName;
+
+        /// <summary>Display category (one of the numbered category constants).</summary>
         public string Category;
+
+        /// <summary>Display name shown instead of the persisted key.</summary>
         public string DispName;
+
+        /// <summary>Description text shown in the menu; the same text as the <see cref="ConfigDescription"/>.</summary>
         public string Description;
+
+        /// <summary>Marks the entry advanced; ConfigurationManager shows advanced entries only when its advanced toggle is on.</summary>
         public bool? IsAdvanced;
+
+        /// <summary>Sort key within the category; ConfigurationManager sorts settings by descending order.</summary>
         public int Order;
     }
 
     // Keys of settings that no longer exist (section, key). Never rename a persisted key; delete a setting by listing it here.
     private static readonly (string Section, string Key)[] RemovedSettings =
-    {
+    [
         ("Visibility", "StabilizeStationaryVisibilityInD"),
         ("Visibility", "StartDFromCurrentPerfectCullingVisibility"),
         ("Experiments", "ForceHiddenLodGroups"),
@@ -53,78 +79,265 @@ internal sealed class PluginSettings
         ("Experiments", "ChangeDetection"),
         ("Controls", "ShadowExperimentScope"),
         ("Instrumentation", "OpticDepthProbe"),
-    };
+    ];
 
+    #endregion
+
+    #region General settings
+
+    /// <summary>
+    /// Master switch (<c>Controls/EnableHiZCulling</c>), also read by FuckTheseFX. Saved; once a raid has started it starts Hi-Z automatically, ending the raid
+    /// returns to vanilla visibility and a runtime failure turns it off. Live: enabling it in a running raid runs the whole startup handoff in one blocking call.
+    /// </summary>
     internal ConfigEntry<bool> EnableHiZCulling { get; }
+
+    /// <summary>Shows the read-only performance overlay (<c>General/Overlay</c>). Live.</summary>
     internal ConfigEntry<bool> Overlay { get; }
+
+    /// <summary>Screen corner of the overlay panel (<c>General/OverlayCorner</c>). Live.</summary>
     internal ConfigEntry<OverlayCorner> OverlayCorner { get; }
+
+    /// <summary>Overlay size relative to the automatic screen-height scaling (<c>General/OverlayScale</c>, 0.65 to 1.75); the panel is clamped to the screen. Live.</summary>
     internal ConfigEntry<float> OverlayScale { get; }
+
+    #endregion
+
+    #region What gets culled settings
+
+    /// <summary>Includes ordinary glass panes in Hi-Z culling (<c>Eligibility/IncludePanesInD</c>). Live; a change rebuilds the preparation.</summary>
     internal ConfigEntry<bool> IncludePanes { get; }
+
+    /// <summary>
+    /// Includes ordinary intact breakable windows when <see cref="IncludePanes"/> is on (<c>Eligibility/CullIntactWindowsInD</c>). Windows are restored before
+    /// damage or mesh changes. Live; a change rebuilds the preparation.
+    /// </summary>
     internal ConfigEntry<bool> CullWindows { get; }
+
+    /// <summary>Includes settled ordinary loot (<c>Eligibility/CullLootInD</c>); motion or lifecycle changes restore it first. Live; a change rebuilds the preparation.</summary>
     internal ConfigEntry<bool> CullLoot { get; }
+
+    /// <summary>
+    /// Includes supported interactive objects whose movement and lifecycle can be tracked (<c>Eligibility/CullMovablesInD</c>); unknown physics or animation
+    /// drivers stay visible. Live; a change rebuilds the preparation.
+    /// </summary>
     internal ConfigEntry<bool> CullMovables { get; }
+
+    /// <summary>Keeps shadows drawing when Hi-Z hides an object (<c>Suppression/PreserveShadows</c>); already hidden objects keep their current shadow state until revealed. Live.</summary>
     internal ConfigEntry<bool> KeepShadows { get; }
+
+    /// <summary>
+    /// With <see cref="KeepShadows"/> on, shadow casters smaller than this diameter in metres are fully hidden (<c>Suppression/PreservedShadowMinDiameterMetres</c>,
+    /// 0 to 20); 0 keeps every shadow. Applies when Hi-Z starts.
+    /// </summary>
     internal ConfigEntry<float> PreservedShadowMinDiameter { get; }
+
+    #endregion
+
+    #region Distance culling settings
+
+    /// <summary>Hides small distant objects without an occlusion proof (<c>Distance culling/CullSmallObjectsByDistance</c>); can hide visible objects. Applies when Hi-Z starts.</summary>
     internal ConfigEntry<bool> SmallObjectDistanceCull { get; }
+
+    /// <summary>Maximum unpadded bounding-sphere diameter in metres for distance-only removal (<c>Distance culling/MaximumSmallObjectDiameterMetres</c>, 0.01 to 2). Applies when Hi-Z starts.</summary>
     internal ConfigEntry<float> SmallObjectDiameter { get; }
+
+    /// <summary>Minimum distance in metres from the expanded object bounds for distance-only removal (<c>Distance culling/SmallObjectMinimumDistanceMetres</c>, 10 to 1000). Applies when Hi-Z starts.</summary>
     internal ConfigEntry<float> SmallObjectDistance { get; }
+
+    /// <summary>Tiny distant detail policy (<c>Distant details/Policy</c>): conservative, tiny projected bounds, or tiny bounds plus tiny visibility holes. Live; a change rebuilds the preparation.</summary>
     internal ConfigEntry<DistantDetailPolicy> DetailPolicy { get; }
+
+    /// <summary>Distance in metres from the nearest object bound beyond which approximate tiny-detail removal applies (<c>Distant details/MinimumDistanceMetres</c>, 25 to 1000). Live; a change rebuilds the preparation.</summary>
     internal ConfigEntry<float> DetailDistance { get; }
+
+    /// <summary>Maximum projected width and height in display pixels, regardless of render scale, for hiding a distant detail without full occlusion (<c>Distant details/MaximumBoundsDiameterPixels</c>, 0.5 to 32). Live; a change rebuilds the preparation.</summary>
     internal ConfigEntry<float> DetailDiameter { get; }
+
+    /// <summary>Visible display-pixel area tolerated by the tiny-gap policy (<c>Distant details/MaximumVisibleAreaPixels</c>, 0 to 64). Live; a change rebuilds the preparation.</summary>
     internal ConfigEntry<float> DetailVisibleArea { get; }
+
+    /// <summary>
+    /// Visible display-pixel area tolerated before revealing an already hidden (or currently occluded) object beyond <see cref="DetailDistance"/> under the tiny-gap
+    /// policy (<c>Distant details/HeldGlimpseAreaPixels</c>, 0 to 64); 0 reveals on any visible pixel. Live; a change rebuilds the preparation.
+    /// </summary>
     internal ConfigEntry<float> HeldGlimpseArea { get; }
+
+    /// <summary>
+    /// Largest percentage of its screen area a partly visible mesh decal may keep unoccluded and still be hidden (<c>Distant details/DecalVisibleSharePercent</c>,
+    /// 0 to 100); 0 disables the decal policy. Live: takes effect on the next query, and a change invalidates once (retires results and proof, holds new hides until
+    /// a fresh result) without a restore-all.
+    /// </summary>
     internal ConfigEntry<float> DecalVisibleSharePercent { get; }
+
+    /// <summary>
+    /// Minimum nearest-bound distance in metres for the decal policy (<c>Distant details/DecalMinimumDistanceMetres</c>, 0 to 1000; default
+    /// <see cref="SettingDefaults.DecalMinimumDistanceMetres"/>). Live, with the same single invalidation as <see cref="DecalVisibleSharePercent"/>.
+    /// </summary>
     internal ConfigEntry<float> DecalMinimumDistanceMetres { get; }
+
+    #endregion
+
+    #region Accuracy and stability settings
+
+    /// <summary>Successive accepted occluded results required before hiding (<c>Visibility/OccludedConfirmationQueries</c>, 1 to 256); the jitter-cycle requirement can raise it. Live.</summary>
     internal ConfigEntry<int> StableQueries { get; }
+
+    /// <summary>Raises the required confirmations to cover the active TAA, DLSS or FSR jitter cycle (<c>Visibility/CoverNativeJitterCycle</c>). Live.</summary>
     internal ConfigEntry<bool> CoverJitterCycle { get; }
+
+    /// <summary>Stops retrying an approximate tiny-gap hide that visibility disproved at a stationary view until the view or geometry changes (<c>Visibility/RememberDisprovedTinyHoleHides</c>). Live.</summary>
     internal ConfigEntry<bool> StabilizeTinyHoles { get; }
+
+    /// <summary>Bounds expansion in metres for wind and motion (<c>Visibility/BoundsPaddingMetres</c>, 0 to 10); trees and moving objects always use it. Applies when Hi-Z starts.</summary>
     internal ConfigEntry<float> BoundsPadding { get; }
+
+    /// <summary>Padding in metres for static non-tree meshes and panes (<c>Visibility/StaticMeshBoundsPaddingMetres</c>, -1 to 10); -1 uses <see cref="BoundsPadding"/>. Applies when Hi-Z starts.</summary>
     internal ConfigEntry<float> StaticBoundsPadding { get; }
+
+    /// <summary>Multiplier applied to object bounds before visibility testing (<c>Visibility/BoundsScale</c>, 1 to 2, advanced); larger is more conservative. Applies when Hi-Z starts.</summary>
     internal ConfigEntry<float> BoundsScale { get; }
+
+    /// <summary>Uses padded local-space oriented boxes for occlusion projection when safe (<c>Visibility/OrientedBounds</c>, advanced); static-batched, sheared or invalid bounds fall back to world-axis boxes, and false restores axis-aligned boxes exactly. Applies when Hi-Z starts.</summary>
     internal ConfigEntry<bool> OrientedBounds { get; }
+
+    /// <summary>Camera travel in metres beyond which a query result may only reveal, not create new hides (<c>Visibility/MotionToleranceMetres</c>, 0.01 to 10). Live.</summary>
     internal ConfigEntry<float> MotionDistance { get; }
+
+    /// <summary>Camera turn in degrees beyond which a query result may only reveal, not create new hides (<c>Visibility/MotionToleranceDegrees</c>, 0.1 to 45). Live.</summary>
     internal ConfigEntry<float> MotionAngle { get; }
+
+    /// <summary>Age in frames beyond which a result cannot create new hides (<c>Visibility/MaxResultAgeFrames</c>, 1 to 12, advanced). Live.</summary>
     internal ConfigEntry<int> MaxAge { get; }
+
+    /// <summary>Near-zone radius in metres around the camera inside which objects stay drawn instead of Hi-Z hidden (<c>Near zone/DistanceMetres</c>, 0 to 15); 0 disables the near zone. Live.</summary>
     internal ConfigEntry<float> NearZoneDistance { get; }
+
+    /// <summary>Horizontal widening of the near zone in degrees beyond each side of the view (<c>Near zone/SidePaddingDegrees</c>, 5 to 25); no effect while <see cref="NearZoneDistance"/> is 0. Live.</summary>
     internal ConfigEntry<float> NearZoneSidePadding { get; }
+
+    /// <summary>How far below the camera's eye height the near zone reaches in metres (<c>Near zone/BandBelowEyeMetres</c>, 0 to 5); no effect while <see cref="NearZoneDistance"/> is 0. Live.</summary>
     internal ConfigEntry<float> NearZoneBandBelow { get; }
+
+    /// <summary>How far above the camera's eye height the near zone reaches in metres (<c>Near zone/BandAboveEyeMetres</c>, 0 to 5); no effect while <see cref="NearZoneDistance"/> is 0. Live.</summary>
     internal ConfigEntry<float> NearZoneBandAbove { get; }
+
+    /// <summary>View depth in metres closer than which geometry in the centred screen box is ignored as an occluder (<c>Near occluders/IgnoreDepthMetres</c>, 0 to 1.5); 0 disables the near-occluder ignore. Live.</summary>
     internal ConfigEntry<float> NearIgnoreDepth { get; }
+
+    /// <summary>Width of the centred screen box as a percentage of the screen width (<c>Near occluders/IgnoreWidthPercent</c>, 0 to 100); no effect while <see cref="NearIgnoreDepth"/> is 0. Live.</summary>
     internal ConfigEntry<float> NearIgnoreWidth { get; }
+
+    /// <summary>Height of the centred screen box as a percentage of the screen height (<c>Near occluders/IgnoreHeightPercent</c>, 0 to 100); no effect while <see cref="NearIgnoreDepth"/> is 0. Live.</summary>
     internal ConfigEntry<float> NearIgnoreHeight { get; }
+
+    /// <summary>
+    /// Ignores actors (own weapon and arms, bots, other players) as occluders and never lets them reveal hidden geometry, using the game's character and hands stencil
+    /// (<c>Near occluders/IgnoreActors</c>); no effect if the stencil pass is unavailable. Live.
+    /// </summary>
     internal ConfigEntry<bool> IgnoreActors { get; }
+
+    #endregion
+
+    #region Performance settings
+
+    /// <summary>
+    /// Disables the LODGroup once every renderer of a group has stayed hidden for 0.75 s (<c>Experiments/DisableHiddenLodGroups</c>); a reveal re-enables it first,
+    /// immediately. Groups with shadow-only members, members outside Hi-Z ownership and Perfect Culling static cell groups are skipped. Applies when Hi-Z starts.
+    /// </summary>
     internal ConfigEntry<bool> DisableHiddenLodGroups { get; }
+
+    /// <summary>Slowly hides static objects behind the camera without an occlusion proof (<c>Experiments/OffscreenBehindHides</c>); never applies to owned, dynamic, loot, door or window renderers. Live: turning it off reveals everything it hid at once.</summary>
     internal ConfigEntry<bool> OffscreenBehindHides { get; }
+
+    /// <summary>Upper limit of behind hides applied per frame (<c>Experiments/OffscreenBehindHidesPerFrame</c>, 1 to 512, advanced; default <see cref="SettingDefaults.OffscreenBehindHidesPerFrame"/>); reveals are never limited. Live.</summary>
     internal ConfigEntry<int> OffscreenBehindHidesPerFrame { get; }
+
+    /// <summary>Keep-clear radius in metres: objects whose nearest point is closer are never newly hidden by the behind hides (<c>Experiments/OffscreenBehindMinDistanceMetres</c>, 0 to 500, advanced; default <see cref="SettingDefaults.OffscreenBehindMinDistanceMetres"/>); 0 removes the radius. Gates only new hides. Live.</summary>
     internal ConfigEntry<float> OffscreenBehindMinDistanceMetres { get; }
+
+    /// <summary>Hides actually applied per frame (<c>Suppression/MaxNewHidesPerFrame</c>, 1 to 4096, advanced; default <see cref="SettingDefaults.MaxNewHidesPerFrame"/>); reveals are immediate and uncapped. Live.</summary>
     internal ConfigEntry<int> HideBudget { get; }
+
+    /// <summary>Pending-hide queue entries examined per frame whether or not they end in a hide (<c>Suppression/MaxHideQueueVisitsPerFrame</c>, 256 to 4096, advanced; default <see cref="SettingDefaults.MaxHideQueueVisitsPerFrame"/>); never below the effective new-hide budget. Live.</summary>
     internal ConfigEntry<int> HideQueueVisitBudget { get; }
+
+    /// <summary>Seconds the raised new-hide budget lasts after Hi-Z switches on at raid start, mid-raid enable or rebuild (<c>Suppression/StartupHideWarmupSeconds</c>, 0 to 30, advanced); 0 disables. Live.</summary>
     internal ConfigEntry<float> StartupHideWarmupSeconds { get; }
+
+    /// <summary>New-hide budget used during the startup warm-up window; the effective budget is the larger of this and <see cref="HideBudget"/> (<c>Suppression/StartupMaxNewHidesPerFrame</c>, 1 to 4096, advanced; default <see cref="SettingDefaults.StartupMaxNewHidesPerFrame"/>). Live.</summary>
     internal ConfigEntry<int> StartupMaxNewHidesPerFrame { get; }
+
+    /// <summary>Checks per frame for objects re-enabled by the game's own visibility systems (<c>Suppression/MaxExternalStatusChecksPerFrame</c>, 0 to 256, advanced; default <see cref="SettingDefaults.MaxExternalStatusChecksPerFrame"/>). Live.</summary>
     internal ConfigEntry<int> MaxExternalStatusChecksPerFrame { get; }
+
+    /// <summary>Fallback checks per frame for objects without recognized lifecycle tracking, including held objects (<c>Suppression/MaxUnownedDynamicRefreshesPerFrame</c>, 1 to 4096, advanced; default <see cref="SettingDefaults.MaxUnownedDynamicRefreshesPerFrame"/>). Live.</summary>
     internal ConfigEntry<int> MaxUnownedDynamicRefreshesPerFrame { get; }
+
+    /// <summary>Shared background audit time per frame in milliseconds (<c>Suppression/MaxDynamicAuditMilliseconds</c>, 0.01 to 2, advanced; default <see cref="SettingDefaults.MaxDynamicAuditMilliseconds"/>); a single check can finish after the limit. Live.</summary>
     internal ConfigEntry<float> MaxDynamicAuditMilliseconds { get; }
+
+    /// <summary>Spreads recovery checks for unsupported visible physics or animated objects across a sweep and pause instead of frequent fallback checks (<c>Suppression/SlowUnsupportedRecovery</c>, advanced; default <see cref="SettingDefaults.SlowUnsupportedRecovery"/>); never enables culling of unsupported objects. Applies when Hi-Z starts.</summary>
     internal ConfigEntry<bool> SlowUnsupportedRecovery { get; }
+
+    /// <summary>Minimum duration in seconds of an unsupported-object recovery sweep (<c>Suppression/ColdRecoverySweepSeconds</c>, 0.1 to 300, advanced; default <see cref="SettingDefaults.ColdRecoverySweepSeconds"/>). Applies when Hi-Z starts.</summary>
     internal ConfigEntry<float> ColdRecoverySweepSeconds { get; }
+
+    /// <summary>Pause in seconds after a recovery sweep finishes (<c>Suppression/ColdRecoveryPauseSeconds</c>, 0 to 300, advanced; default <see cref="SettingDefaults.ColdRecoveryPauseSeconds"/>); 0 starts the next paced sweep without a pause or catch-up burst. Applies when Hi-Z starts.</summary>
     internal ConfigEntry<float> ColdRecoveryPauseSeconds { get; }
+
+    /// <summary>Extra fixed renderer slots reserved for objects that appear or change membership later (<c>Eligibility/DynamicRendererReserve</c>, 256 to 32768, advanced); new objects stay visible when capacity runs out. Applies when Hi-Z starts.</summary>
     internal ConfigEntry<int> DynamicReserve { get; }
+
+    #endregion
+
+    #region Debug settings
+
+    /// <summary>Enables extra rate-limited diagnostic log lines (<c>Debug/Logging</c>, advanced); errors and warnings are always logged. Live.</summary>
     internal ConfigEntry<bool> DebugLogging { get; }
+
+    /// <summary>
+    /// Keeps research-managed geometry visible while queries continue, for comparison and debugging (<c>Controls/KeepAllResearchGeometryVisible</c>, advanced). Debug-only:
+    /// the saved value is discarded and reset to false in the constructor at every plugin start, so a left-over "on" never disables culling in the next session. Live.
+    /// </summary>
     internal ConfigEntry<bool> KeepAllResearchGeometryVisible { get; }
+
+    /// <summary>Mirrors the depth rows used for projected object tests, a diagnostic override rather than the game's DLSS output flip (<c>Visibility/FlipDepthYForTesting</c>, advanced). A change restores hidden objects and discards old results, including frozen ones. Live.</summary>
     internal ConfigEntry<bool> FlipDepthY { get; }
+
+    /// <summary>Depth separation used by occlusion tests (<c>Visibility/DepthBias</c>, 0 to 0.01, advanced). Live.</summary>
     internal ConfigEntry<float> DepthBias { get; }
+
+    /// <summary>Cap in view-depth metres on the required occlusion separation (<c>Visibility/DepthBiasMaxMetres</c>, 0 to 10, advanced); 0 disables the cap and restores the exact legacy <see cref="DepthBias"/> comparison. Applies when Hi-Z starts.</summary>
     internal ConfigEntry<float> DepthBiasMaxMetres { get; }
+
+    /// <summary>Measures Hi-Z GPU work with D3D11 timestamp ranges (<c>Instrumentation/GpuTimestamps</c>, advanced); plugin ranges, not whole-frame savings. Applies when Hi-Z starts.</summary>
     internal ConfigEntry<bool> GpuTimers { get; }
+
+    /// <summary>Duration in seconds of each A/D benchmark arm after its target mode becomes active (<c>Instrumentation/MatchedArmSeconds</c>, 10 to 600, advanced). Applies when the next matched run starts.</summary>
     internal ConfigEntry<int> MatchedArmSeconds { get; }
+
+    /// <summary>Seconds at the start of each matched arm flagged as warm-up, clamped to the arm duration (<c>Instrumentation/MatchedWarmupSeconds</c>, 0 to 120, advanced). Applies when the next matched run starts.</summary>
     internal ConfigEntry<int> MatchedWarmupSeconds { get; }
+
+    /// <summary>Number of A,D,D,A blocks in a matched benchmark (<c>Instrumentation/MatchedRepeats</c>, 1 to 10, advanced). Applies when the next matched run starts.</summary>
     internal ConfigEntry<int> MatchedRepeats { get; }
+
+    #endregion
+
     private readonly ConfigEntry<bool> _nativeMeasure;
     private readonly ConfigEntry<bool> _nativeLog;
     private readonly ConfigEntry<bool> _nativeMirror;
     private readonly ConfigEntry<bool> _nativeValidate;
 
-    // Drawers may be null (fixtures bind a plain ConfigFile without a menu).
+    #region Binding helpers
+
+    /// <summary>Binds every setting on <paramref name="config"/>. Has no side effects beyond the <see cref="ConfigFile"/>.</summary>
+    /// <param name="config">The config file to bind; fixtures pass a plain one.</param>
+    /// <param name="drawStatus">Drawer of the <c>Controls/Status</c> entry; may be null (fixtures bind without a menu).</param>
+    /// <param name="drawActions">Drawer of the <c>Controls/Actions</c> entry; may be null (fixtures bind without a menu).</param>
+    /// <returns>The bound settings.</returns>
     internal static PluginSettings Bind(ConfigFile config, Action<ConfigEntryBase> drawStatus, Action<ConfigEntryBase> drawActions)
-        => new PluginSettings(config, drawStatus, drawActions);
+        => new(config, drawStatus, drawActions);
 
     // Display metadata only: persisted sections and keys intentionally retain their original names.
     private static ConfigDescription SettingDescription(
@@ -170,6 +383,8 @@ internal sealed class PluginSettings
             config.SaveOnConfigSet = saveOnSet;
         }
     }
+
+    #endregion
 
     private PluginSettings(ConfigFile config, Action<ConfigEntryBase> drawStatus, Action<ConfigEntryBase> drawActions)
     {
@@ -982,8 +1197,13 @@ internal sealed class PluginSettings
         _nativeValidate = nativeValidate;
     }
 
-    // The native CullingManager toggles stay out of the property surface (ConfigDump lists every ConfigEntry<> property, and
-    // its output is persisted). Plugin.Awake calls this once after binding; it applies the values now and on every change.
+    #region Native CullingManager configuration
+
+    /// <summary>
+    /// Applies the four native CullingManager toggles (measure, log, state mirror, validate) to <see cref="NativeCullingManager"/> now and again on every change
+    /// of any of them. Called once by <c>Plugin.Awake</c> after binding. The toggles stay out of the property surface because <c>ConfigDump</c> lists every
+    /// <c>ConfigEntry&lt;&gt;</c> property and its output is persisted.
+    /// </summary>
     internal void ConfigureNativeCullingManager()
     {
         EventHandler configure = (_, __) => NativeCullingManager.Configure(_nativeMeasure.Value, _nativeLog.Value, _nativeMirror.Value, _nativeValidate.Value);
@@ -991,4 +1211,6 @@ internal sealed class PluginSettings
         foreach (var setting in new[] { _nativeMeasure, _nativeLog, _nativeMirror, _nativeValidate })
             setting.SettingChanged += configure;
     }
+
+    #endregion
 }

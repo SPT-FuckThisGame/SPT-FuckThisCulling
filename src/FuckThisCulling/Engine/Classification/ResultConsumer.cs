@@ -289,7 +289,7 @@ internal sealed class ResultConsumer
     /// </summary>
     /// <param name="reason">The stale reason; empty when the result is current.</param>
     internal static bool IncrementalPoseReason(string reason) =>
-        reason == "translation/cut" || reason == "rotation/cut" || reason == "projection" || reason == "projection jitter" || reason == "age";
+        reason is "translation/cut" or "rotation/cut" or "projection" or "projection jitter" or "age";
 
     /// <summary>
     /// Compares the retained packet's source with the current camera. Records the source deltas for the benchmark and returns the first reason the
@@ -354,7 +354,10 @@ internal sealed class ResultConsumer
                     _stats.CountIncrementalPose();
             }
             else
+            {
                 _stats.CountAccepted();
+            }
+
             _lastConsumed = token;
         }
         return Outcome.Decode;

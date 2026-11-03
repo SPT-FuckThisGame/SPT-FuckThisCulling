@@ -250,9 +250,13 @@ internal sealed class PreparedHandoff
         _boxes.Capture(QueryBoxes.CoverageCapture.Capture(_settings, _host.Mode, _seams.Preparing(), _pipeline.DetailDisplaySize()));
         _lifecycle.CaptureNativeGlass();
         if (!prepared && (_seams.Preparing() || _host.Mode == TestMode.D) && _settings.CullLoot.Value)
+        {
             foreach (var loot in Resources.FindObjectsOfTypeAll<LootItem>())
+            {
                 if (PcGeometryGate.SceneObject(loot) && loot.gameObject.activeInHierarchy && loot.GetComponentInParent<EFT.Player>(true) == null)
                     _seams.Walk(loot.transform, false);
+            }
+        }
         // Match the original static-before-dynamic ordering without sorting,
         // allocating a second registry or making an unbudgeted bulk copy.
         int left = 0;
@@ -260,9 +264,13 @@ internal sealed class PreparedHandoff
         while (left < right)
         {
             if (!_registry.IsDynamic(left))
+            {
                 left++;
+            }
             else if (_registry.IsDynamic(right))
+            {
                 right--;
+            }
             else
             {
                 _registry.Swap(left, right);
@@ -390,11 +398,13 @@ internal sealed class PreparedHandoff
             }
         }
         else
+        {
             for (int i = 0; i < _registry.Count; i++)
             {
                 _lifecycle.ReconcileSeedEntry(i);
                 yield return null;
             }
+        }
     }
 
     /// <summary>
@@ -465,9 +475,11 @@ internal sealed class PreparedHandoff
 
     #region Shadow policy glue
 
-    // Engine-side glue of the shadow policy; the state and the shadow renderer writes live in ShadowProxyController. What stays here reads engine state the
-    // controller must not reference (the preparation flags and the camera mask).
     /// <summary>Hands a discovered shadows-only renderer to the shadow policy as a sibling proxy candidate; only the initial map walk adopts them.</summary>
+    /// <remarks>
+    /// The shadow policy's engine-side glue: the state and the shadow renderer writes live in <see cref="ShadowProxyController"/>. What stays in this region reads engine
+    /// state the controller must not reference (the preparation flags and the camera mask).
+    /// </remarks>
     /// <param name="renderer">The shadows-only renderer.</param>
     internal void CollectSiblingShadowProxy(MeshRenderer renderer)
     {

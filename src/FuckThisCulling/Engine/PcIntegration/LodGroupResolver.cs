@@ -15,11 +15,13 @@ internal sealed class LodGroupResolver
     private readonly GateHoldTable _gateHolds;
     private readonly LodMembership _membership;
     private readonly LodGroupSwitch _switch;
-    private readonly Dictionary<LODGroup, DisabledLodGroup> _groups = new Dictionary<LODGroup, DisabledLodGroup>();
-    private readonly HashSet<Renderer> _scratchRenderers = new HashSet<Renderer>();
-    private readonly List<int> _scratchMembers = new List<int>();
-    private readonly List<ShadowLodState> _scratchShadowMembers = new List<ShadowLodState>();
-    private readonly List<DisabledLodGroup> _forget = new List<DisabledLodGroup>();
+    private readonly Dictionary<LODGroup, DisabledLodGroup> _groups = [];
+    private readonly HashSet<Renderer> _scratchRenderers = [];
+    private readonly List<int> _scratchMembers = [];
+    private readonly List<ShadowLodState> _scratchShadowMembers = [];
+    private readonly List<DisabledLodGroup> _forget = [];
+
+    #region Construction and tracking
 
     /// <summary>
     /// Creates a resolver with no tracked group.
@@ -54,12 +56,14 @@ internal sealed class LodGroupResolver
         _scratchShadowMembers.Clear();
     }
 
+    #endregion
+
     #region Resolution
 
-    // First hidden member of a group (engine hide or gate hide): resolves the group and its membership. Callers treat a null or
-    // ineligible slot group afterwards as "nothing to count" (no LODGroup, PC static-cell group, unregistered or duplicate member).
     /// <summary>
-    /// Resolves the slot's group and, for a group not yet tracked, its membership and already hidden member counts.
+    /// Resolves the slot's group, on the first hidden member of a group (engine hide or gate hide), and, for a group not yet tracked, its membership and
+    /// already hidden member counts. Callers treat a null or ineligible slot group afterwards as "nothing to count" (no LODGroup, PC static-cell group,
+    /// unregistered or duplicate member).
     /// </summary>
     /// <param name="index">The slot; marked resolved.</param>
     internal void Resolve(int index)
@@ -102,7 +106,7 @@ internal sealed class LodGroupResolver
                         continue;
                     if (renderer == r)
                         containsSelf = true;
-                    if (!(renderer is MeshRenderer mesh) || !_registry.TryGetSlot(mesh, out int memberIndex))
+                    if (renderer is not MeshRenderer mesh || !_registry.TryGetSlot(mesh, out int memberIndex))
                     {
                         var shadow = _membership.ShadowState(renderer);
                         if (shadow == null || shadow.renderer == null)
@@ -151,8 +155,11 @@ internal sealed class LodGroupResolver
         if (g.ineligible)
             return;
         for (int member = 0; member < g.members.Length; member++)
+        {
             if (g.members[member] == index)
                 return;
+        }
+
         _switch.Invalidate(g, "self-missing");
     }
 
@@ -168,8 +175,11 @@ internal sealed class LodGroupResolver
     {
         _forget.Clear();
         foreach (var g in _groups.Values)
+        {
             if (g.shadowMembers.Length != 0 || g.ineligibleReason == "unmanaged-member")
                 _forget.Add(g);
+        }
+
         foreach (var g in _forget)
             Forget(g);
         _forget.Clear();
@@ -190,8 +200,11 @@ internal sealed class LodGroupResolver
                 _membership.ClearSlot(index);
         }
         for (int member = 0; member < g.shadowMembers.Length; member++)
+        {
             if (g.shadowMembers[member].lodGroup == g)
                 g.shadowMembers[member].lodGroup = null;
+        }
+
         _groups.Remove(g.group);
         TrackedGroupCount--;
         _switch.MarkForgotten(g);

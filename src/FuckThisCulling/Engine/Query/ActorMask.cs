@@ -12,6 +12,7 @@ namespace FuckThisCulling.Engine;
 /// </summary>
 internal sealed class ActorMask
 {
+    /// <summary>The mask currently bound: none (disabled, depth only), the own stencil pass, or FuckTheseFX's shared read-only mask.</summary>
     private enum ActorMaskSource { None, Own, FuckTheseFX }
 
     private readonly PluginSettings _settings;
@@ -38,8 +39,9 @@ internal sealed class ActorMask
 
     #region Diagnostics
 
-    // Diagnostics: the mask the last masked query bound (own pass or FuckTheseFX's, read-only); null while disabled. An Editor snippet may dump it; no runtime readback.
-    /// <summary>The mask the last masked query bound; null while the feature is disabled.</summary>
+    /// <summary>
+    /// The mask the last masked query bound (own pass or FuckTheseFX's, read-only); null while the feature is disabled. An Editor snippet may dump it; no runtime readback.
+    /// </summary>
     internal RenderTexture ActorMaskTexture => _boundActorMask;
 
     /// <summary>"FuckTheseFX", "own" or "none".</summary>
@@ -49,9 +51,11 @@ internal sealed class ActorMask
 
     #region Binding
 
-    // Shader scalars and kernel textures are global to the compute shader, so every dispatch set binds both: IgnoreActors 0 plus the built-in black texture (never read at 0) disables the feature.
-    // ActorChain 0 is part of the disabled binding: the optic pyramid, optic merge and every unmasked build read and write plain depths.
-    /// <summary>Binds the disabled mask (IgnoreActors 0, ActorChain 0, black texture) to a kernel.</summary>
+    /// <summary>
+    /// Binds the disabled mask (IgnoreActors 0, ActorChain 0, black texture) to a kernel. Shader scalars and kernel textures are global to the compute shader,
+    /// so every dispatch set binds both: IgnoreActors 0 plus the built-in black texture (never read at 0) disables the feature.
+    /// ActorChain 0 is part of the disabled binding: the optic pyramid, optic merge and every unmasked build read and write plain depths.
+    /// </summary>
     internal static void BindNoActorMask(CommandBuffer cb, ComputeShader shader, int kernel)
     {
         cb.SetComputeIntParam(shader, ShaderIds.IgnoreActorsId, 0);
@@ -59,8 +63,10 @@ internal sealed class ActorMask
         cb.SetComputeTextureParam(shader, kernel, ShaderIds.ActorMaskId, Texture2D.blackTexture);
     }
 
-    // Records the mask pass (own source only) before the level-0 copy and binds the mask to the copy and query kernels. A build with a mask writes the actor-flagged pyramid (ActorChain=1).
-    /// <summary>Acquires the mask for this build, records the own stencil pass when needed, and binds the mask (or the disabled state) to both kernels.</summary>
+    /// <summary>
+    /// Acquires the mask for this build, records the own stencil pass when needed (own source only, before the level-0 copy), and binds the mask (or the
+    /// disabled state) to both kernels. A build with a mask writes the actor-flagged pyramid (ActorChain=1).
+    /// </summary>
     /// <param name="cb">Command buffer being recorded; the pass is appended to it before the caller's level-0 copy.</param>
     /// <param name="shader">The Hi-Z compute shader.</param>
     /// <param name="camera">The gameplay camera, the FuckTheseFX bridge's lookup key.</param>
@@ -72,7 +78,9 @@ internal sealed class ActorMask
     {
         RenderTexture texture = null;
         if (_host.Mode == TestMode.D && _settings.IgnoreActors.Value && !_actorMaskUnavailable)
+        {
             texture = AcquireActorMask(cb, camera, width, height);
+        }
         else
         {
             ReleaseOwnActorMask();
@@ -98,8 +106,7 @@ internal sealed class ActorMask
 
     private RenderTexture AcquireActorMask(CommandBuffer cb, Camera camera, int width, int height)
     {
-        if (_ftfxActorMask == null)
-            _ftfxActorMask = new FtfxActorMask(camera);
+        _ftfxActorMask ??= new FtfxActorMask(camera);
         var shared = _ftfxActorMask.Acquire(width, height);
         if (shared != null)
         {
@@ -192,8 +199,10 @@ internal sealed class ActorMask
 
     #region Lifetime
 
-    // A replaced camera has a new size and a new FuckTheseFX effect: drop the own target (lazily reallocated at the new size) and the cached bridge.
-    /// <summary>Drops the own target and the cached FuckTheseFX bridge after the gameplay camera was replaced.</summary>
+    /// <summary>
+    /// Drops the own target and the cached FuckTheseFX bridge after the gameplay camera was replaced: the new camera has a new size and a new FuckTheseFX
+    /// effect. The own target is lazily reallocated at the new size.
+    /// </summary>
     internal void ResetActorMaskForCamera()
     {
         ReleaseOwnActorMask();

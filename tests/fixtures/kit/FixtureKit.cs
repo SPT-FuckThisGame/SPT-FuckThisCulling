@@ -30,7 +30,7 @@
 // - Settings and host:
 //   * KitSettings returns a PluginSettings bound by PluginSettings.Bind(new ConfigFile(...), null, null): real defaults, no drawers, no
 //     side effects. Overrides address entries by PluginSettings property name (legacy Plugin private names are not accepted).
-//   * KitHost returns a TestHost (the fixture IEngineHost in Engine/IEngineHost.cs). engineLive becomes its EngineLiveProbe and is
+//   * KitHost returns a TestHost (the fixture IEngineHost in Engine/TestHost.cs). engineLive becomes its EngineLiveProbe and is
 //     re-evaluated on every EngineLive read. Mode/DebugVisible are plain settable properties; Report* calls are recorded on it.
 //   * KitEngine constructs a real VisibilityEngine through its production constructor (host, settings, a null actor-mask shader resolver, a fixture camera, no compute shader, gate). The engine
 //     builds _core, the OpticView, the QueryPipeline, the consume entry and the handoff steps itself and binds the gate's hold observer (KitBindGateObserver rebinds it). The fixture camera only

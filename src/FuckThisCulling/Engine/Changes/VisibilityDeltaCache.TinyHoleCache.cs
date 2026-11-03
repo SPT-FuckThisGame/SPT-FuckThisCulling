@@ -8,10 +8,21 @@ internal sealed partial class VisibilityDeltaCache
     // visibility. Bit31 is unused by lanes and marks sparse reset membership.
     private const uint TinyTouched = 0x80000000u;
     private int[] _tinyTouchedWords;
-    // Lanes whose reason-33 claim was contradicted; the engine publishes this as TinyHoleHeldVisible.
+
+    /// <summary>
+    /// The number of lanes whose reason-33 claim was contradicted by visibility and are held visible; the engine publishes it as TinyHoleHeldVisible.
+    /// Kept in step with the per-lane history and zeroed by <see cref="ResetTinyHoleHistory"/>.
+    /// </summary>
     internal int tinyHeld;
     private int _tinyTouchedCount;
     private bool _tinyHoleFiltering;
+
+    /// <summary>
+    /// Turns the held-visible filter on or off. While on, a lane whose reason-33 (approximate tiny hole) claim visibility has contradicted is held visible
+    /// instead of occluded until definite occlusion, a guard or an outside result resets its history. Any change resets the history with a revisit, so held
+    /// lanes re-report their unfiltered state; the touched-word list is allocated on first enable. Does nothing when the value is unchanged.
+    /// </summary>
+    /// <param name="enabled">Whether the filter is on.</param>
     internal void SetTinyHoleFiltering(bool enabled)
     {
         if (enabled == _tinyHoleFiltering)
@@ -30,6 +41,11 @@ internal sealed partial class VisibilityDeltaCache
             tinyHeld--;
         metadata.Tiny &= ~(bit * 3u);
     }
+
+    /// <summary>
+    /// Clears the tiny-hole history of every touched word and zeroes <see cref="tinyHeld"/>.
+    /// </summary>
+    /// <param name="revisit">Whether lanes that were held visible are forced to be re-reported with their unfiltered state; the cache reset and prime paths pass false.</param>
     internal void ResetTinyHoleHistory(bool revisit = true)
     {
         for (int n = 0; n < _tinyTouchedCount; n++)
@@ -74,9 +90,14 @@ internal sealed partial class VisibilityDeltaCache
                     current &= ~(bit * 3u);
             }
             else if (state == 0 && VisibleReason.IsVisible(reason) && history != 0)
+            {
                 history = 2;
+            }
             else
+            {
                 history = 0; // Definite depth occlusion, guards and outside reset this policy.
+            }
+
             next = (next & ~(bit * 3u)) | (history << shift);
         }
         tinyHeld += CountLanes((next >> 1) & LaneMask) - CountLanes((old >> 1) & LaneMask);

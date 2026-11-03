@@ -51,12 +51,14 @@ internal sealed class PcSnapshotCapture
                 saved.CaptureLight(light);
             yield return null;
             if (SceneObject(light) && light._componentsToTurnOff != null)
+            {
                 foreach (var component in light._componentsToTurnOff)
                 {
                     if (component is Renderer renderer)
                         saved.CaptureBaseline(renderer);
                     yield return null;
                 }
+            }
         }
     }
 

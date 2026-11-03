@@ -16,6 +16,8 @@ internal sealed class LodGroupCensus
     private readonly LodMembership _membership;
     private readonly LodGroupResolver _resolver;
 
+    #region Construction
+
     /// <summary>
     /// Creates the census view.
     /// </summary>
@@ -34,6 +36,10 @@ internal sealed class LodGroupCensus
         _resolver = resolver;
         _disableLods = disableLods;
     }
+
+    #endregion
+
+    #region Classification
 
     /// <summary>
     /// Census only (read-only): why this member cannot count as non-drawing. "ok-*" members qualify.
@@ -63,7 +69,7 @@ internal sealed class LodGroupCensus
         bool shadowsOnly = r.shadowCastingMode == UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly;
         if (!r.gameObject.activeInHierarchy)
             return shadowsOnly ? "unregistered-inactive-shadowsonly" : "unregistered-inactive";
-        if (!(r is MeshRenderer))
+        if (r is not MeshRenderer)
             return "unregistered-unsupported-type";
         if (shadowsOnly)
             return "unregistered-shadowsonly";
@@ -123,8 +129,11 @@ internal sealed class LodGroupCensus
                     return "uncounted:" + CensusMember(_registry.Renderer(index));
             }
             for (int member = 0; member < g.shadowMembers.Length; member++)
+            {
                 if (!g.shadowMembers[member].suppressed)
                     return "uncounted:shadow-not-suppressed";
+            }
+
             return "count-mismatch";
         }
         for (int member = 0; member < g.members.Length; member++)
@@ -136,12 +145,17 @@ internal sealed class LodGroupCensus
                 return "not-hidden:" + CensusMember(_registry.Renderer(index));
         }
         for (int member = 0; member < g.shadowMembers.Length; member++)
+        {
             if (!LodMembership.ShadowMemberHidden(g.shadowMembers[member]))
                 return "not-hidden:" + CensusMember(g.shadowMembers[member].renderer);
+        }
+
         if (applyBlocked)
             return "apply-guard";
         if (!g.queued || g.hiddenSince < 0f)
             return "complete-not-queued";
         return Time.realtimeSinceStartup - g.hiddenSince < DisabledLodController.DwellSeconds ? "dwell-pending" : "apply-pending(budget/queue)";
     }
+
+    #endregion
 }

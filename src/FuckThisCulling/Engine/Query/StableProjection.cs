@@ -16,10 +16,11 @@ internal static class StableProjection
         return new Vector4(-gpuProjection.m22, gpuProjection.m23, -gpuProjection.m32, gpuProjection.m33);
     }
 
-    // The existing shader expands its raster footprint by two full-resolution
-    // pixels. Use a stable footprint only when jitter is within one pixel and
-    // all other projection terms match, retaining coverage of jittered depth.
-    /// <summary>Returns the rendered projection with the sub-pixel x/y jitter replaced by the stable projection's, or the rendered projection when anything else differs.</summary>
+    /// <summary>
+    /// Returns the rendered projection with the sub-pixel x/y jitter replaced by the stable projection's, or the rendered projection when anything else differs.
+    /// The existing shader expands its raster footprint by two full-resolution pixels, so a stable footprint is used only when jitter is within one pixel and
+    /// all other projection terms match, retaining coverage of jittered depth.
+    /// </summary>
     internal static Matrix4x4 StableQueryProjection(Matrix4x4 rendered, Matrix4x4 stable, int width, int height)
     {
         if (width <= 0 || height <= 0)

@@ -14,9 +14,13 @@ namespace FuckThisCulling.Engine;
 /// </remarks>
 internal sealed class HandoffReconciler
 {
+    /// <summary>The per-slot handoff flags.</summary>
     private struct Handoff
     {
+        /// <summary>True once a late preparation or handoff addition contributed the slot's initial box count; reconciliation then replaces that contribution.</summary>
         internal bool seeded;
+
+        /// <summary>True while the slot sits in the dirty journal and has not been reconciled since.</summary>
         internal bool dirty;
     }
 
@@ -29,7 +33,7 @@ internal sealed class HandoffReconciler
     private readonly RendererSuppression _suppression;
     private Handoff[] _handoff;
     // Slots the handoff must re-reconcile, in journal order. A slot reused after queuing is skipped by its fresh dirty flag.
-    private readonly Queue<int> _handoffDirty = new Queue<int>();
+    private readonly Queue<int> _handoffDirty = new();
 
     /// <summary>Creates the reconciler over the lifecycle that owns it, with no per-slot storage; <see cref="Allocate"/> sizes the flags.</summary>
     /// <param name="owner">The owning lifecycle.</param>
@@ -50,6 +54,8 @@ internal sealed class HandoffReconciler
         _pcFollow = pcFollow;
         _suppression = suppression;
     }
+
+    #region Dirty journal
 
     /// <summary>The number of slots in the dirty journal (including entries a later reuse made stale).</summary>
     internal int DirtyCount => _handoffDirty.Count;
@@ -83,6 +89,10 @@ internal sealed class HandoffReconciler
         if (_handoff[index].dirty)
             ReconcileSeedEntry(index);
     }
+
+    #endregion
+
+    #region Seed reconcile
 
     /// <summary>
     /// Reconciles the slot with the PC gate's seed at the handoff: revokes a previous seeding, re-reads its geometry and owners, rebuilds its box and
@@ -154,4 +164,6 @@ internal sealed class HandoffReconciler
         _auditLanes.Sync(i);
         _handoff[i].seeded = true;
     }
+
+    #endregion
 }

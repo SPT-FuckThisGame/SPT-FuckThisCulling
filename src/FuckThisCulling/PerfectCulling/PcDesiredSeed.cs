@@ -15,8 +15,8 @@ namespace FuckThisCulling.PerfectCulling;
 internal sealed class PcDesiredSeed
 {
     private readonly PcGeometryGate _gate;
-    private readonly Dictionary<Renderer, bool> _desiredVisibility = new Dictionary<Renderer, bool>();
-    private readonly HashSet<Renderer> _seedSharedMixed = new HashSet<Renderer>();
+    private readonly Dictionary<Renderer, bool> _desiredVisibility = [];
+    private readonly HashSet<Renderer> _seedSharedMixed = [];
     private Camera _decodeCamera;
     private double _seedWaitStart = double.NaN;
     private double _seedWaited;
@@ -69,18 +69,23 @@ internal sealed class PcDesiredSeed
         if (!ReferenceEquals(camera, _decodeCamera))
             _seedFallback = "gameplay camera not active";
         if (ready && preparedComponents != null)
+        {
             foreach (var component in preparedComponents)
             {
                 if (!SceneObject(component) || !component.AllowAdaptiveGridMapping)
                     continue;
                 lock (preparedLayout.VisibilityLock.GetValue(component))
+                {
                     if (!PcDecodeObserver.GroupDecoded(component, preparedLayout.GroupCounterAccessor(component)))
                     {
                         ready = false;
                         _seedFallback = "cross-scene group has no matching completed decode";
                         break;
                     }
+                }
             }
+        }
+
         _desiredSeedRequested = ready;
         return SeedWaitDecision(ready, _seedWaited);
     }
@@ -160,11 +165,15 @@ internal sealed class PcDesiredSeed
         // Toggle consumes the live RuntimeGroupData prefix, not spare array capacity.
         var content = group.RuntimeGroupData;
         if (content != null)
+        {
             for (int i = 0; i < group.runtimeGroupDataSize; i++)
                 AddDesiredMembership(content[i].Renderer, visible, bakeGroup, source);
+        }
         else
-            foreach (var renderer in group.renderers ?? Array.Empty<Renderer>())
+        {
+            foreach (var renderer in group.renderers ?? [])
                 AddDesiredMembership(renderer, visible, bakeGroup, source);
+        }
     }
 
     /// <summary>Captures every source's desired visibility, or only the retained membership while the retained sources are being built.</summary>
@@ -180,7 +189,7 @@ internal sealed class PcDesiredSeed
             _seedSharedMixed.Clear();
             _seedGroupsVisible = _seedGroupsTotal = 0;
         }
-        foreach (var component in components ?? Array.Empty<PerfectCullingCrossSceneGroup>())
+        foreach (var component in components ?? [])
         {
             if (!SceneObject(component))
                 continue;
@@ -190,14 +199,16 @@ internal sealed class PcDesiredSeed
                 if (component.AllowAdaptiveGridMapping && (retained.BuildingSources || _useDesiredSeed) && !PcDecodeObserver.GroupDecoded(component, counter))
                 {
                     if (retained.BuildingSources)
+                    {
                         retained.MarkMembershipUndecoded();
+                    }
                     else
                     {
                         _useDesiredSeed = false;
                         _seedFallback = "cross-scene group has no matching completed decode";
                     }
                 }
-                foreach (var group in component.bakeGroups ?? Array.Empty<PerfectCullingBakeGroup>())
+                foreach (var group in component.bakeGroups ?? [])
                 {
                     if (group == null)
                         continue;
@@ -213,7 +224,7 @@ internal sealed class PcDesiredSeed
             }
         }
         // Switcher and static-cell sources can hide but never reveal what bake groups hide.
-        foreach (var switcher in switchers ?? Array.Empty<ScreenDistanceSwitcher>())
+        foreach (var switcher in switchers ?? [])
         {
             if (!SceneObject(switcher))
                 continue;
@@ -221,11 +232,17 @@ internal sealed class PcDesiredSeed
             {
                 // Runtime delegates address content groups which can live outside the switcher's
                 // hierarchy. BakedLodContent overrides this callback with a no-op.
-                foreach (var item in (IBakedLODDelegate[])layout.SwitcherDelegates.GetValue(switcher) ?? Array.Empty<IBakedLODDelegate>())
-                    if (item is PerfectCullingCrossSceneContent content && !(content is BakedLodContent) && content.RuntimeCullingGroup != null)
-                        foreach (var group in content._bakeGroups ?? Array.Empty<PerfectCullingBakeGroup>())
+                foreach (var item in (IBakedLODDelegate[])layout.SwitcherDelegates.GetValue(switcher) ?? [])
+                {
+                    if (item is PerfectCullingCrossSceneContent content && content is not BakedLodContent && content.RuntimeCullingGroup != null)
+                    {
+                        foreach (var group in content._bakeGroups ?? [])
+                        {
                             if (group != null)
                                 AddDesiredGroup(group, !switcher.IsAutocullVisible, false, new RetainedSource { Switcher = switcher });
+                        }
+                    }
+                }
             }
             else
             {
@@ -237,11 +254,19 @@ internal sealed class PcDesiredSeed
         // Content-switcher static entries carry eligibility independently of the bake-group queues.
         // A null native list_0 (before PrepareStaticContent and after Dispose) walks as empty; UpdateStaticObjects skips it too.
         foreach (var cell in PcLodGroupOwnership.StaticCellWalk.Open())
+        {
             foreach (var lodGroup in cell._lodGroups)
+            {
                 if (SceneObject(lodGroup))
+                {
                     foreach (var lod in lodGroup.GetLODs())
+                    {
                         foreach (var renderer in lod.renderers)
                             AddDesiredMembership(renderer, cell.IsAutocullVisible, false, new RetainedSource { Cell = cell });
+                    }
+                }
+            }
+        }
     }
 
     #endregion

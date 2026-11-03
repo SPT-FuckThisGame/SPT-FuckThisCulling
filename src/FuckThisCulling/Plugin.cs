@@ -7,10 +7,19 @@ using UnityEngine.SceneManagement;
 
 namespace FuckThisCulling;
 
+/// <summary>
+/// BepInEx entry point: binds the settings, builds the feature objects and wires them to Unity's update, GUI and scene callbacks.
+/// </summary>
+/// <remarks>
+/// Soft dependency on FuckTheseFX (<see cref="FtfxActorMask.PluginGuid"/>) for the actor mask interop. Every feature starts in its own <see cref="TryStart"/>,
+/// so a failing start leaves only that feature off. A defect in <c>Update</c> disables Hi-Z and restores vanilla through <c>HiZController.Fail</c>.
+/// Runs on Unity's main thread.
+/// </remarks>
 [BepInPlugin(PluginInfo.Guid, PluginInfo.Name, PluginInfo.Version)]
 [BepInDependency(FtfxActorMask.PluginGuid, BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class Plugin : BaseUnityPlugin
 {
+    /// <summary>Every config entry of the plugin, bound in <c>Awake</c>.</summary>
     internal PluginSettings Settings { get; private set; }
 
     private HiZController _controller;
@@ -22,6 +31,8 @@ public sealed class Plugin : BaseUnityPlugin
     private BundleAssets _assets;
     private StartupTimeline _timeline;
     private bool _shuttingDown;
+
+    #region Startup
 
     // An unsupported CullingManager layout is an expected outcome (Install has already marked it unsupported); anything else is a defect and reaches TryStart.
     private static void StartNativeCullingManager()
@@ -60,7 +71,12 @@ public sealed class Plugin : BaseUnityPlugin
             ". Toggle in BepInEx ConfigurationManager → " + PluginInfo.Name + " → 1. General → Enable HiZ culling.");
     }
 
-    // Runs one feature's start. A failure logs one error and leaves only that feature off; the plugin keeps running.
+    /// <summary>
+    /// Runs one feature's start. A failure logs one error and leaves only that feature off; the plugin keeps running.
+    /// </summary>
+    /// <param name="feature">Feature name used in the failure log line.</param>
+    /// <param name="start">The feature's start action.</param>
+    /// <returns>True when <paramref name="start"/> completed; false when it threw and the feature stays disabled.</returns>
     internal static bool TryStart(string feature, Action start)
     {
         try
@@ -74,6 +90,10 @@ public sealed class Plugin : BaseUnityPlugin
             return false;
         }
     }
+
+    #endregion
+
+    #region Unity callbacks
 
     private void Update()
     {
@@ -131,4 +151,6 @@ public sealed class Plugin : BaseUnityPlugin
         _controller.Reset("Plugin destroyed; vanilla Perfect Culling", false);
         _assets.UnloadOnDestroy();
     }
+
+    #endregion
 }

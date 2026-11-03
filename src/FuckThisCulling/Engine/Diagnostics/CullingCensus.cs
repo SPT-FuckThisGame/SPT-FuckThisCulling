@@ -117,8 +117,11 @@ internal sealed class CullingCensus
 
     #region Policy and hash
 
-    // Include every configuration value, plus AA policy; exclude changing jitter offsets.
-    // The AA policy comes from the gameplay camera the caller resolves (preparation camera, else the measurement camera).
+    /// <summary>
+    /// The census policy text: every configuration value, plus the AA policy; changing jitter offsets are excluded. Includes the mode and UI-only entries as provenance.
+    /// </summary>
+    /// <param name="settings">The plugin settings whose entries are dumped.</param>
+    /// <param name="gameplay">The gameplay camera the caller resolves (preparation camera, else the measurement camera); its AA policy is appended.</param>
     internal static string CensusPolicy(PluginSettings settings, Camera gameplay) => CensusPolicyText(settings, gameplay, false);
     private static string CensusPolicyText(PluginSettings settings, Camera gameplay, bool comparable)
     {
@@ -133,12 +136,16 @@ internal sealed class CullingCensus
         b.Append("cycle=").Append(JitterConfirmation.NativeCycleFrames()).Append(";confirm=").Append(JitterConfirmation.RequiredFor(settings)).Append(';').Append(CensusAaPolicy(gameplay));
         return b.ToString();
     }
+    /// <summary>The lowercase hex SHA-256 of the policy text without the mode and UI-only entries (<c>hiZSetting</c>, <c>Mode</c>, <c>Status</c>, <c>Actions</c>), which are provenance rather than matched rendering policy.</summary>
+    /// <param name="settings">The plugin settings whose entries are hashed.</param>
+    /// <param name="gameplay">The gameplay camera whose AA policy is hashed.</param>
     internal static string CensusConfigSha256(PluginSettings settings, Camera gameplay)
     {
         using (var hash = SHA256.Create())
             return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(CensusPolicyText(settings, gameplay, true)))).Replace("-", "").ToLowerInvariant();
     }
-    // Reuse the same native camera policy in A and D; an absent engine is not an AA policy.
+    /// <summary>The native camera AA policy text. The same policy is reused in A and D; an absent engine is not an AA policy.</summary>
+    /// <param name="camera">The camera whose AA components are dumped; null yields <c>camera unavailable</c>.</param>
     internal static string CensusAaPolicy(Camera camera)
     {
         if (camera == null)
@@ -149,7 +156,7 @@ internal sealed class CullingCensus
             if (component == null)
                 continue;
             string name = component.GetType().Name;
-            if (name != "SSAA" && name != "SSAAImpl" && name != "SSAAPropagator" && name != "PostProcessLayer")
+            if (name is not "SSAA" and not "SSAAImpl" and not "SSAAPropagator" and not "PostProcessLayer")
                 continue;
             text.Append(name).Append(':').Append(component.isActiveAndEnabled).Append(';');
             var impl = component.GetType().GetField("_impl", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(component);
@@ -199,7 +206,7 @@ internal sealed class CullingCensus
     {
         var w = vp.GetRow(3);
         var z = vp.GetRow(2);
-        return new[] { w + vp.GetRow(0), w - vp.GetRow(0), w + vp.GetRow(1), w - vp.GetRow(1), z, w - z };
+        return [w + vp.GetRow(0), w - vp.GetRow(0), w + vp.GetRow(1), w - vp.GetRow(1), z, w - z];
     }
     private static string CensusFrustum(Vector4[] planes, Bounds b)
     {
@@ -303,9 +310,13 @@ internal sealed class CullingCensus
             int active = -1;
             string fixedState = null;
             if (!group.enabled || !group.gameObject.activeInHierarchy)
+            {
                 fixedState = "lodgroup-disabled";
+            }
             else if (!Finite(tanHalf) || !(bias > 0))
+            {
                 fixedState = "lod-unavailable";
+            }
             else
             {
                 var scale = group.transform.lossyScale;
@@ -313,11 +324,13 @@ internal sealed class CullingCensus
                 float distance = Vector3.Distance(query.position, group.transform.TransformPoint(group.localReferencePoint)) / bias;
                 float height = distance > 0 ? size * .5f / (distance * tanHalf) : float.PositiveInfinity;
                 for (int i = 0; i < lods.Length; i++)
+                {
                     if (height >= lods[i].screenRelativeTransitionHeight)
                     {
                         active = Math.Min(Math.Max(i, minimum), lods.Length - 1);
                         break;
                     }
+                }
             }
             for (int i = 0; i < lods.Length; i++)
             {
@@ -378,15 +391,18 @@ internal sealed class CullingCensus
         {
             string directory = Path.Combine(
                 ModPaths.EnsureCaptures(),
-                "census-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+                "census-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N")[..8]);
             Directory.CreateDirectory(directory);
             var switcherChildren = new HashSet<Renderer>();
             foreach (var group in pc.ShadowGroups)
+            {
                 if (group.SwitcherChildren)
                 {
                     switcherChildren.UnionWith(group.Details);
                     switcherChildren.UnionWith(group.Shadows);
                 }
+            }
+
             var counts = new SortedDictionary<string, int>(StringComparer.Ordinal);
             var drawCounts = new SortedDictionary<string, long[]>(StringComparer.Ordinal);
             var shaderCounts = new SortedDictionary<string, long[]>(StringComparer.Ordinal);
@@ -451,14 +467,16 @@ internal sealed class CullingCensus
                         decalVisibleShareToleranceCount++;
                     if (reason == 40)
                         nearZoneCount++;
-                    if (reason >= 48 && reason <= 55)
+                    if (reason is >= 48 and <= 55)
                         behindFarCount++;
                     if (reason == 56)
                         behindNearCount++;
                     if (state == 0)
                     {
                         if (reason == 0)
+                        {
                             visibleReason0Count++;
+                        }
                         else
                         {
                             int visibleSlot = VisibleReason.Slot(reason);
@@ -515,6 +533,7 @@ internal sealed class CullingCensus
                         var filter = meshRenderer.GetComponent<MeshFilter>();
                         var mesh = filter == null ? null : filter.sharedMesh;
                         if (mesh != null)
+                        {
                             for (int slot = 0; slot < materials.Length; slot++)
                             {
                                 var material = materials[slot];
@@ -522,14 +541,15 @@ internal sealed class CullingCensus
                                     continue;
                                 var groupKey = Tuple.Create(mesh.GetInstanceID(), material.GetInstanceID(), slot);
                                 if (!instanceGroups.TryGetValue(groupKey, out var members))
-                                    instanceGroups[groupKey] = members = new HashSet<int>();
+                                    instanceGroups[groupKey] = members = [];
                                 members.Add(renderer.GetInstanceID());
                                 if (draws > 0)
                                     drawnInstanceMembers.Add(renderer.GetInstanceID());
                             }
+                        }
                     }
                     bool hasBox = registered && _boxes.IsAllocated && index < _boxes.Capacity;
-                    var box = hasBox ? _boxes.Get(index) : default(QueryBoxes.Box);
+                    var box = hasBox ? _boxes.Get(index) : default;
                     int oriented = !hasEngine ? -1 : hasBox && _boxes.Coverage.OrientedBounds && _boxes.AxesAllocated && _boxes.IsOriented(index) ? 1 : 0;
                     if (hasBox)
                     {

@@ -7,37 +7,65 @@ using UnityEngine;
 
 namespace FuckThisCulling.Diagnostics;
 
-// Handles and names are discovered once. Sampling performs only counter reads
-// and arithmetic; busy cycles do not include time spent waiting for presentation.
+/// <summary>
+/// Windows CPU busy-cycle recorders of one benchmark capture for the main thread, the render thread (<c>UnityGfxDeviceWorker</c>), the job workers and the whole process.
+/// Handles and names are discovered once; sampling performs only counter reads and arithmetic, and busy cycles do not include time spent waiting for presentation.
+/// </summary>
+/// <remarks>
+/// Every fallback keeps the capture running and leaves the affected column group at -1: an unsupported platform or the Editor, failed discovery, a failed
+/// or decreasing counter read (the thread is dropped for the rest of the capture, never partly summed) and an unavailable process handle. Main-thread only.
+/// </remarks>
 internal sealed class ThreadCpuRecorders : IDisposable
 {
     private const uint QueryLimitedInformation = 0x0800;
     private const uint SnapshotThreads = 0x00000004;
     private const int NoMoreFiles = 18;
+
+    #region Thread records
+
+    /// <summary>Native <c>THREADENTRY32</c> used by the Toolhelp thread snapshot; the layout must match the native struct.</summary>
     [StructLayout(LayoutKind.Sequential)]
     private struct ThreadEntry
     {
+        /// <summary>Native <c>dwSize</c>; set before every enumeration call.</summary>
         internal uint size;
+        /// <summary>Native <c>cntUsage</c>.</summary>
         internal uint usage;
+        /// <summary>Native <c>th32ThreadID</c>.</summary>
         internal uint id;
+        /// <summary>Native <c>th32OwnerProcessID</c>; compared with the current process id.</summary>
         internal uint processId;
+        /// <summary>Native <c>tpBasePri</c>.</summary>
         internal int basePriority;
+        /// <summary>Native <c>tpDeltaPri</c>.</summary>
         internal int deltaPriority;
+        /// <summary>Native <c>dwFlags</c>.</summary>
         internal uint flags;
     }
+    /// <summary>One monitored thread: its handle, identity and the cycle count of the previous sample, plus whether it is live and why it was dropped.</summary>
     private struct ThreadCounter
     {
+        /// <summary>Thread handle with limited query access; zero once closed. Closed by the recorder except when test readers are injected.</summary>
         internal IntPtr handle;
+        /// <summary>Native thread id (the handle value for injected test threads).</summary>
         internal uint id;
+        /// <summary>Thread description reported to the metadata.</summary>
         internal string name;
+        /// <summary>Cycle count at the previous sample; the next delta is measured against it.</summary>
         internal ulong previous;
+        /// <summary>Whether the thread still contributes to its category sum.</summary>
         internal bool live;
+        /// <summary>Set when the thread was dropped after a failed or decreasing read.</summary>
         internal bool dropped;
+        /// <summary>Drop reason: the cycle counter decreased, as opposed to the query failing.</summary>
         internal bool regressed;
     }
-    private ThreadCounter[] _main = Array.Empty<ThreadCounter>();
-    private ThreadCounter[] _render = Array.Empty<ThreadCounter>();
-    private ThreadCounter[] _jobs = Array.Empty<ThreadCounter>();
+
+    #endregion
+
+    private ThreadCounter[] _main = [];
+    private ThreadCounter[] _render = [];
+    private ThreadCounter[] _jobs = [];
     private readonly Func<IntPtr, ulong?> _threadReader;
     private readonly Func<ulong?> _processReader;
     private IntPtr _processHandle;
@@ -47,12 +75,23 @@ internal sealed class ThreadCpuRecorders : IDisposable
     private bool _processDropped;
     private int _tscMhz = -1;
     private string _discoveryNote = "not started";
+
+    #region Construction
+
+    /// <summary>Recorders that read the real Win32 cycle counters.</summary>
     internal ThreadCpuRecorders() { }
+    /// <summary>Test seam: recorders whose cycle reads come from injected delegates instead of Win32. Pair with <see cref="StartForTesting"/>.</summary>
+    /// <param name="threadReader">Reads the cycle count of a thread handle; null means the read failed.</param>
+    /// <param name="processReader">Reads the process cycle count; null means the read failed.</param>
     internal ThreadCpuRecorders(Func<IntPtr, ulong?> threadReader, Func<ulong?> processReader)
     {
         _threadReader = threadReader ?? throw new ArgumentNullException(nameof(threadReader));
         _processReader = processReader ?? throw new ArgumentNullException(nameof(processReader));
     }
+
+    #endregion
+
+    #region Native imports
 
     [DllImport("kernel32", SetLastError = true)] private static extern IntPtr OpenThread(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint id);
     [DllImport("kernel32", SetLastError = true)][return: MarshalAs(UnmanagedType.Bool)] private static extern bool QueryThreadCycleTime(IntPtr thread, out ulong cycles);
@@ -66,6 +105,10 @@ internal sealed class ThreadCpuRecorders : IDisposable
     [DllImport("kernel32", CharSet = CharSet.Unicode)] private static extern int GetThreadDescription(IntPtr thread, out IntPtr description);
     [DllImport("kernel32")] private static extern IntPtr LocalFree(IntPtr memory);
     [DllImport("kernel32", SetLastError = true)][return: MarshalAs(UnmanagedType.Bool)] private static extern bool CloseHandle(IntPtr handle);
+
+    #endregion
+
+    #region Cycle reads and handles
 
     private bool ReadThread(IntPtr handle, out ulong cycles)
     {
@@ -145,8 +188,7 @@ internal sealed class ThreadCpuRecorders : IDisposable
         bool valid = counters.Length > 0;
         for (int i = 0; i < counters.Length; i++)
         {
-            ulong cycles;
-            if (counters[i].handle == IntPtr.Zero || !ReadThread(counters[i].handle, out cycles))
+            if (counters[i].handle == IntPtr.Zero || !ReadThread(counters[i].handle, out ulong cycles))
             {
                 valid = false;
                 continue;
@@ -161,13 +203,22 @@ internal sealed class ThreadCpuRecorders : IDisposable
     private void Reset()
     {
         Dispose();
-        _main = Array.Empty<ThreadCounter>();
-        _render = Array.Empty<ThreadCounter>();
-        _jobs = Array.Empty<ThreadCounter>();
+        _main = [];
+        _render = [];
+        _jobs = [];
         _processDropped = false;
         _tscMhz = -1;
         _discoveryNote = "unavailable";
     }
+
+    #endregion
+
+    #region Discovery and start
+
+    /// <summary>
+    /// Discovers the main, render and job threads once through a Toolhelp snapshot, takes the cycle baselines, reads the nominal TSC rate and starts counting.
+    /// The Editor and non-Windows players are unsupported; a failed enumeration, open or description leaves the render and job categories unavailable.
+    /// </summary>
     internal void Start()
     {
         Reset();
@@ -183,7 +234,7 @@ internal sealed class ThreadCpuRecorders : IDisposable
         try
         {
             id = GetCurrentThreadId();
-            _main = new[] { new ThreadCounter { id = id, name = "capture main thread", handle = OpenThread(QueryLimitedInformation, false, id) } };
+            _main = [new ThreadCounter { id = id, name = "capture main thread", handle = OpenThread(QueryLimitedInformation, false, id) }];
             Baseline(_main);
         }
         catch (Exception error)
@@ -209,7 +260,9 @@ internal sealed class ThreadCpuRecorders : IDisposable
             // provides one stable startup snapshot without managed wrappers.
             snapshot = CreateToolhelp32Snapshot(SnapshotThreads, 0);
             if (snapshot == IntPtr.Zero || snapshot == new IntPtr(-1))
+            {
                 discovered = false;
+            }
             else
             {
                 uint entrySize = (uint)Marshal.SizeOf<ThreadEntry>();
@@ -244,9 +297,10 @@ internal sealed class ThreadCpuRecorders : IDisposable
                             {
                                 uint threadId = entry.id;
                                 handle = OpenThread(QueryLimitedInformation, false, threadId);
-                                string name;
-                                if (handle == IntPtr.Zero || !Description(handle, out name))
+                                if (handle == IntPtr.Zero || !Description(handle, out string name))
+                                {
                                     discovered = false;
+                                }
                                 else
                                 {
                                     if (threadId == id && _main.Length > 0)
@@ -254,7 +308,9 @@ internal sealed class ThreadCpuRecorders : IDisposable
                                     if (name == "UnityGfxDeviceWorker")
                                     {
                                         if (renderCount != 0)
+                                        {
                                             discovered = false;
+                                        }
                                         else
                                         {
                                             _render[renderCount++] = new ThreadCounter { handle = handle, id = threadId, name = name };
@@ -326,11 +382,11 @@ internal sealed class ThreadCpuRecorders : IDisposable
             var machine = type.GetField("LocalMachine", BindingFlags.Public | BindingFlags.Static)?.GetValue(null);
             if (machine == null)
                 return -1;
-            using (var key = (IDisposable)machine.GetType().GetMethod("OpenSubKey", new[] { typeof(string) }).Invoke(machine, new object[] { @"HARDWARE\DESCRIPTION\System\CentralProcessor\0" }))
+            using (var key = (IDisposable)machine.GetType().GetMethod("OpenSubKey", [typeof(string)]).Invoke(machine, [@"HARDWARE\DESCRIPTION\System\CentralProcessor\0"]))
             {
                 if (key == null)
                     return -1;
-                object value = key.GetType().GetMethod("GetValue", new[] { typeof(string) }).Invoke(key, new object[] { "~MHz" });
+                object value = key.GetType().GetMethod("GetValue", [typeof(string)]).Invoke(key, ["~MHz"]);
                 int mhz = value is int ? (int)value : -1;
                 return mhz > 0 ? mhz : -1;
             }
@@ -344,18 +400,22 @@ internal sealed class ThreadCpuRecorders : IDisposable
     private ThreadCounter[] TestThreads(IntPtr[] handles, string name)
     {
         if (handles == null)
-            return Array.Empty<ThreadCounter>();
+            return [];
         var counters = new ThreadCounter[handles.Length];
         for (int i = 0; i < handles.Length; i++)
             counters[i] = new ThreadCounter { handle = handles[i], id = (uint)handles[i].ToInt64(), name = name };
         return counters;
     }
+    /// <summary>Test seam: builds the thread sets from the given handles, takes baselines through the injected readers and starts. Throws <see cref="InvalidOperationException"/> without injected readers.</summary>
+    /// <param name="mainThread">Handle of the main thread, or zero for none.</param>
+    /// <param name="renderThreads">Handles of the render threads, or null for none.</param>
+    /// <param name="jobThreads">Handles of the job worker threads, or null for none.</param>
     internal void StartForTesting(IntPtr mainThread, IntPtr[] renderThreads, IntPtr[] jobThreads)
     {
         if (_threadReader == null)
             throw new InvalidOperationException("Injected readers required");
         Reset();
-        _main = TestThreads(mainThread == IntPtr.Zero ? null : new[] { mainThread }, "capture main thread");
+        _main = TestThreads(mainThread == IntPtr.Zero ? null : [mainThread], "capture main thread");
         _render = TestThreads(renderThreads, "UnityGfxDeviceWorker");
         _jobs = TestThreads(jobThreads, "Job.Worker fixture");
         Baseline(_main);
@@ -365,6 +425,11 @@ internal sealed class ThreadCpuRecorders : IDisposable
         _discoveryNote = "injected readers; non-live fixture";
         _active = true;
     }
+
+    #endregion
+
+    #region Sampling
+
     private long Delta(ThreadCounter[] counters)
     {
         bool any = false;
@@ -373,8 +438,7 @@ internal sealed class ThreadCpuRecorders : IDisposable
         {
             if (!counters[i].live)
                 continue;
-            ulong cycles;
-            bool read = ReadThread(counters[i].handle, out cycles);
+            bool read = ReadThread(counters[i].handle, out ulong cycles);
             if (!read || cycles < counters[i].previous)
             {
                 counters[i].dropped = true;
@@ -388,6 +452,14 @@ internal sealed class ThreadCpuRecorders : IDisposable
         }
         return any ? (long)(total / 1000) : -1;
     }
+    /// <summary>
+    /// Reads the busy-cycle deltas since the previous sample (the baseline for the first) in thousands of cycles. Every value is -1 before <see cref="Start"/>,
+    /// for a category with no live thread, and for the process once its counter read fails or decreases; a thread whose read fails or decreases is dropped for the rest of the capture.
+    /// </summary>
+    /// <param name="mainThreadKcycles">Main-thread busy kilocycles, or -1.</param>
+    /// <param name="renderThreadKcycles">Render-thread busy kilocycles, or -1.</param>
+    /// <param name="jobWorkerKcycles">Sum over live job-worker threads in kilocycles, or -1.</param>
+    /// <param name="processKcycles">Whole-process busy kilocycles, or -1.</param>
     internal void Sample(out long mainThreadKcycles, out long renderThreadKcycles, out long jobWorkerKcycles, out long processKcycles)
     {
         mainThreadKcycles = renderThreadKcycles = jobWorkerKcycles = processKcycles = -1;
@@ -398,8 +470,7 @@ internal sealed class ThreadCpuRecorders : IDisposable
         jobWorkerKcycles = Delta(_jobs);
         if (!_processAvailable)
             return;
-        ulong cycles;
-        if (!ReadProcess(out cycles) || cycles < _processPrevious)
+        if (!ReadProcess(out ulong cycles) || cycles < _processPrevious)
         {
             _processAvailable = false;
             _processDropped = true;
@@ -408,10 +479,23 @@ internal sealed class ThreadCpuRecorders : IDisposable
         processKcycles = (long)((cycles - _processPrevious) / 1000);
         _processPrevious = cycles;
     }
+
+    #endregion
+
+    #region Output
+
+    /// <summary>Writes the comma-prefixed names of the four cycle columns.</summary>
+    /// <param name="writer">The CSV writer.</param>
     internal static void WriteHeader(TextWriter writer)
     {
         writer.Write(",mainThreadKcycles,renderThreadKcycles,jobWorkerKcycles,processKcycles");
     }
+    /// <summary>Writes the comma-prefixed values of the four cycle columns, in the order <see cref="WriteHeader"/> writes names.</summary>
+    /// <param name="writer">The CSV writer.</param>
+    /// <param name="mainThreadKcycles">Main-thread busy kilocycles, or -1.</param>
+    /// <param name="renderThreadKcycles">Render-thread busy kilocycles, or -1.</param>
+    /// <param name="jobWorkerKcycles">Job-worker busy kilocycles, or -1.</param>
+    /// <param name="processKcycles">Whole-process busy kilocycles, or -1.</param>
     internal static void WriteRow(TextWriter writer, long mainThreadKcycles, long renderThreadKcycles, long jobWorkerKcycles, long processKcycles)
     {
         writer.Write(',');
@@ -437,6 +521,8 @@ internal sealed class ThreadCpuRecorders : IDisposable
         }
         writer.Write(']');
     }
+    /// <summary>Writes the TSC rate (nominal registry value, not a measured effective frequency), the logical processor count, the discovered threads per category and the discovery note.</summary>
+    /// <param name="writer">The metadata writer.</param>
     internal void WriteMetadata(TextWriter writer)
     {
         writer.WriteLine("tsc_mhz=" + _tscMhz.ToString(CultureInfo.InvariantCulture));
@@ -451,12 +537,16 @@ internal sealed class ThreadCpuRecorders : IDisposable
         writer.WriteLine();
         writer.WriteLine("cpu_thread_discovery=" + _discoveryNote);
     }
+    /// <summary>Appends one line naming every thread or process reading dropped during the capture and why, or that none was; call after the capture ended.</summary>
+    /// <param name="writer">The metadata writer.</param>
     internal void WriteNotes(TextWriter writer)
     {
         writer.Write("cpu_thread_notes=");
         bool any = false;
         foreach (var counters in new[] { _main, _render, _jobs })
+        {
             for (int i = 0; i < counters.Length; i++)
+            {
                 if (counters[i].dropped)
                 {
                     if (any)
@@ -465,6 +555,9 @@ internal sealed class ThreadCpuRecorders : IDisposable
                     writer.Write(counters[i].id.ToString(CultureInfo.InvariantCulture));
                     writer.Write(counters[i].regressed ? ":cycle counter decreased; dropped" : ":QueryThreadCycleTime failed (thread may have exited); dropped");
                 }
+            }
+        }
+
         if (_processDropped)
         {
             if (any)
@@ -476,6 +569,12 @@ internal sealed class ThreadCpuRecorders : IDisposable
             writer.Write("none");
         writer.WriteLine();
     }
+
+    #endregion
+
+    #region Disposal
+
+    /// <inheritdoc/>
     public void Dispose()
     {
         _active = false;
@@ -485,4 +584,6 @@ internal sealed class ThreadCpuRecorders : IDisposable
         _processHandle = IntPtr.Zero;
         _processAvailable = false;
     }
+
+    #endregion
 }

@@ -50,6 +50,8 @@ internal sealed class PcTopologyCollector
         _preparedLights = preparedLights;
     }
 
+    #region Membership collection
+
     /// <summary>Rebuilds every membership set from the given PC components, yielding between bounded steps. Throws on ambiguous detail/proxy ownership.</summary>
     /// <param name="groups">The cross-scene group components.</param>
     /// <param name="switchers">The distance switchers.</param>
@@ -73,14 +75,14 @@ internal sealed class PcTopologyCollector
         {
             if (!SceneObject(component))
                 continue;
-            foreach (var group in component.bakeGroups ?? Array.Empty<PerfectCullingBakeGroup>())
+            foreach (var group in component.bakeGroups ?? [])
             {
                 if (group == null || !collected.Add(group))
                     continue;
                 _preparedGroups.Add(group);
                 if (MapComponent(component))
                     RegisterMapGroup(group);
-                foreach (var light in group.cullingLightObjects ?? Array.Empty<CullingObject>())
+                foreach (var light in group.cullingLightObjects ?? [])
                 {
                     if ((light is CullingLightObject || light is CullingAdvancedLightObject) && SceneObject(light))
                         _preparedLights.Add(light);
@@ -88,19 +90,19 @@ internal sealed class PcTopologyCollector
                 }
                 var shadowGroup = new ShadowLodGroup();
                 _shadowGroups.Add(shadowGroup);
-                foreach (var renderer in group.renderers ?? Array.Empty<Renderer>())
+                foreach (var renderer in group.renderers ?? [])
                 {
                     AddGroupRenderer(renderer, shadowGroup);
                     yield return null;
                 }
 
-                foreach (var item in group.RuntimeGroupData ?? Array.Empty<PerfectCullingBakeGroup.RuntimeGroupContent>())
+                foreach (var item in group.RuntimeGroupData ?? [])
                 {
                     AddGroupRenderer(item.Renderer, shadowGroup);
                     yield return null;
                 }
 
-                foreach (var renderer in group.runtimeProxies ?? Array.Empty<Renderer>())
+                foreach (var renderer in group.runtimeProxies ?? [])
                 {
                     AddProxy(renderer);
                     yield return null;
@@ -115,7 +117,7 @@ internal sealed class PcTopologyCollector
                 continue;
             var group = new ShadowLodGroup(true);
             _shadowGroups.Add(group);
-            foreach (var renderer in (Renderer[])layout.SwitcherRenderers.GetValue(switcher) ?? Array.Empty<Renderer>())
+            foreach (var renderer in (Renderer[])layout.SwitcherRenderers.GetValue(switcher) ?? [])
             {
                 AddProxy(renderer);
                 yield return null;
@@ -174,7 +176,9 @@ internal sealed class PcTopologyCollector
             return;
         _owned.Add(renderer);
         if (renderer.shadowCastingMode == ShadowCastingMode.ShadowsOnly)
+        {
             group.AddShadow(renderer);
+        }
         else
         {
             _details.Add(renderer);
@@ -190,11 +194,16 @@ internal sealed class PcTopologyCollector
         _proxies.Add(renderer);
     }
 
+    #endregion
+
+    #region External enabled writers
+
     private static Type GpuInstancerPrefabType()
     {
         if (_gpuInstancerPrefabType != null)
             return _gpuInstancerPrefabType;
         foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+        {
             try
             {
                 var type = assembly.GetType("GPUInstancer.GPUInstancerPrefab", false);
@@ -207,6 +216,8 @@ internal sealed class PcTopologyCollector
                 Log.InfoOnce("pc-gpu-instancer-probe", "GPU Instancer type probe skipped an unreadable assembly (" +
                     assembly.FullName + ": " + error.GetType().Name + "); other assemblies are still probed.");
             }
+        }
+
         return null;
     }
 
@@ -218,9 +229,14 @@ internal sealed class PcTopologyCollector
         foreach (var meshes in Resources.FindObjectsOfTypeAll<PerfectCullingCrossSceneContentMeshes>())
         {
             if (SceneObject(meshes))
-                foreach (var renderer in meshes.Windows ?? Array.Empty<Renderer>())
+            {
+                foreach (var renderer in meshes.Windows ?? [])
+                {
                     if (SceneObject(renderer))
                         _externalEnabledWriters.Add(renderer);
+                }
+            }
+
             yield return null;
         }
         foreach (var culling in Resources.FindObjectsOfTypeAll<CullingObject>())
@@ -228,20 +244,30 @@ internal sealed class PcTopologyCollector
             if (SceneObject(culling))
             {
                 if (culling._componentsToTurnOff != null)
+                {
                     foreach (var component in culling._componentsToTurnOff)
+                    {
                         if (component is Renderer renderer && SceneObject(renderer))
                             _externalEnabledWriters.Add(renderer);
+                    }
+                }
+
                 if (culling._gameObjectsToTurnOff != null)
+                {
                     foreach (var target in culling._gameObjectsToTurnOff)
                     {
                         if (target == null)
                             continue;
                         target.GetComponentsInChildren<Renderer>(true, buffer);
                         foreach (var renderer in buffer)
+                        {
                             if (SceneObject(renderer))
                                 _externalEnabledWriters.Add(renderer);
+                        }
+
                         yield return null;
                     }
+                }
             }
             yield return null;
         }
@@ -251,24 +277,39 @@ internal sealed class PcTopologyCollector
             if (SceneObject(disabler))
             {
                 if (disabler._componentsToTurnOff != null)
+                {
                     foreach (var component in disabler._componentsToTurnOff)
+                    {
                         if (component is Renderer renderer && SceneObject(renderer))
                             _externalEnabledWriters.Add(renderer);
+                    }
+                }
+
                 if (disabler._compsToTurnOffWhoIgnoreInversedColliders != null)
+                {
                     foreach (var component in disabler._compsToTurnOffWhoIgnoreInversedColliders)
+                    {
                         if (component is Renderer renderer && SceneObject(renderer))
                             _externalEnabledWriters.Add(renderer);
+                    }
+                }
+
                 if (disabler._gameObjectsToTurnOff != null)
+                {
                     foreach (var target in disabler._gameObjectsToTurnOff)
                     {
                         if (target == null)
                             continue;
                         target.GetComponentsInChildren<Renderer>(true, buffer);
                         foreach (var renderer in buffer)
+                        {
                             if (SceneObject(renderer))
                                 _externalEnabledWriters.Add(renderer);
+                        }
+
                         yield return null;
                     }
+                }
             }
             yield return null;
         }
@@ -281,10 +322,14 @@ internal sealed class PcTopologyCollector
             {
                 prefab.GetComponentsInChildren<Renderer>(true, buffer);
                 foreach (var renderer in buffer)
+                {
                     if (SceneObject(renderer))
                         _externalEnabledWriters.Add(renderer);
+                }
             }
             yield return null;
         }
     }
+
+    #endregion
 }

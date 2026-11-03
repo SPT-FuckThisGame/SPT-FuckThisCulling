@@ -16,12 +16,14 @@ internal sealed class LodGroupSwitch
     private readonly bool _disableLods;
     private readonly GateHoldTable _gateHolds;
     private readonly LodMembership _membership;
-    private readonly List<DisabledLodGroup> _active = new List<DisabledLodGroup>();
-    private readonly List<DisabledLodGroup> _queue = new List<DisabledLodGroup>();
+    private readonly List<DisabledLodGroup> _active = [];
+    private readonly List<DisabledLodGroup> _queue = [];
     // Groups RestoreAll released while gate-held members may still complete them.
-    private readonly List<DisabledLodGroup> _restored = new List<DisabledLodGroup>();
+    private readonly List<DisabledLodGroup> _restored = [];
     private int _queueHead, _budgetFrame = -1, _attempts;
     private int _auditCursor, _membershipCursor;
+
+    #region Construction
 
     /// <summary>
     /// Creates the switch with an empty queue and no active group.
@@ -38,6 +40,8 @@ internal sealed class LodGroupSwitch
 
     private static RuntimeMetrics Metrics => RuntimeMeasurement.Active;
 
+    #endregion
+
     #region Counters
 
     /// <summary>The number of groups currently disabled.</summary>
@@ -49,8 +53,7 @@ internal sealed class LodGroupSwitch
     /// <summary>Group disables written.</summary>
     internal long Applies { get; private set; }
 
-    // Releases counts every group release (write, relinquish or destroyed drop); Relinquished is the subset that found the group already enabled.
-    /// <summary>Group releases: a write, a relinquish or a destroyed drop.</summary>
+    /// <summary>Group releases: a write, a relinquish or a destroyed drop. <see cref="Relinquished"/> is the subset that found the group already enabled.</summary>
     internal long Releases { get; private set; }
 
     /// <summary>Releases triggered by the audit or membership revalidation.</summary>
@@ -78,10 +81,10 @@ internal sealed class LodGroupSwitch
         IneligibleGroupCount++;
     }
 
-    // Starts the dwell of a complete (all colour and shadow members hidden) enabled group. A group still holding a queue slot
-    // after a cancel keeps it: Apply moves it to its real position lazily instead of scanning the queue.
     /// <summary>
-    /// Starts the dwell of a complete enabled group; a no-op for a group that is disabled, ineligible or not completely hidden.
+    /// Starts the dwell of a complete (all colour and shadow members hidden) enabled group; a no-op for a group that is disabled, ineligible or not
+    /// completely hidden. A group still holding a queue slot after a cancel keeps it: <see cref="Apply"/> moves it to its real position lazily instead
+    /// of scanning the queue.
     /// </summary>
     /// <param name="g">The group.</param>
     internal void QueueGroup(DisabledLodGroup g)
@@ -112,9 +115,9 @@ internal sealed class LodGroupSwitch
         g.ineligibleReason = "forgotten";
     }
 
-    // Immediate and unbudgeted. Never writes enabled=false over (or true onto) a state someone else changed.
     /// <summary>
-    /// Re-enables the group if the controller disabled it, relinquishing without a write when someone else already enabled it.
+    /// Re-enables the group if the controller disabled it, relinquishing without a write when someone else already enabled it. Immediate and unbudgeted.
+    /// Never writes <c>enabled=false</c> over (or <c>true</c> onto) a state someone else changed.
     /// </summary>
     /// <param name="g">The group.</param>
     internal void Release(DisabledLodGroup g)
@@ -176,7 +179,7 @@ internal sealed class LodGroupSwitch
         bool keep = requeue && _gateHolds.HeldCount > 0;
         while (_active.Count > 0)
         {
-            var active = _active[_active.Count - 1];
+            var active = _active[^1];
             if (keep)
                 _restored.Add(active);
             Release(active);
@@ -240,7 +243,9 @@ internal sealed class LodGroupSwitch
                 Metrics?.Add(RuntimeMetrics.Counter.DisabledLodAuditReleased);
             }
             else if (++_auditCursor >= _active.Count)
+            {
                 _auditCursor = 0;
+            }
         }
         // GetLODs allocates, so membership is revalidated on its own slower cursor covering every active group.
         int checks = Math.Min(DisabledLodController.MembershipChecksPerFrame, _active.Count);
@@ -319,7 +324,10 @@ internal sealed class LodGroupSwitch
             {
                 if (g.ineligible || g.disabled || g.hidden != g.members.Length || g.shadowHidden != g.shadowMembers.Length ||
                     g.group == null || !g.group.enabled || !g.go.activeInHierarchy)
+                {
                     continue;
+                }
+
                 if (_membership.IsPcLodGroup(g.group))
                 {
                     Invalidate(g, "pc-cell");

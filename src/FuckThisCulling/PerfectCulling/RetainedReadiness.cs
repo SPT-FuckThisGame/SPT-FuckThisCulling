@@ -13,7 +13,7 @@ internal sealed class RetainedReadiness
 {
     private readonly PcRetainedDetails _owner;
     private readonly PcGeometryGate _gate;
-    private readonly List<Renderer> _retainedRearmBuffer = new List<Renderer>();
+    private readonly List<Renderer> _retainedRearmBuffer = [];
     // retainedStopped is permanent for this D boundary; retainedSuspended is a readiness fail-open that resumes.
     private bool _retainedStopped;
     private bool _retainedSuspended;
@@ -120,16 +120,21 @@ internal sealed class RetainedReadiness
             var renderer = _owner.StartupOrderAt(i);
             if (renderer == null || !_owner.TryGetHistory(renderer, out var state) || state.Follower || state.Transferred || !state.OwnEnabled || !state.OwnForced ||
                 state.Sources.Count == 0 || _owner.IsLive(renderer))
+            {
                 continue;
+            }
             // A mismatch means the engine or another owner wrote the renderer after fail-open: not ours to re-hide.
             if (renderer.enabled != state.ExpectedEnabled || renderer.forceRenderingOff != state.ExpectedForced)
                 continue;
             foreach (var source in state.Sources)
+            {
                 if (!PcGeometryGate.TryGroupVisible(source.Component, source.Group, source.SyncRoot, _owner.GroupCounter, "retained", out _))
                 {
                     candidates.Clear();
                     return;
                 }
+            }
+
             candidates.Add(renderer);
         }
         // The whole membership read must belong to one completed decode.

@@ -4,7 +4,12 @@ using UnityEngine;
 
 namespace FuckThisCulling;
 
-// Owns the compute bundle and the shaders loaded from it.
+/// <summary>
+/// Owns the compute bundle and the shaders loaded from it.
+/// </summary>
+/// <remarks>
+/// Main-thread only. The bundle is the <c>fuckthisculling</c> file in <see cref="ModPaths.PluginDir"/>; unloading it destroys every asset loaded from it.
+/// </remarks>
 internal sealed class BundleAssets
 {
     private AssetBundle _bundle;
@@ -12,8 +17,14 @@ internal sealed class BundleAssets
     private Shader _actorMaskShader;
     private bool _actorMaskShaderResolved;
 
+    /// <summary>True while the asset bundle is loaded.</summary>
     internal bool Loaded => _bundle != null;
 
+    /// <summary>
+    /// Loads the bundle on first use and returns the Hi-Z compute shader, cached until <see cref="Unload"/>.
+    /// </summary>
+    /// <returns>The Visibility compute shader.</returns>
+    /// <exception cref="InvalidOperationException">The bundle cannot be loaded or the shader is absent from it.</exception>
     internal ComputeShader PrepareShader()
     {
         if (_shader != null)
@@ -28,7 +39,10 @@ internal sealed class BundleAssets
         return _shader;
     }
 
-    // Optional: a missing or unsupported actor mask shader only disables the IgnoreActors feature (fail-open to today's behaviour); logged once per bundle load.
+    /// <summary>
+    /// The actor mask shader, or null when it is missing or unsupported. Optional: that only disables the IgnoreActors feature (fail-open to today's behaviour);
+    /// logged once per bundle load. Resolved once per bundle load and requires the compute bundle to be loadable.
+    /// </summary>
     internal Shader ActorMaskShader
     {
         get
@@ -47,7 +61,9 @@ internal sealed class BundleAssets
         PrepareShader();
         _actorMaskShader = _bundle.LoadAsset<Shader>("Assets/Editor/FuckThisCullingBuild/ActorMask.shader");
         if (_actorMaskShader == null)
+        {
             Log.Warning("Actor mask shader absent from the runtime bundle; IgnoreActors has no effect. Rebuild assets.");
+        }
         else if (!_actorMaskShader.isSupported)
         {
             Log.Warning("Actor mask shader unsupported on this device; IgnoreActors has no effect.");
@@ -55,8 +71,11 @@ internal sealed class BundleAssets
         }
     }
 
-    // Cancelled preparation: unload the bundle with its shaders. Unload(true) destroys every asset loaded from it, including the cached actor mask shader,
-    // so its resolution is dropped too; the next engine re-resolves it from a freshly loaded bundle instead of receiving a destroyed shader.
+    /// <summary>
+    /// Cancelled preparation: unload the bundle with its shaders. Unload(true) destroys every asset loaded from it, including the cached actor mask shader,
+    /// so its resolution is dropped too; the next engine re-resolves it from a freshly loaded bundle instead of receiving a destroyed shader.
+    /// Callers check <see cref="Loaded"/> first.
+    /// </summary>
     internal void Unload()
     {
         var saved = _bundle;
@@ -66,6 +85,7 @@ internal sealed class BundleAssets
         saved.Unload(true);
     }
 
+    /// <summary>Plugin teardown: drops the cached actor mask shader resolution and unloads the bundle (with every asset loaded from it) if it is loaded.</summary>
     internal void UnloadOnDestroy()
     {
         ForgetActorMaskShader();

@@ -10,6 +10,16 @@ using EFT;
 
 namespace FuckThisCulling.Diagnostics;
 
+/// <summary>
+/// Resolves JIT code addresses from a captured trace into managed method names through the game's own Mono runtime. A request file in the captures
+/// folder (<c>ftc-jit-request-v1</c>) names the process, image and sample window; the response (<c>ftc-jit-symbols-v1</c>) lists each address as ok or miss.
+/// </summary>
+/// <remarks>
+/// Diagnostic only and main-thread only. Identity, request syntax and the verified Mono runtime hash are all checked before the first Mono call; Mono
+/// is queried for a bounded number of addresses per <see cref="Advance"/>. The response is written to a temporary file and moved into place only when
+/// complete, so the destination is never visible half-written. A request must be resolved in the live raid and Mono domain it was captured in; lifecycle
+/// calls never invoke Mono. Failures are logged once and leave Hi-Z untouched.
+/// </remarks>
 internal sealed class JitAddressResolution
 {
     private const string MonoDll = "mono-2.0-bdwgc.dll";
@@ -24,15 +34,24 @@ internal sealed class JitAddressResolution
     private JitResolution _resolution;
     private DateTime _requestsNotBeforeUtc;
 
+    /// <summary>State of one in-flight resolution: the validated request identity, the address list with its progress cursor and the response writer.</summary>
     private sealed class JitResolution
     {
+        /// <summary>Request identity and trace window copied into the response header; <c>Output</c> is the final response path and <c>Temporary</c> the file written until the response is complete.</summary>
         internal string RequestId, ImageName, FirstSampleUtc, LastSampleUtc, ProcessStartUtc, Output, Temporary;
+        /// <summary>Process id named by the request, the index of the next address to resolve and the number resolved so far.</summary>
         internal int ProcessId, Next, Resolved;
+        /// <summary>The unique nonzero x64 addresses of the request, in request order.</summary>
         internal ulong[] Addresses;
+        /// <summary>The Mono domain current at start; resolution stops when the current domain differs.</summary>
         internal IntPtr Domain;
+        /// <summary>The raid world the resolution is bound to; resolution stops when the live raid differs.</summary>
         internal GameWorld World;
+        /// <summary>Writer of the temporary response file; null once the response is completed or abandoned.</summary>
         internal StreamWriter Writer;
     }
+
+    #region Mono imports
 
     [DllImport(MonoDll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     private static extern IntPtr mono_domain_get();
@@ -49,18 +68,32 @@ internal sealed class JitAddressResolution
     [DllImport(MonoDll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     private static extern void mono_free(IntPtr allocation);
 
+    #endregion
+
+    #region Entry points
+
+    /// <summary>Builds the resolver.</summary>
+    /// <param name="benchmark">Supplies the benchmark, whose active capture blocks resolution.</param>
+    /// <param name="notice">Receives the completion message.</param>
     internal JitAddressResolution(Func<Benchmark> benchmark, StatusNotice notice)
     {
         _benchmark = benchmark;
         _notice = notice;
     }
 
+    /// <summary>Requests one resolution of the current request file; the next <see cref="Advance"/> starts it.</summary>
     internal void Request() => _resolveRequested = true;
 
-    // Called only from ordinary Update (after the menu's pending action), never by the menu drawer.
-    // This owns its exception boundary: diagnostic failures must not reset Hi-Z.
-    // Update never runs on a disabled or destroyed plugin, so the old shutting-down/disabled refusal is unreachable here;
-    // OnDisable/OnDestroy call Invalidate, which drops the request and any in-flight response.
+    /// <summary>
+    /// Starts a requested resolution and resolves a bounded batch of addresses per call; does nothing while idle. Refuses to run while a benchmark
+    /// capture is active or when the raid is no longer the tracked live one. Called only from ordinary Update (after the menu's pending action), never by the menu drawer.
+    /// </summary>
+    /// <remarks>
+    /// Owns its exception boundary: diagnostic failures abandon the resolution and must not reset Hi-Z. Update never runs on a disabled or destroyed plugin,
+    /// so the old shutting-down/disabled refusal is unreachable here; OnDisable/OnDestroy call <see cref="Invalidate"/>, which drops the request and any in-flight response.
+    /// </remarks>
+    /// <param name="trackedWorld">The raid world the trace was captured in.</param>
+    /// <param name="raid">Live-raid lookup used to confirm the tracked world is still live and started.</param>
     internal void Advance(GameWorld trackedWorld, RaidState raid)
     {
         if (!_resolveRequested && _resolution == null)
@@ -92,7 +125,10 @@ internal sealed class JitAddressResolution
                     state.Resolved++;
                 }
                 else
+                {
                     state.Writer.WriteLine(JitAddress(address) + "\tmiss\t\t\t");
+                }
+
                 state.Next++;
             }
             if (state.Next != state.Addresses.Length)
@@ -112,7 +148,7 @@ internal sealed class JitAddressResolution
         }
     }
 
-    // Lifecycle calls never invoke Mono and never propagate diagnostic I/O errors.
+    /// <summary>Drops the pending request and any in-flight response. Lifecycle calls never invoke Mono and never propagate diagnostic I/O errors; requests older than this call are rejected.</summary>
     internal void Invalidate()
     {
         _requestsNotBeforeUtc = DateTime.UtcNow;
@@ -121,6 +157,10 @@ internal sealed class JitAddressResolution
         if (active)
             Log.Warning("Hi-Z JIT resolve: abandoned because the raid/domain or plugin lifetime changed");
     }
+
+    #endregion
+
+    #region Request start and teardown
 
     private void Start(GameWorld current)
     {
@@ -153,7 +193,9 @@ internal sealed class JitAddressResolution
             DateTime processStart = process.StartTime.ToUniversalTime();
             if (process.Id != processId || processStart >= firstSample ||
                 !string.Equals(Path.GetFileName(process.MainModule.FileName), imageName, StringComparison.OrdinalIgnoreCase))
+            {
                 throw new InvalidOperationException("request does not identify this live game process (PID/image must match and process start must precede the trace's first sample)");
+            }
             // A still-live matching PID that predates the trace cannot have
             // been reused since these samples, even if ETW lacks CreateTime.
             processStartText = processStart.ToString("O", JitCulture);
@@ -165,8 +207,11 @@ internal sealed class JitAddressResolution
         {
             string text = lines[i];
             if (text.Length != 18 || !text.StartsWith("0x", StringComparison.Ordinal) ||
-                !ulong.TryParse(text.Substring(2), NumberStyles.AllowHexSpecifier, JitCulture, out ulong address) || address == 0)
+                !ulong.TryParse(text[2..], NumberStyles.AllowHexSpecifier, JitCulture, out ulong address) || address == 0)
+            {
                 throw new InvalidDataException("invalid nonzero x64 address at request line " + (i + 1).ToString(JitCulture));
+            }
+
             if (seen.Add(address))
                 addresses.Add(address);
         }
@@ -231,12 +276,16 @@ internal sealed class JitAddressResolution
         }
     }
 
+    #endregion
+
+    #region Request parsing
+
     private static string JitMetadata(string line, string key)
     {
         string prefix = "#" + key + "=";
         if (!line.StartsWith(prefix, StringComparison.Ordinal))
             throw new InvalidDataException("missing request metadata: " + key);
-        return line.Substring(prefix.Length);
+        return line[prefix.Length..];
     }
     private static DateTime JitUtcInstant(string text, string key)
     {
@@ -245,6 +294,10 @@ internal sealed class JitAddressResolution
         return instant;
     }
     private static string JitAddress(ulong value) => "0x" + value.ToString("X16", JitCulture);
+
+    #endregion
+
+    #region Mono runtime
 
     private static void VerifyJitRuntime(Process process)
     {
@@ -300,4 +353,6 @@ internal sealed class JitAddressResolution
             mono_free(allocation);
         }
     }
+
+    #endregion
 }

@@ -112,7 +112,10 @@ internal sealed class DynamicGeometryRefresh
                     || _candidates.IsWaiting(index)
                     || _hideQueue.IsRetry(index)
                     || _candidates.IsAdmitted(index)))
+            {
                 _auditLanes.SetColdRemaining(index, 0);
+            }
+
             if (registry.IsChecked(index, pass))
             {
                 Metrics?.Add(RuntimeMetrics.Counter.AuditAlreadyChecked);
@@ -198,7 +201,10 @@ internal sealed class DynamicGeometryRefresh
                     && !_candidates.IsAdmitted(index)
                     && registry.Anchor(index) != null
                     && registry.HasUnsupportedDriver(index))
+                {
                     _auditLanes.SetColdRemaining(index, 3);
+                }
+
                 registry.MarkChecked(index, pass);
                 return false;
             }
@@ -279,7 +285,10 @@ internal sealed class DynamicGeometryRefresh
                 Metrics?.Add(RuntimeMetrics.Counter.AuditRebuilt);
             }
             else
+            {
                 Metrics?.Add(RuntimeMetrics.Counter.AuditUnchanged);
+            }
+
             registry.SetLocalBounds(index, local, staticBatched);
             owner.AuditObserver?.Query(index, boxes.Valid(index));
             registry.MarkChecked(index, pass);

@@ -128,7 +128,7 @@ internal sealed class BehindFollowLanes
             return;
         // Raw 3 is reachable only after a behind-hide reveal (ordinary restores never leave a lane in state 3).
         byte state = _deltaCache.GetRawState(index);
-        if (state == 2 || state == 3)
+        if (state is 2 or 3)
             Transition(index, state);
     }
 
@@ -136,10 +136,11 @@ internal sealed class BehindFollowLanes
 
     #region Behind hides
 
-    // An entry that was a behind hide and has just been restored without proof loss (age expiry) goes back to its queue while its
-    // lane still reports far-behind; otherwise the renderer is drawn and unowned and PC follow lanes go back to the follower.
-
-    /// <summary>Requeues a restored behind hide while its lane still reports far-behind, otherwise hands it back.</summary>
+    /// <summary>
+    /// Requeues a restored behind hide while its lane still reports far-behind, otherwise hands it back. An entry that was a behind hide and has just been
+    /// restored without proof loss (age expiry) goes back to its queue while its lane still reports far-behind; otherwise the renderer is drawn and
+    /// unowned and PC follow lanes go back to the follower.
+    /// </summary>
     /// <param name="index">The restored slot.</param>
     /// <param name="ctx">The engine-root values.</param>
     internal void RequeueOrHandBack(int index, in ConsumeContext ctx)

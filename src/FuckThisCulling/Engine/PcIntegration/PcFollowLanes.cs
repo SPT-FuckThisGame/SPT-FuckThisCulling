@@ -38,7 +38,7 @@ internal sealed class PcFollowLanes
     // New follows registered per consume; overflow lanes stay drawn until a later consume registers them from the
     // overflow queue below. The queue holds each follow lane at most once, so it is bounded by the lane population
     // and no lane is ever dropped while it remains uncertain/outside.
-    private readonly List<int> _overflow = new List<int>();
+    private readonly List<int> _overflow = [];
     private int _budget;
 
     /// <summary>Creates lanes with no per-slot storage; <see cref="Allocate"/> sizes them.</summary>
@@ -123,7 +123,7 @@ internal sealed class PcFollowLanes
     {
         while (_overflow.Count > 0 && _budget > 0)
         {
-            int index = _overflow[_overflow.Count - 1];
+            int index = _overflow[^1];
             _overflow.RemoveAt(_overflow.Count - 1);
             if (index >= _registry.Count)
                 continue;

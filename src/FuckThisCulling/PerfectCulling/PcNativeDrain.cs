@@ -14,6 +14,8 @@ namespace FuckThisCulling.PerfectCulling;
 /// </summary>
 internal static class PcNativeDrain
 {
+    #region Job drain
+
     /// <summary>Completes a pending job stored in a PC field of <paramref name="target"/>.</summary>
     /// <param name="target">The PC object holding the job.</param>
     /// <param name="field">The job field.</param>
@@ -37,12 +39,18 @@ internal static class PcNativeDrain
         // Main-thread transitions cannot submit new jobs while these existing jobs are drained.
         // In particular, never change disableWorkThread: RecomputeVisibilityJob must advance CullingCellId.
         foreach (var pair in saved.Writers)
-            if (pair.Key != null && !(pair.Key is PerfectCullingCamera) && !(pair.Key is PerfectCullingCrossSceneSampler) && pair.Key.enabled)
+        {
+            if (pair.Key != null && pair.Key is not PerfectCullingCamera && pair.Key is not PerfectCullingCrossSceneSampler && pair.Key.enabled)
                 pair.Key.enabled = false;
+        }
+
         ScreenDistanceSwitcher.AllowRuntimeUpdate = false;
         foreach (var camera in cameras)
+        {
             if (PcGeometryGate.SceneObject(camera))
                 Complete(camera, layout.CameraJob);
+        }
+
         foreach (var sampler in samplers)
         {
             if (!PcGeometryGate.SceneObject(sampler))
@@ -58,6 +66,10 @@ internal static class PcNativeDrain
         }
     }
 
+    #endregion
+
+    #region Light eligibility
+
     /// <summary>Marks every captured light as written and finishes its pending component work without replacing PC's applied eligibility.</summary>
     /// <param name="saved">The snapshot.</param>
     internal static void DrainLightAutocull(Snapshot saved)
@@ -65,11 +77,13 @@ internal static class PcNativeDrain
         // Eligibility already reflects PC's applied state. Finish pending component work
         // without replacing that state; the live follower takes over desired eligibility.
         foreach (var pair in saved.LightAutocull)
+        {
             if (pair.Key != null)
             {
                 saved.MarkLightWritten(pair.Key);
                 DrainNativeLightWorker(pair.Key, PcLayout.NativeLightLayout.Worker);
             }
+        }
     }
 
     /// <summary>Sets a light's native eligibility, draining displaced workers before and after, until the value settles.</summary>
@@ -98,6 +112,10 @@ internal static class PcNativeDrain
                 return;
         }
     }
+
+    #endregion
+
+    #region Native light worker
 
     /// <summary>Runs a light's native component worker, and any replacement it installs, to completion in one call.</summary>
     /// <param name="light">The light.</param>
@@ -192,9 +210,13 @@ internal static class PcNativeDrain
                     try
                     {
                         if (!settled && light.gameObject.activeInHierarchy)
+                        {
                             while (light != null && light.gameObject.activeInHierarchy && worker.MoveNext())
+                            {
                                 if (worker.Current != null || ++yields > maxYields)
                                     throw new NotSupportedException("Unsupported native light component worker continuation.");
+                            }
+                        }
                     }
                     finally
                     {
@@ -214,4 +236,6 @@ internal static class PcNativeDrain
             yield return null;
         }
     }
+
+    #endregion
 }

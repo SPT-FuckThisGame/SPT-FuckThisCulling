@@ -17,10 +17,12 @@ internal sealed class LodMembership
     private readonly SuppressionLedger _ledger;
     private readonly GateHoldTable _gateHolds;
     private readonly PcGeometryGate _pc;
-    private DisabledLodGroup[] _slotGroups = Array.Empty<DisabledLodGroup>();
-    private bool[] _slotResolved = Array.Empty<bool>();
-    private readonly Dictionary<Renderer, ShadowLodState> _shadowStates = new Dictionary<Renderer, ShadowLodState>();
-    private readonly HashSet<Renderer> _scratchRenderers = new HashSet<Renderer>();
+    private DisabledLodGroup[] _slotGroups = [];
+    private bool[] _slotResolved = [];
+    private readonly Dictionary<Renderer, ShadowLodState> _shadowStates = [];
+    private readonly HashSet<Renderer> _scratchRenderers = [];
+
+    #region Construction
 
     /// <summary>
     /// Creates the membership view with no per-slot storage. <see cref="Allocate"/> sizes it once the registry capacity is known.
@@ -38,6 +40,8 @@ internal sealed class LodMembership
         _pc = pc;
         _disableLods = disableLods;
     }
+
+    #endregion
 
     #region Per-slot links
 
@@ -162,13 +166,15 @@ internal sealed class LodMembership
                 return false;
         }
         for (int member = 0; member < g.shadowMembers.Length; member++)
+        {
             if (!ShadowMemberHidden(g.shadowMembers[member]))
                 return false;
+        }
+
         return true;
     }
 
-    // The group's current LOD renderer set must be exactly the tracked membership.
-    /// <summary>Whether the group's current LOD renderer set is exactly its tracked membership (GetLODs allocates).</summary>
+    /// <summary>Whether the group's current LOD renderer set is exactly its tracked membership (<c>GetLODs</c> allocates).</summary>
     /// <param name="g">The group.</param>
     internal bool ValidateMembers(DisabledLodGroup g)
     {

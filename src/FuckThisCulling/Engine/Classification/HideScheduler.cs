@@ -234,7 +234,9 @@ internal sealed class HideScheduler
                 QueueHide(index);
             }
             else
+            {
                 _retryCursor++;
+            }
         }
         if (retryMetrics != null)
         {
@@ -283,7 +285,9 @@ internal sealed class HideScheduler
             _hideAttempts++;
         }
         else
+        {
             AddRetry(slot);
+        }
     }
 
     #endregion

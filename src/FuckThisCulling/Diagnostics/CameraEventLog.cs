@@ -18,13 +18,20 @@ internal sealed class CameraEventLog
     private int _eventCount;
     private int _cameraCount;
 
+    /// <summary>One recorded camera callback. Fields are the columns of the cameras sidecar CSV.</summary>
     private struct CameraEvent
     {
+        /// <summary>Unity frame count at the callback.</summary>
         internal int frame;
+        /// <summary>Index of the camera in the log's identity table, or -1 when the identity table was full.</summary>
         internal int identity;
+        /// <summary>Callback stage: 0 gameplay preCull, 1 other-camera preCull, 2 gameplay preRender, 3 gameplay postRender.</summary>
         internal int stage;
+        /// <summary>Number of renderers the engine's ledger owned at the callback (the CSV <c>ownedBefore</c> column).</summary>
         internal int owned;
+        /// <summary>Position of the event in the log.</summary>
         internal int order;
+        /// <summary>Managed id of the thread that delivered the callback.</summary>
         internal int thread;
     }
 
@@ -33,11 +40,14 @@ internal sealed class CameraEventLog
     {
         int identity = -1;
         for (int i = 0; i < _cameraCount; i++)
+        {
             if (ReferenceEquals(_cameras[i], camera))
             {
                 identity = i;
                 break;
             }
+        }
+
         if (identity < 0)
         {
             if (_cameraCount < CameraCapacity)
@@ -46,7 +56,9 @@ internal sealed class CameraEventLog
                 _cameras[_cameraCount++] = camera;
             }
             else
+            {
                 counters.Add(RuntimeMetrics.Counter.CameraIdentityDrops, 1);
+            }
         }
         if (_eventCount == EventCapacity)
         {

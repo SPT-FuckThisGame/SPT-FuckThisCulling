@@ -3,15 +3,23 @@ using FuckThisCulling.PerfectCulling;
 
 namespace FuckThisCulling.Engine;
 
-// CPU composition root of the engine's extracted state components. VisibilityEngine holds it; it is never handed to the components it builds, so
-// no component can reach a sibling through it.
+/// <summary>
+/// The CPU composition root of the engine's extracted state components. <see cref="VisibilityEngine"/> holds it; it is never handed to the components it builds, so no
+/// component can reach a sibling through it.
+/// </summary>
 internal sealed class EngineCore
 {
+    #region Components
+
+    /// <summary>The renderer registry: slot identity, the registered renderer and its kind, the membership flags and the owner bindings.</summary>
     internal RendererRegistry Registry { get; }
+    /// <summary>The per-slot query boxes and the captured coverage settings.</summary>
     internal QueryBoxes Boxes { get; }
     /// <summary>The packet-validity guards of the GPU query ring and the packet generation. Built here so the lifecycle and the scheduler can reach them without the query pipeline.</summary>
     internal PacketGuards Guards { get; }
+    /// <summary>The per-slot proof state (the desired, waiting and in-frustum marks and the confirmation clock) that the admission policy and the slot lifecycle write.</summary>
     internal CandidateTable Candidates { get; }
+    /// <summary>The queue of slots with a hide pending, drained by <see cref="Scheduler"/>.</summary>
     internal HideQueue HideQueue { get; }
     /// <summary>The engine's owned hides and native baselines. Reads only; the mutation capability belongs to <see cref="Suppression"/>.</summary>
     internal SuppressionLedger Ledger { get; }
@@ -45,6 +53,10 @@ internal sealed class EngineCore
     internal CoverageAudit Audit { get; }
     /// <summary>The consumer of the GPU result: the changed-lane loop, the stale and expiry rules, the end-of-pump sequence and the consume timings. Writes the tables only through their owning components.</summary>
     internal ResultConsumer Consumer { get; }
+
+    #endregion
+
+    #region Construction
 
     /// <summary>
     /// Builds the components. The ledger and the gate hold table are created exactly once here. Each table's writer capability goes straight to its one
@@ -82,7 +94,10 @@ internal sealed class EngineCore
             PcFollow, Suppression, Behind, Scheduler, Confirmation, Lifecycle, restoreAll);
     }
 
-    // Fixes the slot capacity and allocates every per-slot array in one step. The staged engine seals in finer steps so preparation can yield between them.
+    /// <summary>
+    /// Fixes the slot capacity and allocates every per-slot array in one step. The staged engine seals in finer steps so preparation can yield between them.
+    /// </summary>
+    /// <param name="capacity">The slot capacity.</param>
     internal void Seal(int capacity)
     {
         Registry.Seal(capacity);
@@ -99,6 +114,8 @@ internal sealed class EngineCore
         Consumer.Allocate(capacity);
         Behind.Allocate(capacity);
     }
+
+    #endregion
 
     #region Restore all
 

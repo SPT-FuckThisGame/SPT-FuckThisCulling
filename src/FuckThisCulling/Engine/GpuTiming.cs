@@ -5,12 +5,23 @@ using UnityEngine;
 
 namespace FuckThisCulling.Engine;
 
+/// <summary>
+/// The managed side of the native D3D11 timing helper (<c>FuckThisCullingTiming.dll</c>, built from <c>native/GpuTiming.cpp</c>): GPU timestamps of the Hi-Z and query
+/// passes. The helper's plugin event (<see cref="Callback"/>) is issued from the query command buffer; <see cref="Drain"/> takes the finished records on the main thread.
+/// </summary>
+/// <remarks>
+/// Optional instrumentation behind the <c>GpuTimers</c> setting. The constructor throws when the helper cannot be used; the owner logs once and runs without timing.
+/// The native module is loaded once per process and stays loaded.
+/// </remarks>
 internal sealed class GpuTiming : IDisposable
 {
+    /// <summary>One native timestamp record, filled by the helper on <see cref="Drain"/>. The layout is the native struct's: 24 bytes, checked by the constructor.</summary>
     [StructLayout(LayoutKind.Sequential)]
     internal struct Record
     {
+        /// <summary>The token of the query whose packet the plugin events carried, and a reserved field the managed side never reads.</summary>
         internal int token, reserved;
+        /// <summary>The GPU time of the Hi-Z pass and of the query pass, in milliseconds.</summary>
         internal double hizMs, queryMs;
     }
 
@@ -32,6 +43,7 @@ internal sealed class GpuTiming : IDisposable
     private readonly Record[] _records = new Record[128];
     private static IntPtr _module;
 
+    /// <summary>The native plugin-event function pointer for <c>CommandBuffer.IssuePluginEventAndData</c>; zero after <see cref="Dispose"/>.</summary>
     internal IntPtr Callback { get; private set; }
 
     private double _hiZ;
@@ -59,6 +71,10 @@ internal sealed class GpuTiming : IDisposable
     /// <summary>The number of completed timing samples.</summary>
     internal int Samples => _samples;
 
+    /// <summary>Loads the native helper (once per process) and initializes it for a texture.</summary>
+    /// <param name="directory">The folder that contains <c>FuckThisCullingTiming.dll</c>.</param>
+    /// <param name="texture">The Hi-Z texture whose native pointer initializes the helper.</param>
+    /// <exception cref="InvalidOperationException">The record layout differs from the native one, the module cannot be loaded, the initialization fails or the helper exposes no plugin event.</exception>
     internal GpuTiming(string directory, RenderTexture texture)
     {
         if (Marshal.SizeOf<Record>() != 24)
@@ -78,6 +94,7 @@ internal sealed class GpuTiming : IDisposable
         }
     }
 
+    /// <summary>Takes the finished records from the helper: the last pass times, the accumulated total and the sample count advance per record; the drop and invalid counts are those of this drain.</summary>
     internal void Drain()
     {
         int count = ftfx25_gpu_take(_records, _records.Length, out _drops, out _invalid);
@@ -90,6 +107,7 @@ internal sealed class GpuTiming : IDisposable
         }
     }
 
+    /// <summary>Shuts the helper down; repeated calls do nothing.</summary>
     public void Dispose()
     {
         if (Callback != IntPtr.Zero)

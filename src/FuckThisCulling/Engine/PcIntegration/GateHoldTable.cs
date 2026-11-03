@@ -15,7 +15,7 @@ namespace FuckThisCulling.Engine;
 /// </remarks>
 internal sealed class GateHoldTable
 {
-    private bool[] _held = Array.Empty<bool>();
+    private bool[] _held = [];
     private int _heldCount;
     private bool _writerIssued;
 
@@ -75,8 +75,12 @@ internal sealed class GateHoldTable
     {
         private readonly GateHoldTable _table;
 
-        // A nested type's private constructor is not reachable from Create, so the one-writer rule is enforced here: the table issues exactly one Writer,
-        // and Create (the only holder of a fresh table) takes it.
+        /// <summary>
+        /// Binds the writer to its table. A nested type's private constructor is not reachable from <see cref="GateHoldTable.Create"/>, so the
+        /// one-writer rule is enforced here: the table issues exactly one writer, and <c>Create</c> (the only holder of a fresh table) takes it.
+        /// </summary>
+        /// <param name="table">The table this writer mutates; it must not have issued a writer yet.</param>
+        /// <exception cref="InvalidOperationException">The table already issued its writer.</exception>
         internal Writer(GateHoldTable table)
         {
             if (table._writerIssued)

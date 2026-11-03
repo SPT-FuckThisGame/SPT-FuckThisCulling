@@ -7,8 +7,24 @@ using HarmonyLib;
 
 namespace FuckThisCulling.Native;
 
+/// <summary>
+/// All-static, process-global Harmony interception of EFT's native distance and frustum light and object <c>CullingManager.Update</c>,
+/// independent of Hi-Z ownership in both A and D mode.
+/// </summary>
+/// <remarks>
+/// <para>
+/// With measurement, logging and the state mirror all off, the native Update is untouched (the prefix returns true). Otherwise the prefix runs the replacement
+/// <see cref="Step"/>, which times the stages of one Update and, with the state mirror, skips <c>SetVisibility</c> for objects whose observed state is unchanged
+/// while preserving the native light update cadence.
+/// </para>
+/// <para>
+/// An unsupported <c>CullingManager</c> layout leaves the native Update in place. Any fault in the replacement relinquishes mirror ownership, reports once and returns to the native Update
+/// until a real setting change (<see cref="Configure"/> clears the fault). Main-thread only; the state is process-global because the Harmony hooks are static.
+/// </para>
+/// </remarks>
 internal static class NativeCullingManager
 {
+    /// <summary>Harmony owner id of this interception, derived from the plugin GUID; <see cref="Uninstall"/> only unpatches this owner.</summary>
     internal const string HarmonyId = PluginInfo.Guid + ".native-culling-manager";
     private static long _setVisibilityCalls;
     private static long _customUpdateCalls;
@@ -28,7 +44,12 @@ internal static class NativeCullingManager
     internal static long MirrorMismatchesTotal => _mirrorMismatchesTotal;
     /// <summary>Why the CullingManager layout is unsupported, or null while it is supported.</summary>
     internal static string Unsupported => _unsupported;
+    /// <summary>True while the state mirror holds mirrored slot state for a <c>CullingManager</c>.</summary>
     internal static bool MirrorActive => !ReferenceEquals(_mirroredManager, null);
+    /// <summary>
+    /// The status line shown in the Native CullingManager settings drawer: the last closed one-second measurement window, or the off/measuring/waiting state,
+    /// followed by the mirror state and any unsupported or fault reasons.
+    /// </summary>
     internal static string Status { get; private set; } = "CullingManager measurement off";
     private static bool _measureUpdateTimings;
     private static bool _logUpdateTimings;
@@ -63,11 +84,16 @@ internal static class NativeCullingManager
     private const byte Light = 2;
     private const byte AdvancedLight = 3;
 
+    /// <summary>The stage of one intercepted Update; a fault reports it and the early stages still schedule the culling jobs.</summary>
     private enum Stage
     {
+        /// <summary>Waiting for the native culling job to finish.</summary>
         Finish,
+        /// <summary>Applying visibility and custom updates to the active slots.</summary>
         Apply,
+        /// <summary>Scheduling the next culling jobs.</summary>
         Schedule,
+        /// <summary>The Update finished.</summary>
         Complete,
     }
 
@@ -82,6 +108,16 @@ internal static class NativeCullingManager
     private static long _lightsSeen;
     private static int _lastActiveCount;
 
+    #region Install and settings
+
+    /// <summary>
+    /// Applies the measurement, logging and state-mirror settings live. A real change restarts the measurement window and clears a previous fault;
+    /// disabling the mirror relinquishes its state.
+    /// </summary>
+    /// <param name="measure">Time each Update stage over one-second windows.</param>
+    /// <param name="log">Also log each closed window (implies measuring).</param>
+    /// <param name="mirror">Skip untouched objects through the state mirror.</param>
+    /// <param name="validateAll">Validate every mirrored slot each frame instead of 32 round-robin.</param>
     internal static void Configure(bool measure, bool log, bool mirror, bool validateAll)
     {
         if (_measureUpdateTimings == measure && _logUpdateTimings == log && _stateMirrorLoop == mirror && _validateStateMirrorEveryFrame == validateAll)
@@ -105,6 +141,11 @@ internal static class NativeCullingManager
         RefreshStatus();
     }
 
+    /// <summary>
+    /// Resolves the <c>CullingManager</c> layout and patches <c>Update</c>, then tries the mirror hooks; a mirror failure removes the partial mirror hooks and keeps the
+    /// measurement-only interception. Idempotent while installed.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The layout is unsupported; the interception is marked unsupported and uninstalled and the native Update stays untouched.</exception>
     internal static void Install()
     {
         if (_harmony != null)
@@ -138,6 +179,7 @@ internal static class NativeCullingManager
         }
     }
 
+    /// <summary>Relinquishes the mirror and unpatches this owner's Harmony patches only; the native Update runs untouched afterwards.</summary>
     internal static void Uninstall()
     {
         Relinquish("uninstall");
@@ -153,12 +195,18 @@ internal static class NativeCullingManager
         }
     }
 
+    /// <summary>Marks the layout unsupported (relinquishing the mirror) so the native Update runs untouched.</summary>
+    /// <param name="reason">Shown in <see cref="Status"/>.</param>
     internal static void SetUnsupported(string reason)
     {
         Relinquish("unsupported layout");
         _unsupported = reason;
         RefreshStatus();
     }
+
+    #endregion
+
+    #region Layout resolution
 
     private static void Resolve()
     {
@@ -220,11 +268,11 @@ internal static class NativeCullingManager
     private static void InstallMirrorHooks()
     {
         // Resolve the entire contract before installing any observer.
-        var setVisibility = ExactMethod(typeof(CullingObject), "SetVisibility", typeof(void), new[] { typeof(bool) });
-        var setAutocull = ExactMethod(typeof(CullingObject), "SetAutocullVisibility", typeof(void), new[] { typeof(bool) });
-        var register = ExactMethod(typeof(CullingManager), "Register", typeof(int), new[] { typeof(ICullable) });
-        var settings = ExactMethod(typeof(CullingManager), "UpdateCullingSettings", typeof(void), new[] { typeof(ICullable), typeof(int) });
-        var unregister = ExactMethod(typeof(CullingManager), "Unregister", typeof(void), new[] { typeof(ICullable) });
+        var setVisibility = ExactMethod(typeof(CullingObject), "SetVisibility", typeof(void), [typeof(bool)]);
+        var setAutocull = ExactMethod(typeof(CullingObject), "SetAutocullVisibility", typeof(void), [typeof(bool)]);
+        var register = ExactMethod(typeof(CullingManager), "Register", typeof(int), [typeof(ICullable)]);
+        var settings = ExactMethod(typeof(CullingManager), "UpdateCullingSettings", typeof(void), [typeof(ICullable), typeof(int)]);
+        var unregister = ExactMethod(typeof(CullingManager), "Unregister", typeof(void), [typeof(ICullable)]);
         var clear = ExactMethod(typeof(CullingManager), "ClearAllData", typeof(void), Type.EmptyTypes);
         _harmony.Patch(setVisibility, postfix: new HarmonyMethod(typeof(NativeCullingManager), nameof(ObjectStatePostfix)));
         _harmony.Patch(setAutocull, postfix: new HarmonyMethod(typeof(NativeCullingManager), nameof(ObjectStatePostfix)));
@@ -233,6 +281,10 @@ internal static class NativeCullingManager
         _harmony.Patch(unregister, prefix: new HarmonyMethod(typeof(NativeCullingManager), nameof(UnregisterPrefix)));
         _harmony.Patch(clear, prefix: new HarmonyMethod(typeof(NativeCullingManager), nameof(ClearPrefix)));
     }
+
+    #endregion
+
+    #region Update interception
 
     private static bool Prefix(CullingManager __instance)
     {
@@ -246,7 +298,7 @@ internal static class NativeCullingManager
         catch (Exception error)
         {
             Fault(_stage + ": " + error.Message, error);
-            if (_stage == Stage.Finish || _stage == Stage.Apply)
+            if (_stage is Stage.Finish or Stage.Apply)
             {
                 try
                 {
@@ -261,7 +313,14 @@ internal static class NativeCullingManager
         return false;
     }
 
-    // Native field/list re-reads across callbacks are deliberate: setters can change membership.
+    /// <summary>
+    /// One replacement Update: finish the culling job, apply visibility and custom updates to the active slots, then schedule the next jobs.
+    /// Native field/list re-reads across callbacks are deliberate: setters can change membership. A failure faults the interception and rethrows.
+    /// </summary>
+    /// <param name="manager">The manager being updated.</param>
+    /// <param name="mirror">Use the state mirror.</param>
+    /// <param name="validateAll">Validate every mirrored slot instead of 32 round-robin.</param>
+    /// <param name="measure">Record stage timings and call counters.</param>
     internal static void Step(CullingManager manager, bool mirror, bool validateAll, bool measure)
     {
         try
@@ -370,7 +429,7 @@ internal static class NativeCullingManager
 
     private static bool IsLight(byte value)
     {
-        return value == Light || value == AdvancedLight;
+        return value is Light or AdvancedLight;
     }
 
     private static void NativeCustomUpdate(CullingManager.CullingObjectData[] data, int slot, bool measure)
@@ -388,6 +447,10 @@ internal static class NativeCullingManager
                 _lightCustomUpdateCalls++;
         }
     }
+
+    #endregion
+
+    #region State mirror
 
     private static void EnsureMirror(CullingManager manager, CullingManager.CullingObjectData[] data)
     {
@@ -469,7 +532,9 @@ internal static class NativeCullingManager
             }
             // Also supports direct Step without installed observers.
             if (!ReferenceEquals(_owner[slot], entry.CullingObject))
+            {
                 SyncSlot(data, slot);
+            }
             else if (_kind[slot] != Other)
             {
                 var culling = (CullingObject)_owner[slot];
@@ -565,6 +630,11 @@ internal static class NativeCullingManager
             _advancedCurrent((CullingAdvancedLightObject)obj) = _counter[slot];
     }
 
+    /// <summary>
+    /// Writes each mirrored light's tracked counter back to its native object, then drops the mirror arrays so the native Update owns the cadence again.
+    /// A no-op while the mirror is inactive; a failing write faults the interception after every slot was attempted.
+    /// </summary>
+    /// <param name="reason">Why ownership is returned.</param>
     internal static void Relinquish(string reason)
     {
         if (!MirrorActive)
@@ -578,8 +648,7 @@ internal static class NativeCullingManager
             }
             catch (Exception error)
             {
-                if (failure == null)
-                    failure = error;
+                failure ??= error;
             }
         }
         _mirroredManager = null;
@@ -676,6 +745,10 @@ internal static class NativeCullingManager
         }
     }
 
+    #endregion
+
+    #region Fault and status
+
     private static void Fault(string reason, Exception error)
     {
         bool first = !_faulted;
@@ -741,4 +814,6 @@ internal static class NativeCullingManager
                 : "CullingManager measuring; waiting for a 1 s Update window")
             + " | mirror " + (MirrorActive ? "on" : "off") + Reasons();
     }
+
+    #endregion
 }

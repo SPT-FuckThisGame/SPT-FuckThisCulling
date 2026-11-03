@@ -27,6 +27,8 @@ internal sealed class SlotEligibility
         _seams = seams;
     }
 
+    #region Native glass
+
     /// <summary>Whether the native window manager owns glass panes; panes are not covered while it does.</summary>
     internal bool NativeGlassActive => _nativeGlassActive;
 
@@ -48,6 +50,10 @@ internal sealed class SlotEligibility
         _nativeGlassActive = manager;
         return true;
     }
+
+    #endregion
+
+    #region Eligibility rules
 
     /// <summary>The eligibility reason of a renderer's facts (the census evaluates unregistered renderers).</summary>
     /// <param name="f">The renderer's facts.</param>
@@ -137,4 +143,6 @@ internal sealed class SlotEligibility
                 break;
         }
     }
+
+    #endregion
 }

@@ -14,54 +14,405 @@ using static FuckThisCulling.Diagnostics.DiagnosticFormat;
 
 namespace FuckThisCulling.Diagnostics;
 
-// All storage and profiler recorders belong to an explicit capture. No renderer metadata lookup in hooks.
+/// <summary>
+/// One explicit measurement capture: interval counters, phase timings, provenance, audit lane, reason and outcome conservation and camera attribution.
+/// All storage and profiler recorders belong to the capture. No renderer metadata lookup in hooks.
+/// </summary>
+/// <remarks>
+/// The capture is the one owner of its parts, each in this folder: <see cref="CounterLedger"/>, <see cref="SampleRows"/>, <see cref="ProfilerRecorderSet"/>,
+/// <see cref="CallbackThreadTracker"/>, <see cref="CameraEventLog"/> and <see cref="AuditCapture"/>. Counter updates (<see cref="Add"/>, <see cref="Duration"/>,
+/// <see cref="Elapsed"/>) are atomic; sampling, boundary calls and <see cref="Stop"/> belong to the capture's main thread. A callback on any other thread is
+/// counted as <see cref="Counter.ThreadMismatch"/>, which invalidates aggregation for the whole capture. Output is never overwritten: the constructor refuses existing files.
+/// </remarks>
 internal sealed class RuntimeMetrics : IDisposable
 {
+    #region Counter catalogue
+
+    /// <summary>
+    /// The cumulative counters of a capture. Declaration order is the persisted CSV column order (one <c>delta&lt;Name&gt;</c> column each, <see cref="Counter.Count"/> excluded)
+    /// and the totals sidecar order: never reorder or renumber. Names ending <c>Ms</c> accumulate nanoseconds and export milliseconds; every other counter is an
+    /// event, frame, byte or sample sum. Nested spans are not additive.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="CounterLedger"/> relies on the contiguous run <c>EligibilityRetired</c> through <c>CoverageMovable</c> having the same order and length as the
+    /// <c>BackgroundAuditEligibilityRetired</c> through <c>BackgroundAuditCoverageMovable</c> run: the background-audit counters are the growth of those reason totals over one audit batch.
+    /// </remarks>
     internal enum Counter
     {
-        PrepareMs, PrepareCalls, ConsumeMs, ConsumeCalls, CallbackMs, CallbackCalls, CopyMs, CopyCalls, CopyBytes,
-        OtherCameraMs, OtherCameraCalls, OtherRestoreMs, OtherRestoreCalls, DecodeMs, DecodeCalls, SetupMs, SetupCalls, ScanMs, ScanCalls,
-        ClassificationMs, ClassificationCalls, ConfirmationMs, ConfirmationCalls, DiagnosticDecodeMs, DiagnosticDecodeCalls,
-        RestoreMs, RestoreCalls, HideApplyMs, HideApplyCalls, RetryMs, RetryPasses,
-        CoverageMs, CoverageCalls, CoverageNoRegistry, AuditMs, AuditCalls, AuditVisits, AuditColdVisits, AuditActiveProofVisits, AuditBudgetExhausted,
-        AuditRetired, AuditAlreadyChecked, AuditMissingRenderer, AuditPlayer, AuditIneligibleOrDisabled, AuditIneligible, AuditExternalDisabled,
-        AuditBoundsRead, AuditColdBoundsRead, AuditActiveProofBoundsRead, AuditWithinProof, AuditRebuilt, AuditUnchanged, BoundsReads,
-        EligibilityRetired, EligibilityMissingRenderer, EligibilityProxy, EligibilitySky, EligibilityCoverage, EligibilityInactive, EligibilityLayer, EligibilityPolicy, EligibilityAccepted,
-        CoveragePlayer, CoverageUnknownDriver, CoverageNativeGlass, CoverageWindow, CoverageLoot, CoverageMovable,
-        OwnerInspections, OwnerDeferred, DirtyBoundsEntries, BoundsUploadRanges, BoundsUploadElements,
-        ShadowOwnershipTransitions, ShadowOwnershipFanout, ShadowGroupTransitions, ShadowGroupFanout, ShadowRendererTransitions, ShadowWrites,
-        DesiredRequeuePasses, DesiredRequeueVisits, HideQueued, HideCancelled, HideDequeued, HideInvalidDequeued, HideApplied,
-        QueueAdmissionAgeFrames, QueueAdmissionAgeSamples, QueueApplicationAgeFrames, QueueApplicationAgeSamples, QueueAgeUnknown,
-        ProofAdmissionAgeFrames, ProofAdmissionAgeSamples, ProofAdmissionAgeUnknown,
-        ConfirmationAdmissions, CanonicalStateTransitions, ActionableChanges,
-        ScanTokenGapFallback, ScanInitialFallback, ScanDenseFallback, ScanGpuSparse, DecoderTokenGapEvents, DecoderSkippedTokens,
-        ReadySuperseded, ReadyRejected, Submissions, Completions, CompletionIgnored, CompletionErrors,
-        CompletionSourceAgeFrames, CompletionAgeSamples, CompletionAgeUnknown, ConsumedSourceAgeFrames, ConsumedAgeSamples,
-        ConsumedCompletionAgeFrames, ConsumedCompletionAgeSamples, ConsumedCompletionAgeUnknown,
-        OverlayObserveMs, OverlayObserveCalls, OverlayRefreshMs, OverlayRefreshCalls, OverlayRepaintMs, OverlayRepaintCalls,
-        CameraEventDrops, CameraIdentityDrops, CallbackThreadIdentityDrops, ThreadMismatch, ConsumeFrozen, ConsumeCoverageInvalid,
-        ConsumeInactive, ConsumeAwaitingResult, OtherNonGame, OtherNoOwned, OtherMaskExcluded,
-        PrepareWrongCamera, PrepareDisposed, PrepareInvalid, PrepareFrozen, PrepareRaidInactive, PrepareModeInactive, PrepareDuplicateFrame,
-        BackgroundAuditEligibilityRetired, BackgroundAuditEligibilityMissingRenderer, BackgroundAuditEligibilityProxy,
-        BackgroundAuditEligibilitySky, BackgroundAuditEligibilityCoverage, BackgroundAuditEligibilityInactive,
-        BackgroundAuditEligibilityLayer, BackgroundAuditEligibilityPolicy, BackgroundAuditEligibilityAccepted,
-        BackgroundAuditCoveragePlayer, BackgroundAuditCoverageUnknownDriver, BackgroundAuditCoverageNativeGlass,
-        BackgroundAuditCoverageWindow, BackgroundAuditCoverageLoot, BackgroundAuditCoverageMovable,
+        /// <summary>Time of the PreRender prepare step that builds and submits the next query.</summary>
+        PrepareMs,
+        /// <summary>Prepare steps that passed every entry guard; the Prepare* rejection counters cover the rest.</summary>
+        PrepareCalls,
+        /// <summary>Time of the gameplay camera's PreCull result consume, including coverage, decode and apply.</summary>
+        ConsumeMs,
+        /// <summary>Gameplay-camera consume steps, including early returns (frozen, coverage invalid).</summary>
+        ConsumeCalls,
+        /// <summary>Time spent in GPU readback completion callbacks.</summary>
+        CallbackMs,
+        /// <summary>GPU readback completion callbacks.</summary>
+        CallbackCalls,
+        /// <summary>Time copying completed readback data into its query slot.</summary>
+        CopyMs,
+        /// <summary>Readback copies into a query slot.</summary>
+        CopyCalls,
+        /// <summary>Bytes copied by readback copies (four bytes per element).</summary>
+        CopyBytes,
+        /// <summary>Inclusive time of other-camera PreCull handling; includes <see cref="OtherRestoreMs"/>.</summary>
+        OtherCameraMs,
+        /// <summary>Other-camera PreCull handlings begun.</summary>
+        OtherCameraCalls,
+        /// <summary>Time of restores performed for other cameras.</summary>
+        OtherRestoreMs,
+        /// <summary>Restores performed for other cameras.</summary>
+        OtherRestoreCalls,
+        /// <summary>Time of packet decode; includes setup, scan, classification, confirmation and diagnostic decode.</summary>
+        DecodeMs,
+        /// <summary>Packet decodes.</summary>
+        DecodeCalls,
+        /// <summary>Time of the decode setup phase.</summary>
+        SetupMs,
+        /// <summary>Decode setup phases run.</summary>
+        SetupCalls,
+        /// <summary>Time of the decode scan phase.</summary>
+        ScanMs,
+        /// <summary>Decode scan phases run.</summary>
+        ScanCalls,
+        /// <summary>Time of the classification phase.</summary>
+        ClassificationMs,
+        /// <summary>Classification phases run.</summary>
+        ClassificationCalls,
+        /// <summary>Time of the confirmation phase.</summary>
+        ConfirmationMs,
+        /// <summary>Confirmation phases run.</summary>
+        ConfirmationCalls,
+        /// <summary>Time of the diagnostic decode phase.</summary>
+        DiagnosticDecodeMs,
+        /// <summary>Diagnostic decode phases run.</summary>
+        DiagnosticDecodeCalls,
+        /// <summary>Time of restores of owned renderers (restore triggers, consume-time restores and the suppression pump).</summary>
+        RestoreMs,
+        /// <summary>Restores of owned renderers.</summary>
+        RestoreCalls,
+        /// <summary>Time applying hides; includes <see cref="RetryMs"/> and queued geometry validation.</summary>
+        HideApplyMs,
+        /// <summary>Hide application passes.</summary>
+        HideApplyCalls,
+        /// <summary>Time of hide retry passes.</summary>
+        RetryMs,
+        /// <summary>Hide retry passes.</summary>
+        RetryPasses,
+        /// <summary>Time of the coverage batch the slot lifecycle runs; part of consume.</summary>
+        CoverageMs,
+        /// <summary>Coverage batches run by the slot lifecycle.</summary>
+        CoverageCalls,
+        /// <summary>Kept column that nothing increments; always 0.</summary>
+        CoverageNoRegistry,
+        /// <summary>Shared inclusive time of the fallback audit, fast and cold-recovery visits together.</summary>
+        AuditMs,
+        /// <summary>Fallback audit invocations.</summary>
+        AuditCalls,
+        /// <summary>Actual fallback audit visits; equals <see cref="FastAuditVisits"/> plus <see cref="ColdRecoveryVisits"/>.</summary>
+        AuditVisits,
+        /// <summary>Visits to entries with no active proof state (not owned, queued, desired or waiting); describes proof state, not scheduler lane.</summary>
+        AuditColdVisits,
+        /// <summary>Visits to entries that were owned, queued, desired or waiting.</summary>
+        AuditActiveProofVisits,
+        /// <summary>Audit visit loops stopped because the shared audit time budget ran out.</summary>
+        AuditBudgetExhausted,
+        /// <summary>Dynamic-entry refreshes that returned early on a retired slot. The Audit early-return counters cover every refresh invocation, audit or direct validation.</summary>
+        AuditRetired,
+        /// <summary>Refreshes that returned early because the slot was already checked in this pass.</summary>
+        AuditAlreadyChecked,
+        /// <summary>Refreshes that returned early because the renderer was gone; the slot is retired.</summary>
+        AuditMissingRenderer,
+        /// <summary>Refreshes that returned early on a player renderer.</summary>
+        AuditPlayer,
+        /// <summary>Refreshes that found the renderer ineligible or externally disabled; split into <see cref="AuditIneligible"/> and <see cref="AuditExternalDisabled"/>.</summary>
+        AuditIneligibleOrDisabled,
+        /// <summary>Refreshes that found the renderer ineligible.</summary>
+        AuditIneligible,
+        /// <summary>Refreshes that found an eligible renderer disabled by another owner.</summary>
+        AuditExternalDisabled,
+        /// <summary>Refreshes that read renderer bounds.</summary>
+        AuditBoundsRead,
+        /// <summary>Bounds reads of entries with no active proof state.</summary>
+        AuditColdBoundsRead,
+        /// <summary>Bounds reads of entries that were owned, queued, desired or waiting.</summary>
+        AuditActiveProofBoundsRead,
+        /// <summary>Refreshes whose transform change stayed within the existing proof.</summary>
+        AuditWithinProof,
+        /// <summary>Refreshes that rebuilt the entry's bounds and marked them dirty.</summary>
+        AuditRebuilt,
+        /// <summary>Refreshes that found the entry unchanged.</summary>
+        AuditUnchanged,
+        /// <summary>All renderer bounds reads by the dynamic refresh and the slot lifecycle, including reads outside fallback audits.</summary>
+        BoundsReads,
+        /// <summary>Eligibility checks that ended on a retired slot. Eligibility counts are check occurrences, not one per renderer.</summary>
+        EligibilityRetired,
+        /// <summary>Eligibility checks that ended on a missing renderer.</summary>
+        EligibilityMissingRenderer,
+        /// <summary>Eligibility checks that ended on a proxy renderer.</summary>
+        EligibilityProxy,
+        /// <summary>Eligibility checks that ended on a sky renderer.</summary>
+        EligibilitySky,
+        /// <summary>Eligibility checks rejected by a coverage family; the Coverage* counters split them by family.</summary>
+        EligibilityCoverage,
+        /// <summary>Eligibility checks that ended on an inactive game object.</summary>
+        EligibilityInactive,
+        /// <summary>Eligibility checks rejected by layer.</summary>
+        EligibilityLayer,
+        /// <summary>Eligibility checks rejected by policy (coverage not active, or panes excluded).</summary>
+        EligibilityPolicy,
+        /// <summary>Eligibility checks that accepted the renderer.</summary>
+        EligibilityAccepted,
+        /// <summary>Coverage rejections of player renderers.</summary>
+        CoveragePlayer,
+        /// <summary>Coverage rejections of unknown-driver renderers.</summary>
+        CoverageUnknownDriver,
+        /// <summary>Coverage rejections of native-glass renderers.</summary>
+        CoverageNativeGlass,
+        /// <summary>Coverage rejections of window renderers.</summary>
+        CoverageWindow,
+        /// <summary>Coverage rejections of loot renderers.</summary>
+        CoverageLoot,
+        /// <summary>Coverage rejections of movable renderers.</summary>
+        CoverageMovable,
+        /// <summary>Owner inspections dequeued by the slot lifecycle.</summary>
+        OwnerInspections,
+        /// <summary>Owner inspections requeued instead of processed.</summary>
+        OwnerDeferred,
+        /// <summary>Dirty bounds entries uploaded to the GPU.</summary>
+        DirtyBoundsEntries,
+        /// <summary>Bounds upload ranges.</summary>
+        BoundsUploadRanges,
+        /// <summary>Bounds upload elements.</summary>
+        BoundsUploadElements,
+        /// <summary>Shadow ownership transitions of renderers.</summary>
+        ShadowOwnershipTransitions,
+        /// <summary>Shadow groups reached by shadow ownership transitions.</summary>
+        ShadowOwnershipFanout,
+        /// <summary>Shadow group suppression transitions.</summary>
+        ShadowGroupTransitions,
+        /// <summary>Shadow renderers in the groups that transitioned.</summary>
+        ShadowGroupFanout,
+        /// <summary>Shadow renderer suppression transitions.</summary>
+        ShadowRendererTransitions,
+        /// <summary>Native renderer writes of the shadow policy.</summary>
+        ShadowWrites,
+        /// <summary>Desired-hide requeue passes.</summary>
+        DesiredRequeuePasses,
+        /// <summary>Entries requeued by desired-hide requeue passes.</summary>
+        DesiredRequeueVisits,
+        /// <summary>Hides queued during this capture.</summary>
+        HideQueued,
+        /// <summary>Queued hides cancelled before they were dequeued.</summary>
+        HideCancelled,
+        /// <summary>Queued hides dequeued.</summary>
+        HideDequeued,
+        /// <summary>Dequeued hides skipped because they were stale, invalid, externally disabled or failed pending-geometry validation; they cost a visit, not apply budget.</summary>
+        HideInvalidDequeued,
+        /// <summary>Hides applied to native renderer state.</summary>
+        HideApplied,
+        /// <summary>Sum of frames between a queued hide's enqueue and its dequeue, sampled at dequeue; divide by <see cref="QueueAdmissionAgeSamples"/>.</summary>
+        QueueAdmissionAgeFrames,
+        /// <summary>Denominator of <see cref="QueueAdmissionAgeFrames"/>.</summary>
+        QueueAdmissionAgeSamples,
+        /// <summary>Sum of frames between enqueue and a successful application; divide by <see cref="QueueApplicationAgeSamples"/>.</summary>
+        QueueApplicationAgeFrames,
+        /// <summary>Denominator of <see cref="QueueApplicationAgeFrames"/>.</summary>
+        QueueApplicationAgeSamples,
+        /// <summary>Dequeued or applied hides whose enqueue was not observed during this capture.</summary>
+        QueueAgeUnknown,
+        /// <summary>Sum of frames between a candidate waiting for proof and its confirmation admission; divide by <see cref="ProofAdmissionAgeSamples"/>.</summary>
+        ProofAdmissionAgeFrames,
+        /// <summary>Denominator of <see cref="ProofAdmissionAgeFrames"/>.</summary>
+        ProofAdmissionAgeSamples,
+        /// <summary>Confirmation admissions whose waiting start was not observed during this capture.</summary>
+        ProofAdmissionAgeUnknown,
+        /// <summary>Candidates admitted by the confirmation policy.</summary>
+        ConfirmationAdmissions,
+        /// <summary>Per-lane canonical state transitions after filtering; excludes forced metadata revisits and is not a raw packet flip count.</summary>
+        CanonicalStateTransitions,
+        /// <summary>Actionable renderer changes found by decodes.</summary>
+        ActionableChanges,
+        /// <summary>Full scans taken because the packet did not chain from the previously decoded token (a token gap, or a packet without this engine's mask layout).</summary>
+        ScanTokenGapFallback,
+        /// <summary>Full scans with no earlier decoded packet; also counted when a chained scan used neither the GPU sparse list nor the dense mode.</summary>
+        ScanInitialFallback,
+        /// <summary>Chained scans that used the dense scan mode.</summary>
+        ScanDenseFallback,
+        /// <summary>Chained scans served by the GPU sparse change list.</summary>
+        ScanGpuSparse,
+        /// <summary>Gaps detected in the decoded packet token sequence.</summary>
+        DecoderTokenGapEvents,
+        /// <summary>Packet tokens skipped across those gaps.</summary>
+        DecoderSkippedTokens,
+        /// <summary>Ready readback packets superseded by a newer one before consumption.</summary>
+        ReadySuperseded,
+        /// <summary>Ready readback packets rejected.</summary>
+        ReadyRejected,
+        /// <summary>Physical query packet submissions.</summary>
+        Submissions,
+        /// <summary>Physical readback completions.</summary>
+        Completions,
+        /// <summary>Completions ignored because the pipeline stopped or the slot's generation was stale.</summary>
+        CompletionIgnored,
+        /// <summary>Completions that failed (readback error or invalid source metadata).</summary>
+        CompletionErrors,
+        /// <summary>Sum of frames between a packet's source frame and its readback completion; divide by <see cref="CompletionAgeSamples"/>.</summary>
+        CompletionSourceAgeFrames,
+        /// <summary>Denominator of <see cref="CompletionSourceAgeFrames"/>.</summary>
+        CompletionAgeSamples,
+        /// <summary>Completions delivered off the capture's main thread, whose age is unknown.</summary>
+        CompletionAgeUnknown,
+        /// <summary>Sum of frames between a consumed packet's source frame and its consume; divide by <see cref="ConsumedAgeSamples"/>.</summary>
+        ConsumedSourceAgeFrames,
+        /// <summary>Denominator of <see cref="ConsumedSourceAgeFrames"/>.</summary>
+        ConsumedAgeSamples,
+        /// <summary>Sum of frames between a consumed packet's completion and its consume; divide by <see cref="ConsumedCompletionAgeSamples"/>.</summary>
+        ConsumedCompletionAgeFrames,
+        /// <summary>Denominator of <see cref="ConsumedCompletionAgeFrames"/>.</summary>
+        ConsumedCompletionAgeSamples,
+        /// <summary>Consumed packets whose completion was not observed by this capture.</summary>
+        ConsumedCompletionAgeUnknown,
+        /// <summary>Time of the overlay's metric observation.</summary>
+        OverlayObserveMs,
+        /// <summary>Overlay metric observations.</summary>
+        OverlayObserveCalls,
+        /// <summary>Time of overlay panel refreshes.</summary>
+        OverlayRefreshMs,
+        /// <summary>Overlay panel refreshes.</summary>
+        OverlayRefreshCalls,
+        /// <summary>Time of overlay repaints.</summary>
+        OverlayRepaintMs,
+        /// <summary>Overlay repaints.</summary>
+        OverlayRepaintCalls,
+        /// <summary>Camera events dropped because the event log was full.</summary>
+        CameraEventDrops,
+        /// <summary>Camera identities dropped because the identity table was full.</summary>
+        CameraIdentityDrops,
+        /// <summary>Callback thread identities not retained because the tracker's table was full.</summary>
+        CallbackThreadIdentityDrops,
+        /// <summary>Callbacks or batch boundaries seen off the capture's main thread; any nonzero value invalidates aggregation for the whole capture.</summary>
+        ThreadMismatch,
+        /// <summary>Gameplay-camera consumes skipped because the engine was frozen.</summary>
+        ConsumeFrozen,
+        /// <summary>Gameplay-camera consumes skipped because coverage was invalid.</summary>
+        ConsumeCoverageInvalid,
+        /// <summary>Consumes skipped because the diagnostic state was inactive.</summary>
+        ConsumeInactive,
+        /// <summary>Consumes skipped while waiting for a fresh result, with visibility retained.</summary>
+        ConsumeAwaitingResult,
+        /// <summary>Other-camera callbacks skipped because the camera is not a game camera.</summary>
+        OtherNonGame,
+        /// <summary>Other-camera callbacks skipped because no renderer was owned.</summary>
+        OtherNoOwned,
+        /// <summary>Other-camera callbacks skipped because the camera's culling mask excluded the owned renderers.</summary>
+        OtherMaskExcluded,
+        /// <summary>Prepare calls rejected because the camera was not the gameplay camera.</summary>
+        PrepareWrongCamera,
+        /// <summary>Prepare calls rejected because the engine was disposed.</summary>
+        PrepareDisposed,
+        /// <summary>Prepare calls rejected because the engine was invalid.</summary>
+        PrepareInvalid,
+        /// <summary>Prepare calls rejected because the engine was frozen.</summary>
+        PrepareFrozen,
+        /// <summary>Prepare calls rejected because the raid was not live.</summary>
+        PrepareRaidInactive,
+        /// <summary>Prepare calls rejected because mode D was not active.</summary>
+        PrepareModeInactive,
+        /// <summary>Prepare calls rejected because a query was already built this frame.</summary>
+        PrepareDuplicateFrame,
+        /// <summary>Growth of <see cref="EligibilityRetired"/> over fallback audit batches only. The BackgroundAudit run mirrors <c>EligibilityRetired</c> through <c>CoverageMovable</c> one for one.</summary>
+        BackgroundAuditEligibilityRetired,
+        /// <summary>Growth of <see cref="EligibilityMissingRenderer"/> over fallback audit batches.</summary>
+        BackgroundAuditEligibilityMissingRenderer,
+        /// <summary>Growth of <see cref="EligibilityProxy"/> over fallback audit batches.</summary>
+        BackgroundAuditEligibilityProxy,
+        /// <summary>Growth of <see cref="EligibilitySky"/> over fallback audit batches.</summary>
+        BackgroundAuditEligibilitySky,
+        /// <summary>Growth of <see cref="EligibilityCoverage"/> over fallback audit batches.</summary>
+        BackgroundAuditEligibilityCoverage,
+        /// <summary>Growth of <see cref="EligibilityInactive"/> over fallback audit batches.</summary>
+        BackgroundAuditEligibilityInactive,
+        /// <summary>Growth of <see cref="EligibilityLayer"/> over fallback audit batches.</summary>
+        BackgroundAuditEligibilityLayer,
+        /// <summary>Growth of <see cref="EligibilityPolicy"/> over fallback audit batches.</summary>
+        BackgroundAuditEligibilityPolicy,
+        /// <summary>Growth of <see cref="EligibilityAccepted"/> over fallback audit batches.</summary>
+        BackgroundAuditEligibilityAccepted,
+        /// <summary>Growth of <see cref="CoveragePlayer"/> over fallback audit batches.</summary>
+        BackgroundAuditCoveragePlayer,
+        /// <summary>Growth of <see cref="CoverageUnknownDriver"/> over fallback audit batches.</summary>
+        BackgroundAuditCoverageUnknownDriver,
+        /// <summary>Growth of <see cref="CoverageNativeGlass"/> over fallback audit batches.</summary>
+        BackgroundAuditCoverageNativeGlass,
+        /// <summary>Growth of <see cref="CoverageWindow"/> over fallback audit batches.</summary>
+        BackgroundAuditCoverageWindow,
+        /// <summary>Growth of <see cref="CoverageLoot"/> over fallback audit batches.</summary>
+        BackgroundAuditCoverageLoot,
+        /// <summary>Growth of <see cref="CoverageMovable"/> over fallback audit batches.</summary>
+        BackgroundAuditCoverageMovable,
+        /// <summary>Legacy fast-lane backoff: audit visits that deferred the full eligibility refresh under the existing safety guards.</summary>
         AuditColdDeferred,
+        /// <summary>Actual hierarchy snapshot builds.</summary>
         SnapshotBuilds,
-        FullQuerySubmissions, FullQueryConsumes,
-        FastAuditVisits, ColdRecoveryVisits, ColdRecoverySweepsStarted, ColdRecoverySweepsCompleted, ColdRecoveryPauseFrames, ColdRecoveryOverrunFrames, ColdRecoveryPromotions,
-        OpticCameraCalls, OpticPyramidAttach, OpticMergedQueries, OpticHoldConsumes, OpticTransitions, OpticUnsupported,
-        DisabledLodApplied, DisabledLodReleased, DisabledLodAuditReleased, DisabledLodRelinquished,
-        BehindQueued, BehindApplied, BehindRevealed,
+        /// <summary>Whole-packet query submissions.</summary>
+        FullQuerySubmissions,
+        /// <summary>Whole-packet query consumes.</summary>
+        FullQueryConsumes,
+        /// <summary>Audit visits made by the fast lane.</summary>
+        FastAuditVisits,
+        /// <summary>Audit visits made by the cold-recovery lane; they request a full refresh instead of the legacy deferral.</summary>
+        ColdRecoveryVisits,
+        /// <summary>Cold-recovery sweeps started.</summary>
+        ColdRecoverySweepsStarted,
+        /// <summary>Cold-recovery sweeps completed.</summary>
+        ColdRecoverySweepsCompleted,
+        /// <summary>Frames spent in the cold-recovery pause phase.</summary>
+        ColdRecoveryPauseFrames,
+        /// <summary>Frames in which a cold-recovery sweep overran its limits.</summary>
+        ColdRecoveryOverrunFrames,
+        /// <summary>Audited slots promoted into the cold-recovery lane.</summary>
+        ColdRecoveryPromotions,
+        /// <summary>Optic camera callbacks handled.</summary>
+        OpticCameraCalls,
+        /// <summary>Optic depth pyramid command attachments.</summary>
+        OpticPyramidAttach,
+        /// <summary>Queries merged into the combined FPS and optic packet.</summary>
+        OpticMergedQueries,
+        /// <summary>Consumes that held the retained result for the optic.</summary>
+        OpticHoldConsumes,
+        /// <summary>Optic state transitions.</summary>
+        OpticTransitions,
+        /// <summary>Optic callbacks whose resources could not be created, leaving the optic unsupported.</summary>
+        OpticUnsupported,
+        /// <summary>LOD groups disabled because every member was non-drawing.</summary>
+        DisabledLodApplied,
+        /// <summary>Disabled LOD groups re-enabled.</summary>
+        DisabledLodReleased,
+        /// <summary>Disabled LOD groups re-enabled by the disabled-group audit.</summary>
+        DisabledLodAuditReleased,
+        /// <summary>Disabled LOD groups released without a write because another owner had already changed them.</summary>
+        DisabledLodRelinquished,
+        /// <summary>Off-screen behind hides queued.</summary>
+        BehindQueued,
+        /// <summary>Off-screen behind hides applied.</summary>
+        BehindApplied,
+        /// <summary>Off-screen behind hides revealed.</summary>
+        BehindRevealed,
+        /// <summary>Number of counters; not a counter itself and never written as a column.</summary>
         Count
     }
-    private readonly CounterLedger _ledger = new CounterLedger();
-    private readonly SampleRows _rows = new SampleRows();
-    private readonly ProfilerRecorderSet _profilers = new ProfilerRecorderSet();
-    private readonly CallbackThreadTracker _callbacks = new CallbackThreadTracker();
-    private readonly CameraEventLog _cameraLog = new CameraEventLog();
-    private readonly AuditCapture _audit = new AuditCapture();
+
+    #endregion
+
+    private readonly CounterLedger _ledger = new();
+    private readonly SampleRows _rows = new();
+    private readonly ProfilerRecorderSet _profilers = new();
+    private readonly CallbackThreadTracker _callbacks = new();
+    private readonly CameraEventLog _cameraLog = new();
+    private readonly AuditCapture _audit = new();
     private readonly string _output;
     private readonly string _provenance;
     private readonly long _started = Stopwatch.GetTimestamp();
@@ -72,28 +423,51 @@ internal sealed class RuntimeMetrics : IDisposable
     private bool _sampled;
     private bool _disposed;
     private double _stoppedSeconds = -1;
+    /// <summary>Process-unique id of this capture; retained results carry it to attribute their completion age to the capture that observed it.</summary>
     internal readonly int Id = Interlocked.Increment(ref _nextId);
     private static int _nextId;
+
+    #region Capture state and construction
+
+    /// <summary>Number of rows sampled so far.</summary>
     internal int Count => _rows.Count;
+    /// <summary>Frame number of the latest sample, camera visit or <see cref="ObserveFrame"/>; the reference for the queue, proof and completion age counters.</summary>
     internal int CurrentFrame { get; private set; }
+    /// <summary>Records the current frame without sampling.</summary>
+    /// <param name="frame">The frame number.</param>
     internal void ObserveFrame(int frame)
     {
         CurrentFrame = frame;
     }
+    /// <summary>Path of the metrics CSV; the sidecar files derive from it.</summary>
     internal string OutputPath => _output;
+    /// <summary>Stopwatch seconds since the capture started; the origin of the default <c>captureSeconds</c> of a row.</summary>
     internal double AuditSeconds => (Stopwatch.GetTimestamp() - _started) / (double)Stopwatch.Frequency;
+    /// <summary>Next capture-unique audit subject id.</summary>
     internal long NextAuditSubject() => _audit.NextSubject();
+    /// <summary>Starts an audit study for <paramref name="engine"/> and ends the previous engine's study at the cutover; no-op once the capture is disposed.</summary>
+    /// <param name="engine">The engine to attach; null only ends the current study.</param>
     internal void AttachAuditEngine(VisibilityEngine engine)
     {
         if (_disposed)
             return;
         _audit.Attach(this, engine);
     }
+    /// <summary>Snapshots the audit policy and releases <paramref name="engine"/> when it is the attached engine.</summary>
+    /// <param name="engine">The engine that is going away.</param>
     internal void DetachAuditEngine(VisibilityEngine engine)
     {
         _audit.Detach(engine);
     }
-    // settings and host are both null for harness captures. host stays the controller for the raid/camera/AA-policy probes that IEngineHost does not carry.
+    /// <summary>
+    /// Starts the capture: opens the profiler recorders and writes the start provenance. <paramref name="settings"/> and <paramref name="host"/> are both null for harness captures;
+    /// <paramref name="host"/> stays the controller for the raid/camera/AA-policy probes that <c>IEngineHost</c> does not carry.
+    /// Throws <see cref="IOException"/> when the output or any sidecar already exists; a failure after the recorders opened disposes them and rethrows.
+    /// </summary>
+    /// <param name="path">Metrics CSV path; the output directory is created.</param>
+    /// <param name="source">Caller provenance text; <c>unspecified caller source</c> when null.</param>
+    /// <param name="settings">Plugin settings for the config provenance, or null for harness captures.</param>
+    /// <param name="host">The plugin controller, or null for harness captures.</param>
     internal RuntimeMetrics(string path, string source, PluginSettings settings, HiZController host)
     {
         _output = path;
@@ -101,7 +475,10 @@ internal sealed class RuntimeMetrics : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path)));
         if (File.Exists(_output) || File.Exists(_output + ".provenance.txt") || File.Exists(_output + ".cameras.csv") ||
             File.Exists(_output + ".totals.csv") || File.Exists(_output + ".audit-population.csv") || File.Exists(_output + ".audit-summary.csv"))
+        {
             throw new IOException("Measurement output already exists: " + _output);
+        }
+
         _rows.CaptureGcBaseline();
         CurrentFrame = Time.frameCount;
         _profilers.OpenThreads();
@@ -116,20 +493,38 @@ internal sealed class RuntimeMetrics : IDisposable
             throw;
         }
     }
+
+    #endregion
+
+    #region Counters and callbacks
+
+    /// <summary>Atomically adds <paramref name="value"/> to <paramref name="counter"/>.</summary>
+    /// <param name="counter">The counter to add to.</param>
+    /// <param name="value">The amount to add.</param>
     internal void Add(Counter counter, long value = 1)
     {
         _ledger.Add(counter, value);
     }
+    /// <summary>Adds a duration to a time counter, stored as nanoseconds.</summary>
+    /// <param name="counter">A counter whose name ends in <c>Ms</c>.</param>
+    /// <param name="ms">The duration in milliseconds.</param>
     internal void Duration(Counter counter, double ms)
     {
         Add(counter, (long)(ms * 1000000.0));
     }
+    /// <summary>Adds the time since <paramref name="start"/> to a time counter, stored as nanoseconds.</summary>
+    /// <param name="counter">A counter whose name ends in <c>Ms</c>.</param>
+    /// <param name="start">A timestamp from <see cref="Begin"/>.</param>
     internal void Elapsed(Counter counter, long start)
     {
         Add(counter, (long)((Stopwatch.GetTimestamp() - start) * (1000000000.0 / Stopwatch.Frequency)));
     }
+    /// <summary>Starts a timed span for <see cref="Elapsed"/>; the current stopwatch timestamp.</summary>
     internal long Begin() => Stopwatch.GetTimestamp();
-    // Capture-only batch snapshots; serial main-thread eligibility checks, not a renderer partition.
+    /// <summary>
+    /// Takes the batch-start snapshot of the eligibility and coverage reason totals. Capture-only batch snapshots; serial main-thread eligibility checks, not a renderer partition.
+    /// Called off the capture's main thread it counts <see cref="Counter.ThreadMismatch"/> and does nothing.
+    /// </summary>
     internal void BeginBackgroundAudit()
     {
         if (Thread.CurrentThread.ManagedThreadId != _mainThread)
@@ -139,6 +534,7 @@ internal sealed class RuntimeMetrics : IDisposable
         }
         _ledger.SnapshotBackgroundAuditReasons();
     }
+    /// <summary>Closes the batch started by <see cref="BeginBackgroundAudit"/> and adds the reason growth to the BackgroundAudit counters; off the main thread it counts <see cref="Counter.ThreadMismatch"/> and does nothing.</summary>
     internal void EndBackgroundAudit()
     {
         if (Thread.CurrentThread.ManagedThreadId != _mainThread)
@@ -148,17 +544,36 @@ internal sealed class RuntimeMetrics : IDisposable
         }
         _ledger.CommitBackgroundAuditReasons();
     }
+    /// <summary>Notes a callback on the current thread; any thread other than the capture's counts <see cref="Counter.ThreadMismatch"/>.</summary>
+    /// <returns>True when the callback is on the capture's main thread.</returns>
     internal bool CallbackThread()
     {
         return _callbacks.Observe(_ledger, _mainThread);
     }
+    /// <summary>Records one camera callback and refreshes <see cref="CurrentFrame"/>.</summary>
+    /// <param name="camera">The camera the callback is for.</param>
+    /// <param name="stage">0 gameplay preCull, 1 other preCull, 2 gameplay preRender, 3 gameplay postRender.</param>
+    /// <param name="owned">Number of renderers the engine owns at the callback.</param>
     internal void CameraVisit(Camera camera, int stage, int owned)
     {
         int frame = Time.frameCount;
         CurrentFrame = frame;
         _cameraLog.Visit(_ledger, camera, frame, stage, owned);
     }
-    // First sample includes work since Start; later samples are intervals since the preceding sample, not last-call values.
+
+    #endregion
+
+    #region Sampling and CSV
+
+    /// <summary>
+    /// Opens a row and stores the counter deltas, GC deltas, callback thread and profiler values since the previous sample. The first sample includes work since Start;
+    /// later samples are intervals since the preceding sample, not last-call values. The engine epoch advances when the engine instance or the mode changes.
+    /// </summary>
+    /// <param name="frame">Frame number recorded in the row.</param>
+    /// <param name="mode">Metric mode value recorded in the row.</param>
+    /// <param name="engine">The sampled engine; attached for the audit study.</param>
+    /// <param name="captureSeconds">Capture time of the row, or NaN to use the capture's own stopwatch.</param>
+    /// <returns>The row index, or -1 when the capture is disposed or full.</returns>
     internal int Sample(int frame, int mode, VisibilityEngine engine, double captureSeconds = double.NaN)
     {
         if (_disposed || _rows.Full)
@@ -179,6 +594,7 @@ internal sealed class RuntimeMetrics : IDisposable
         _rows.Record(row, _callbacks.TakeLast(), _profilers);
         return row;
     }
+    /// <summary>Header of the metrics CSV: the fixed leading columns, then one <c>delta</c> column per <see cref="Counter"/> in declaration order. Persisted output.</summary>
     internal static string CsvHeader
     {
         get
@@ -187,11 +603,16 @@ internal sealed class RuntimeMetrics : IDisposable
                 "profilerMainMs,profilerRenderMs,profilerGcMs,profilerAllocatedBytes,threadAllocatedBytes,rawPacketLaneChanges," +
                 "callbackThreadId,captureMainThreadId,aggregationValid");
             foreach (string name in Enum.GetNames(typeof(Counter)))
+            {
                 if (name != "Count")
                     b.Append(',').Append("delta").Append(name);
+            }
+
             return b.ToString();
         }
     }
+    /// <summary>The CSV row of <paramref name="row"/>; empty text when the row does not exist.</summary>
+    /// <param name="row">Row index returned by <see cref="Sample"/>.</param>
     internal string CsvRow(int row)
     {
         if (row < 0 || row >= _rows.Count)
@@ -201,6 +622,11 @@ internal sealed class RuntimeMetrics : IDisposable
         _ledger.AppendRow(b, row);
         return b.ToString();
     }
+
+    #endregion
+
+    #region Provenance
+
     private string Metadata(PluginSettings settings, HiZController host, string boundary)
     {
         var b = new StringBuilder();
@@ -296,8 +722,11 @@ internal sealed class RuntimeMetrics : IDisposable
             }
         }
         else
+        {
             b.AppendLine("config=unavailable without Plugin; harness must supply exact fixture policy in caller provenance; " +
                 "raid identity is only the directly observed GameWorld.LocationId above, never inferred from scene paths");
+        }
+
         b.AppendLine("coldRecovery.policySource=last attached VisibilityEngine boundary snapshot; " +
             "enabled/sweep/pause known only after recovery-policy initialization and fixed per engine; " +
             "shared audit budget is live host config at this boundary or last attached engine boundary when host absent");
@@ -384,6 +813,18 @@ internal sealed class RuntimeMetrics : IDisposable
         _audit.AppendStudies(b);
         return b.ToString();
     }
+
+    #endregion
+
+    #region Stop and disposal
+
+    /// <summary>
+    /// Ends the capture: freezes the capture time, closes the audit study and writes the metrics CSV, the totals, cameras and audit sidecars and the stop provenance,
+    /// then disposes the recorders. Returns the output path without writing when already disposed.
+    /// </summary>
+    /// <param name="settings">Plugin settings for the closing provenance, or null for harness captures.</param>
+    /// <param name="host">The plugin controller, or null for harness captures.</param>
+    /// <returns>The metrics CSV path.</returns>
     internal string Stop(PluginSettings settings, HiZController host)
     {
         if (_disposed)
@@ -415,6 +856,7 @@ internal sealed class RuntimeMetrics : IDisposable
         File.AppendAllText(_output + ".provenance.txt", text.ToString());
         return _output;
     }
+    /// <inheritdoc/>
     public void Dispose()
     {
         if (_disposed)
@@ -423,4 +865,6 @@ internal sealed class RuntimeMetrics : IDisposable
         _disposed = true;
         _profilers.Dispose();
     }
+
+    #endregion
 }

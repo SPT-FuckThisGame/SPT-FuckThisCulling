@@ -15,22 +15,34 @@ namespace FuckThisCulling.Engine;
 /// </summary>
 internal sealed class PreparationTimings
 {
+    /// <summary>One phase entry of the timeline: wall-clock span, accumulated CPU time and the preparation frames it was open in.</summary>
     private sealed class PhaseTiming
     {
+        /// <summary>The phase name, the key of the per-phase totals.</summary>
         internal string Name;
+
+        /// <summary>The <c>Time.realtimeSinceStartupAsDouble</c> second the entry opened.</summary>
         internal double Started;
+
+        /// <summary>The <c>Time.realtimeSinceStartupAsDouble</c> second the entry closed; equal to <see cref="Started"/> while open.</summary>
         internal double Ended;
+
+        /// <summary>CPU milliseconds charged to this entry.</summary>
         internal double CpuMs;
+
+        /// <summary>Distinct preparation frames this entry was open in.</summary>
         internal int Frames;
+
+        /// <summary>The <see cref="PreparationTimings.Frames"/> value last counted into <see cref="Frames"/>, so a frame is charged once; -1 before the first.</summary>
         internal int LastFrame = -1;
     }
 
-    private readonly List<PhaseTiming> _phaseTimeline = new List<PhaseTiming>();
-    private readonly Dictionary<string, double> _phaseTimes = new Dictionary<string, double>();
-    private readonly Dictionary<string, double> _reportedPhaseTimes = new Dictionary<string, double>();
-    private readonly Dictionary<string, StepCostHistogram> _stepCosts = new Dictionary<string, StepCostHistogram>();
-    private readonly List<string> _stepCostOrder = new List<string>();
-    private readonly Dictionary<string, double> _handoffTimes = new Dictionary<string, double>();
+    private readonly List<PhaseTiming> _phaseTimeline = [];
+    private readonly Dictionary<string, double> _phaseTimes = [];
+    private readonly Dictionary<string, double> _reportedPhaseTimes = [];
+    private readonly Dictionary<string, StepCostHistogram> _stepCosts = [];
+    private readonly List<string> _stepCostOrder = [];
+    private readonly Dictionary<string, double> _handoffTimes = [];
     private PhaseTiming _currentTiming;
     private long _phaseCpuStart;
 
@@ -65,6 +77,8 @@ internal sealed class PreparationTimings
     /// Switches the current phase. Closes the running phase entry, and opens a new timeline entry unless a handoff is running
     /// (handoff phases are accounted by <see cref="AddHandoffTime"/> instead). Re-entering the current phase is a no-op while its entry is open.
     /// </summary>
+    /// <param name="value">The phase to enter.</param>
+    /// <param name="handoff">True while the handoff runs; the new phase then gets no timeline entry.</param>
     internal void EnterPhase(string value, bool handoff)
     {
         if (Phase == value && _currentTiming != null)

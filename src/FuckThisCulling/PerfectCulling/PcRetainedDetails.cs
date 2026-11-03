@@ -17,33 +17,63 @@ internal sealed class PcRetainedDetails
 {
     #region Records
 
-    // Membership is captured once at handoff, through the same traversal as the seed.
-    // Runtime refresh visits only retained/followed memberships; it never scans the registry/topology.
     /// <summary>Passive record of one captured bake-group (or frozen switcher/cell) membership; only the gate's capture traversal and the retained preparation write it.</summary>
+    /// <remarks>
+    /// Membership is captured once at handoff, through the same traversal as the seed. Runtime refresh visits only retained/followed memberships;
+    /// it never scans the registry/topology.
+    /// </remarks>
     internal struct RetainedSource
     {
+        /// <summary>The cross-scene group the membership was read through; null for a switcher or cell veto source, which the retained preparation drops.</summary>
         internal PerfectCullingCrossSceneGroup Component;
+
+        /// <summary>The bake group whose visibility counter decides the renderer.</summary>
         internal PerfectCullingBakeGroup Group;
+
+        /// <summary>The frozen distance switcher of a veto source; null for a bake group source.</summary>
         internal ScreenDistanceSwitcher Switcher;
+
+        /// <summary>The frozen static LOD cell of a veto source; null for a bake group source.</summary>
         internal AutocullLODGroupCell Cell;
+
+        /// <summary>The component's visibility lock, held while the group's counter is read; resolved by the retained preparation.</summary>
         internal object SyncRoot;
     }
+
     /// <summary>Passive per-renderer provenance record (baseline, expected and owned flags, follower state); only the retained components write it.</summary>
     internal sealed class RetainedDetail
     {
         /// <summary>Shared marker for "no pooled source list"; never mutated.</summary>
-        internal static readonly List<RetainedSource> EmptySources = new List<RetainedSource>();
+        internal static readonly List<RetainedSource> EmptySources = [];
+
+        /// <summary>The renderer's native flags at handoff; the exit restore returns them exactly.</summary>
         internal PcGeometryGate.Flags Baseline;
+
+        /// <summary>True once the engine (or a lifecycle release) owns the renderer: the gate no longer hides it and uses this record only for its exit restore.</summary>
         internal bool Transferred;
+
+        /// <summary>The <c>enabled</c> value the gate expects the renderer to hold; a different live value means another owner wrote it.</summary>
         internal bool ExpectedEnabled;
+
+        /// <summary>The <c>forceRenderingOff</c> value the gate expects the renderer to hold; a different live value means another owner wrote it.</summary>
         internal bool ExpectedForced;
+
+        /// <summary>Whether the gate still owns <c>enabled</c>; cleared when another owner changed it, after which the gate never writes or restores that property.</summary>
         internal bool OwnEnabled = true;
+
+        /// <summary>Whether the gate still owns <c>forceRenderingOff</c>; cleared when another owner changed it, after which the gate never writes or restores that property.</summary>
         internal bool OwnForced = true;
-        // Uncertain follower: Hi-Z reported uncertain/outside for an unowned PC detail, so live bake-group
-        // desired visibility decides it. Uncertain is the engine's current request; Transferred means the engine owns it.
+
+        /// <summary>Uncertain follower: Hi-Z reported uncertain/outside for an unowned PC detail, so live bake-group desired visibility decides it.</summary>
         internal bool Follower;
+
+        /// <summary>The engine's current follow request; <see cref="Transferred"/> means the engine owns the renderer.</summary>
         internal bool Uncertain;
+
+        /// <summary>True while the renderer is listed in the follow order.</summary>
         internal bool InFollowOrder;
+
+        /// <summary>The live bake-group memberships that decide the renderer; <see cref="EmptySources"/> when none are pooled for it.</summary>
         internal List<RetainedSource> Sources = EmptySources;
     }
 
@@ -53,11 +83,11 @@ internal sealed class PcRetainedDetails
     private readonly RetainedReadiness _readiness;
     private readonly UncertainFollowers _followers;
     // retainedDetails holds every renderer the gate currently controls: startup-retained and followed details.
-    private readonly Dictionary<Renderer, RetainedDetail> _retainedDetails = new Dictionary<Renderer, RetainedDetail>();
+    private readonly Dictionary<Renderer, RetainedDetail> _retainedDetails = [];
     // Keep restoration provenance after fail-open, relinquishment and engine transfer.
-    private readonly Dictionary<Renderer, RetainedDetail> _retainedHistory = new Dictionary<Renderer, RetainedDetail>();
-    private readonly List<Renderer> _retainedOrder = new List<Renderer>();
-    private readonly List<Renderer> _retainedMutationRenderers = new List<Renderer>();
+    private readonly Dictionary<Renderer, RetainedDetail> _retainedHistory = [];
+    private readonly List<Renderer> _retainedOrder = [];
+    private readonly List<Renderer> _retainedMutationRenderers = [];
     private bool _buildingRetainedSources;
     private bool _membershipUndecoded;
     private RetainedRefreshCursor _retainedRefresh;
@@ -67,10 +97,14 @@ internal sealed class PcRetainedDetails
     private long _retainedVetoOnlyReveals;
     private Func<PerfectCullingCrossSceneGroup, int> _retainedGroupCounter;
     private const int RetainedStepsPerFrame = 64;
+
+    /// <summary>The retained fragment of the gate status line: ledger size, refresh counters, fail-open reason, resumptions and the follower status.</summary>
     internal string RetainedStatus => $"; retained={_retainedDetails.Count}, retained passes={_retainedRefreshPasses}, reveals={_retainedReveals}, " +
         $"re-hides={_retainedRehides}, veto-only revealed {_retainedVetoOnlyReveals}, fail-open={_readiness.Failure ?? "none"}, " +
         $"resumed={_readiness.Resumptions}, {_followers.Status}";
 
+    /// <summary>Creates the ledger and its readiness and follower parts for <paramref name="gate"/>.</summary>
+    /// <param name="gate">The gate that owns the ledger.</param>
     internal PcRetainedDetails(PcGeometryGate gate)
     {
         _gate = gate;
@@ -80,10 +114,16 @@ internal sealed class PcRetainedDetails
 
     #region Engine follow-lane protocol
 
-    // Engine follow-lane protocol: the engine never writes these flags directly.
+    /// <summary>Records that the engine registered a follow lane, so the handoff captures the follower membership index. Follow-lane protocol: the engine never writes the follow flags directly.</summary>
     internal void RequestFollowLanes() => _followers.RequestFollowLanes();
+
+    /// <summary>Opens the engine's explicit Hi-Z-occluded claim bracket, the only time a follower-hidden detail may transfer to the engine (follow-lane protocol).</summary>
     internal void BeginFollowerClaim() => _followers.BeginFollowerClaim();
+
+    /// <summary>Closes the claim bracket opened by <see cref="BeginFollowerClaim"/> (follow-lane protocol).</summary>
     internal void EndFollowerClaim() => _followers.EndFollowerClaim();
+
+    /// <summary>Counts a follow registration the engine deferred to its overflow queue (follow-lane protocol).</summary>
     internal void DeferFollow() => _followers.DeferFollow();
 
     #endregion
@@ -144,8 +184,11 @@ internal sealed class PcRetainedDetails
     internal bool HasLiveStartupDetail()
     {
         foreach (var state in _retainedDetails.Values)
+        {
             if (!state.Follower)
                 return true;
+        }
+
         return false;
     }
 
@@ -166,9 +209,15 @@ internal sealed class PcRetainedDetails
 
     #region Membership capture
 
-    // Membership capture hooks of the gate's desired-visibility traversal.
+    /// <summary>True while the retained preparation's membership-only capture runs. Membership capture hook of the gate's desired-visibility traversal.</summary>
     internal bool BuildingSources => _buildingRetainedSources;
+
+    /// <summary>Notes that a cross-scene group had no matching completed decode, so the capture cannot be trusted (hook of the gate's desired-visibility traversal).</summary>
     internal void MarkMembershipUndecoded() => _membershipUndecoded = true;
+
+    /// <summary>Records a captured membership for a retained renderer and, when follow lanes are registered, for the follower index (hook of the gate's desired-visibility traversal).</summary>
+    /// <param name="renderer">The renderer.</param>
+    /// <param name="source">The membership.</param>
     internal void AddMembershipSource(Renderer renderer, RetainedSource source)
     {
         if (_retainedDetails.TryGetValue(renderer, out var retained))
@@ -176,14 +225,18 @@ internal sealed class PcRetainedDetails
         _followers.AddFollowSource(renderer, source);
     }
 
+    /// <summary>The restoration provenance of a renderer, null when it never entered the ledger.</summary>
+    /// <param name="renderer">The renderer.</param>
     internal RetainedDetail History(Renderer renderer)
     {
         _retainedHistory.TryGetValue(renderer, out var retained);
         return retained;
     }
 
-    // Startup retention (active or suspended) stops for this boundary; followers only lose their stale index:
-    // they are revealed and a later valid preparation re-derives the membership.
+    /// <summary>
+    /// Reconciles the ledger with a topology change. Startup retention (active or suspended) stops for this boundary; followers only lose their stale
+    /// index: they are revealed and a later valid preparation re-derives the membership.
+    /// </summary>
     internal void ReleaseForTopologyReconciliation()
     {
         if (_readiness.Suspended || _readiness.AnyStartupActive())
@@ -192,6 +245,12 @@ internal sealed class PcRetainedDetails
             _followers.ClearFollowers();
     }
 
+    /// <summary>
+    /// Takes over an applied-hidden or desired-hidden detail from the handoff as startup-retained. Its captured baseline is expected to exist; the
+    /// expected flags mirror the seed (desired-only hides use <c>enabled=false</c> for <see cref="PcGeometryGate.CanDisable"/> details, force-off otherwise).
+    /// </summary>
+    /// <param name="renderer">The hidden detail.</param>
+    /// <exception cref="InvalidOperationException">The detail has no captured baseline.</exception>
     internal void RetainDetail(Renderer renderer)
     {
         if (_readiness.Stopped || _retainedDetails.ContainsKey(renderer))
@@ -207,7 +266,7 @@ internal sealed class PcRetainedDetails
         {
             Baseline = baseline,
             ExpectedEnabled = baseline.Enabled && !viaEnabled,
-            Sources = new List<RetainedSource>(),
+            Sources = [],
             ExpectedForced = desiredOnly ? !viaEnabled : baseline.Forced
         };
         _retainedDetails.Add(renderer, state);
@@ -219,6 +278,11 @@ internal sealed class PcRetainedDetails
         NotifyDetailHidden(renderer);
     }
 
+    /// <summary>
+    /// Captures the live bake-group memberships of the retained (and, when registered, followed) details through a membership-only traversal that never
+    /// rewrites the seed's desired map. Details with no bake-group source (veto-only) are revealed at once. A cross-scene group without a matching
+    /// completed decode (retained details) or an exception stops retention through <see cref="FailOpenRetained"/>.
+    /// </summary>
     internal void PrepareRetainedSources()
     {
         if (_readiness.Stopped)
@@ -235,8 +299,11 @@ internal sealed class PcRetainedDetails
             // Compiled once per Layout: reflection would box an Int32 per source step.
             _retainedGroupCounter = layout.GroupCounterAccessor;
             foreach (var state in _retainedDetails.Values)
+            {
                 if (!state.Follower)
                     state.Sources.Clear();
+            }
+
             _followers.ClearFollowers();
             _membershipUndecoded = false;
             _followers.SetIndexCapture(wantFollow);
@@ -299,6 +366,13 @@ internal sealed class PcRetainedDetails
 
     #region Ownership validation and reveal
 
+    /// <summary>
+    /// Checks that the gate still owns what it wrote. When another owner changed a property it is relinquished (never overwritten), the property the gate
+    /// still owns is released, and the record leaves the live set.
+    /// </summary>
+    /// <param name="renderer">The renderer.</param>
+    /// <param name="state">Its live record.</param>
+    /// <returns>True when ownership is intact; false when the renderer was destroyed or ownership was relinquished.</returns>
     internal bool ValidateRetainedOwnership(Renderer renderer, RetainedDetail state)
     {
         if (renderer == null)
@@ -331,6 +405,12 @@ internal sealed class PcRetainedDetails
         return false;
     }
 
+    /// <summary>
+    /// The single choke point of every retained/follower exit (reveal, relinquish, fail-open, suspension, lifecycle release, end of follow): the engine
+    /// re-enables a disabled LODGroup first, before any flag is written that makes the member drawable. Writes only the flags the gate still owns.
+    /// </summary>
+    /// <param name="renderer">The renderer.</param>
+    /// <param name="state">Its record.</param>
     internal void RevealRetained(Renderer renderer, RetainedDetail state)
     {
         // Single choke point of every retained/follower exit (reveal, relinquish, fail-open, suspension, lifecycle release, end of follow):
@@ -353,6 +433,13 @@ internal sealed class PcRetainedDetails
             _retainedReveals++;
     }
 
+    /// <summary>
+    /// Applies a refresh decision to a live detail after validating ownership. A visible decision reveals; a hidden decision hides through
+    /// <c>enabled=false</c> for <see cref="PcGeometryGate.CanDisable"/> details (as PC's own writer does) and <c>forceRenderingOff</c> otherwise, and leaves
+    /// already hidden renderers untouched.
+    /// </summary>
+    /// <param name="renderer">The renderer.</param>
+    /// <param name="visible">Whether the desired visibility is visible.</param>
     internal void ApplyRetainedVisibility(Renderer renderer, bool visible)
     {
         if (!_retainedDetails.TryGetValue(renderer, out var state) || !ValidateRetainedOwnership(renderer, state))
@@ -385,6 +472,9 @@ internal sealed class PcRetainedDetails
         }
     }
 
+    /// <summary>Releases every live record of one kind through the reveal choke point, then drops it from the live set; history stays so Restore can retry the exact baseline.</summary>
+    /// <param name="order">The stable order list of the kind.</param>
+    /// <param name="followers">True for followers, false for startup-retained details.</param>
     internal void ReleaseRetainedKind(List<Renderer> order, bool followers)
     {
         foreach (var renderer in order)
@@ -413,9 +503,12 @@ internal sealed class PcRetainedDetails
 
     #region Hold queries, claims and releases
 
-    // True while the gate holds this renderer in a way the off-screen behind path must not take over: startup-retained
-    // (seed baseline accounting, suspend/resume semantics), or an uncertain follower that is currently HIDDEN by PC desired
-    // visibility (it needs nothing). A follower that leaves the renderer drawn is releasable (TryReleaseDrawnFollower).
+    /// <summary>
+    /// True while the gate holds this renderer in a way the off-screen behind path must not take over: startup-retained (seed baseline accounting,
+    /// suspend/resume semantics), or an uncertain follower that is currently HIDDEN by PC desired visibility (it needs nothing). A follower that leaves
+    /// the renderer drawn is releasable (<see cref="TryReleaseDrawnFollower"/>).
+    /// </summary>
+    /// <param name="renderer">The renderer.</param>
     internal bool ControlsDetail(Renderer renderer)
     {
         if (renderer == null)
@@ -425,9 +518,14 @@ internal sealed class PcRetainedDetails
             return !active.Follower || hidden;
         return hidden && _retainedHistory.TryGetValue(renderer, out var state) && state.Follower && state.Uncertain && !state.Transferred;
     }
-    // Hands a DRAWN uncertain follower to the engine: the follow request ends exactly as for a Hi-Z decision (EndUncertain: no flag
-    // written while drawn, baseline untouched, state Transferred, removed from the live set), so the engine's Hide is the only owner.
-    // The engine hands the renderer back through FollowUncertain after its restore. False for hidden, startup or unfollowed renderers.
+
+    /// <summary>
+    /// Hands a DRAWN uncertain follower to the engine: the follow request ends exactly as for a Hi-Z decision (<see cref="EndUncertain"/>: no flag written
+    /// while drawn, baseline untouched, state Transferred, removed from the live set), so the engine's Hide is the only owner. The engine hands the renderer
+    /// back through <see cref="FollowUncertain"/> after its restore.
+    /// </summary>
+    /// <param name="renderer">The renderer.</param>
+    /// <returns>False for hidden, startup or unfollowed renderers.</returns>
     internal bool TryReleaseDrawnFollower(Renderer renderer)
     {
         if (renderer == null || !renderer.enabled || renderer.forceRenderingOff)
@@ -439,14 +537,20 @@ internal sealed class PcRetainedDetails
         EndUncertain(renderer);
         return state.Transferred;
     }
+
+    /// <summary>True when the renderer is live, hidden and its ownership validates; validation relinquishes a property another owner changed.</summary>
+    /// <param name="renderer">The renderer.</param>
     internal bool HasRetainedHidden(Renderer renderer)
     {
         return renderer != null && _retainedDetails.TryGetValue(renderer, out var state) &&
             ValidateRetainedOwnership(renderer, state) && (!renderer.enabled || renderer.forceRenderingOff);
     }
-    // O(1): the gate's own live hide of this detail is still in place: a startup-retained detail or uncertain follower whose flag the gate
-    // wrote and still owns, or a PC proxy the handoff suppressed with enabled=false for the whole D boundary. Pure query: never
-    // validates, relinquishes or writes.
+
+    /// <summary>
+    /// O(1): the gate's own live hide of this detail is still in place: a startup-retained detail or uncertain follower whose flag the gate wrote and still
+    /// owns, or a PC proxy the handoff suppressed with <c>enabled=false</c> for the whole D boundary. Pure query: never validates, relinquishes or writes.
+    /// </summary>
+    /// <param name="renderer">The renderer.</param>
     internal bool HidesDetail(Renderer renderer)
     {
         if (renderer == null)
@@ -463,6 +567,13 @@ internal sealed class PcRetainedDetails
         if (observer != null && HidesDetail(renderer))
             observer.DetailHidden(renderer);
     }
+
+    /// <summary>
+    /// Transfers a live hidden detail to the engine's ownership: its expected flags become visible, it is marked Transferred and leaves the live set. A
+    /// follower transfers only inside the engine's explicit Hi-Z-occluded claim bracket; ordinary revalidation never turns an uncertain follow into engine ownership.
+    /// </summary>
+    /// <param name="renderer">The renderer.</param>
+    /// <returns>True when the detail was claimed.</returns>
     internal bool ClaimRetainedHidden(Renderer renderer)
     {
         if (!HasRetainedHidden(renderer))
@@ -483,6 +594,12 @@ internal sealed class PcRetainedDetails
         _gate.RecordHandoffOutcome(renderer, "claimed");
         return true;
     }
+
+    /// <summary>
+    /// Marks a drawn startup-retained detail as transferred to the engine's visible lane; a follower stays followed. While retention is suspended an
+    /// eligible drawn detail is adopted from history so resumption skips it.
+    /// </summary>
+    /// <param name="renderer">The renderer.</param>
     internal void ReleaseRetainedVisible(Renderer renderer)
     {
         if (renderer == null)
@@ -509,6 +626,10 @@ internal sealed class PcRetainedDetails
         }
     }
 
+    /// <summary>Marks startup flags of a transferred renderer as no longer owned, because the engine wrote them after the transfer.</summary>
+    /// <param name="renderer">The renderer.</param>
+    /// <param name="enabled">True to relinquish <c>enabled</c>.</param>
+    /// <param name="forced">True to relinquish <c>forceRenderingOff</c>.</param>
     internal void RelinquishRetainedStartupFlags(Renderer renderer, bool enabled, bool forced)
     {
         if (renderer == null || !_retainedHistory.TryGetValue(renderer, out var state) || !state.Transferred)
@@ -519,6 +640,11 @@ internal sealed class PcRetainedDetails
             state.OwnForced = false;
     }
 
+    /// <summary>
+    /// Releases a renderer a lifecycle owner is mutating: reveals what the gate still owns, tombstones PC details against later following, and relinquishes
+    /// both flags. The native lifecycle is now authoritative, including future exit flags.
+    /// </summary>
+    /// <param name="renderer">The renderer; null is ignored.</param>
     internal void ReleaseRetainedForMutation(Renderer renderer)
     {
         _gate.RecordHandoffOutcome(renderer, "released");
@@ -543,6 +669,8 @@ internal sealed class PcRetainedDetails
         }
     }
 
+    /// <summary>Releases every renderer below a mutated owner, including omitted or unregistered descendants (an affected-owner walk, never a per-frame scan).</summary>
+    /// <param name="owner">The mutated owner.</param>
     internal void ReleaseRetainedOwner(Component owner)
     {
         if (owner == null || _retainedHistory.Count == 0)
@@ -561,6 +689,9 @@ internal sealed class PcRetainedDetails
         }
     }
 
+    /// <summary>Reveals a renderer that has history, after validating ownership.</summary>
+    /// <param name="renderer">The renderer.</param>
+    /// <returns>False when the renderer has no history.</returns>
     internal bool RevealRetainedHistory(Renderer renderer)
     {
         if (!_retainedHistory.TryGetValue(renderer, out var state))
@@ -570,22 +701,32 @@ internal sealed class PcRetainedDetails
         return true;
     }
 
-    // Hi-Z decided (visible, or occluded without an engine claim): the follow ends and the engine lane owns the renderer.
+    /// <summary>Hi-Z decided (visible, or occluded without an engine claim): the follow ends and the engine lane owns the renderer.</summary>
+    /// <param name="renderer">The renderer.</param>
     internal void EndUncertain(Renderer renderer) => _followers.EndUncertain(renderer);
 
-    // Hi-Z reported an unowned CanDisable detail uncertain/outside: live PC desired visibility decides it.
+    /// <summary>Hi-Z reported an unowned <see cref="PcGeometryGate.CanDisable"/> detail uncertain/outside: live PC desired visibility decides it.</summary>
+    /// <param name="renderer">The renderer.</param>
     internal void FollowUncertain(Renderer renderer) => _followers.FollowUncertain(renderer);
 
     #endregion
 
     #region Paced update and fail-open
 
+    /// <summary>Fails retained details open when the observed gameplay camera is lost or replaced.</summary>
+    /// <param name="camera">The current gameplay camera.</param>
     internal void CheckRetainedCamera(Camera camera)
     {
         if ((_retainedDetails.Count > 0 || _followers.TrackedCount > 0 || _readiness.Suspended) && (camera == null || !ReferenceEquals(camera, _gate.DecodeCamera)))
             FailOpenRetained("gameplay camera observer lost or replaced");
     }
 
+    /// <summary>
+    /// The paced per-frame step. Fails open (and stops retention) on camera loss, topology change or any error; on lost decode readiness it aborts the
+    /// passes, reveals followers at once and lets the readiness state suspend startup retention; otherwise it re-arms, then runs one fixed-budget
+    /// startup pass and, only while that stays healthy, the follower pass.
+    /// </summary>
+    /// <param name="now">Realtime seconds.</param>
     internal void UpdateRetainedDetails(double now)
     {
         if (_gate.CurrentSnapshot == null || _readiness.Stopped)
@@ -640,6 +781,7 @@ internal sealed class PcRetainedDetails
         _retainedRefresh.ObserveGeneration(generation);
         // Exactly one fixed budget, even after a hitch or several completed generations.
         for (int step = 0; step < RetainedStepsPerFrame; step++)
+        {
             if (!_retainedRefresh.MoveNext())
             {
                 if (_retainedRefresh.Interrupted)
@@ -651,10 +793,14 @@ internal sealed class PcRetainedDetails
                 _retainedRefreshPasses++;
                 break;
             }
+        }
+
         _readiness.ConfirmReady();
         return true;
     }
 
+    /// <summary>Stops retention permanently for this boundary: releases every startup hide and follower, clears the ledger and logs the reason once. Provenance stays in history.</summary>
+    /// <param name="reason">The failure text.</param>
     internal void FailOpenRetained(string reason)
     {
         if (!_readiness.Stop(reason))
@@ -672,6 +818,9 @@ internal sealed class PcRetainedDetails
 
     #region Baseline restore and boundary reset
 
+    /// <summary>Restores a renderer's captured baseline, writing only properties the gate still owns whose live value is still the one it expects.</summary>
+    /// <param name="renderer">The renderer.</param>
+    /// <returns>False when the renderer has no history.</returns>
     internal bool RestoreRetainedBaseline(Renderer renderer)
     {
         if (!_retainedHistory.TryGetValue(renderer, out var state))
@@ -698,10 +847,15 @@ internal sealed class PcRetainedDetails
     private void RestoreRetainedDetails()
     {
         foreach (var pair in _retainedHistory)
+        {
             if (pair.Key != null)
                 RestoreRetainedBaseline(pair.Key);
+        }
+
         ClearRetainedDetails();
     }
+
+    /// <summary>Starts a boundary: clears the ledger and history, the counters, the readiness failure and the follower counters.</summary>
     internal void ResetRetainedBoundary()
     {
         ClearRetainedDetails();
@@ -709,6 +863,8 @@ internal sealed class PcRetainedDetails
         _readiness.ResetBoundary();
         _followers.ResetCounters();
     }
+
+    /// <summary>Clears the ledger, history, order, refresh cursor and per-boundary readiness and follower state; counters survive until <see cref="ResetRetainedBoundary"/>.</summary>
     internal void ClearRetainedDetails()
     {
         _retainedDetails.Clear();

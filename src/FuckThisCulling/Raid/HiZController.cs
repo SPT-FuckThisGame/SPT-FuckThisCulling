@@ -9,8 +9,15 @@ using UnityEngine.SceneManagement;
 
 namespace FuckThisCulling;
 
-// Owns the A/D mode, the preparation driver, activation/handoff and the teardown chain. It is the only writer of Mode and of
-// Settings.EnableHiZCulling.Value. Interface members are public only because IEngineHost requires it; the class is internal.
+/// <summary>
+/// Owns the A/D mode, the preparation driver, activation/handoff and the teardown chain. It is the only writer of <see cref="Mode"/> and of
+/// <c>Settings.EnableHiZCulling.Value</c>.
+/// </summary>
+/// <remarks>
+/// Interface members are public only because <see cref="IEngineHost"/> requires it; the class is internal.
+/// <see cref="Tick"/> runs once per Update on Unity's main thread and a defect in it ends in <see cref="Fail"/>. Every exit, failure and cancellation path returns through
+/// <see cref="Reset"/> to vanilla Perfect Culling and restores the gate's exact native state; only failures clear the saved Enable checkbox.
+/// </remarks>
 internal sealed class HiZController : IEngineHost
 {
     private readonly StatusNotice _notice;
@@ -18,7 +25,7 @@ internal sealed class HiZController : IEngineHost
     private readonly StartupTimeline _timeline;
     private readonly JitAddressResolution _jit;
     private readonly Func<Benchmark> _benchmark;
-    private readonly PcGeometryGate _gate = new PcGeometryGate();
+    private readonly PcGeometryGate _gate = new();
     private VisibilityEngine _engine;
     private StartupPreparation _preparation;
     private bool _preparationReported;
@@ -28,6 +35,16 @@ internal sealed class HiZController : IEngineHost
     private bool _previousDebug;
     private bool _coveragePolicyChanged;
 
+    /// <summary>
+    /// Creates the controller. The coverage-policy settings (loot, movables, windows, panes and the distant-detail policy and limits) flag a preparation rebuild
+    /// that the next <see cref="Tick"/> applies.
+    /// </summary>
+    /// <param name="settings">The bound settings.</param>
+    /// <param name="notice">The on-screen notice sink.</param>
+    /// <param name="assets">The compute bundle, unloaded when preparation is cancelled without an engine.</param>
+    /// <param name="timeline">The startup timestamps and log lines.</param>
+    /// <param name="jit">The JIT address resolution, invalidated on world and scene changes.</param>
+    /// <param name="benchmark">Resolves the benchmark, which is told to abort its matched run on every <see cref="Reset"/>.</param>
     internal HiZController(PluginSettings settings, StatusNotice notice, BundleAssets assets, StartupTimeline timeline, JitAddressResolution jit, Func<Benchmark> benchmark)
     {
         Settings = settings;
@@ -44,29 +61,47 @@ internal sealed class HiZController : IEngineHost
             setting.SettingChanged += (_, __) => _coveragePolicyChanged = true;
     }
 
+    #region Raid and engine state
+
+    /// <summary>The bound settings.</summary>
     internal PluginSettings Settings { get; }
 
+    /// <inheritdoc/>
+    /// <remarks>Written only by <see cref="SetMode"/>, the handoff commit and the return-to-vanilla path; A while no engine is active.</remarks>
     public TestMode Mode { get; private set; }
 
+    /// <inheritdoc/>
+    /// <remarks>The <c>KeepAllResearchGeometryVisible</c> debug setting, which resets to false on every plugin start.</remarks>
     public bool DebugVisible => Settings.KeepAllResearchGeometryVisible.Value;
 
+    /// <summary>The active Hi-Z engine; null in A and while a preparation is still pending.</summary>
     internal VisibilityEngine Engine => _engine;
 
+    /// <summary>The Perfect Culling gate; created with the controller and shared by the preparation and the engine.</summary>
     internal PcGeometryGate Gate => _gate;
 
+    /// <summary>Reads of EFT's raid singletons; its tracked world is <see cref="World"/>.</summary>
     internal RaidState Raid { get; }
 
+    /// <summary>The world the controller tracks; changes in <see cref="Tick"/> trigger a reset.</summary>
     internal GameWorld World => _world;
 
-    // Boundary and Sample APIs must run on Unity's main thread; callback counter methods alone are atomic.
+    /// <summary>
+    /// The gameplay camera tracked for measurement. Boundary and Sample APIs must run on Unity's main thread; callback counter methods alone are atomic.
+    /// </summary>
     internal Camera MeasurementCamera => _camera;
 
+    /// <summary>The anti-aliasing policy text recorded with measurements; names the native jitter cycle when no engine exists.</summary>
     internal string MeasurementAaPolicy => _engine == null ? "engine unavailable; native cycle=" + JitterConfirmation.NativeCycleFrames() : _engine.MeasurementAaPolicy;
 
+    /// <summary>True while a live raid has reached Started.</summary>
     internal bool RaidReady => Raid.RaidReady;
 
+    /// <summary>True when the activation window is open and the gate's seed is ready (see <see cref="RaidState.ActivationReady"/>).</summary>
     internal bool ActivationReady => Raid.ActivationReady(_timeline.ActivationWindowStart, _gate);
 
+    /// <inheritdoc/>
+    /// <remarks>True while the engine's world is still the live raid, the status is Running or Started and the gate's topology is valid.</remarks>
     public bool EngineLive
     {
         get
@@ -76,26 +111,54 @@ internal sealed class HiZController : IEngineHost
         }
     }
 
-    // On-screen notice; the log echo is debug-only. Failures use ReportFailure so they stay in the default log.
+    #endregion
+
+    #region Engine host sinks
+
+    /// <summary>On-screen notice; the log echo is debug-only. Failures use <see cref="ReportFailure"/> so they stay in the default log.</summary>
+    /// <param name="message">The notice text.</param>
     public void Report(string message) => _notice.Report(message);
 
+    /// <summary>Failure notice, also written to the default log as a warning.</summary>
+    /// <param name="message">The notice text.</param>
     public void ReportFailure(string message) => _notice.ReportFailure(message);
 
+    /// <summary>Debug-gated, rate-limited log line.</summary>
+    /// <param name="message">The line to log.</param>
     public void Diagnostic(string message) => Log.Debug(message);
 
-    // The matched driver changes the saved checkbox, leaving preparation,
-    // handoff and restoration on the exact same path as the normal toggle.
+    #endregion
+
+    #region Benchmark driver
+
+    /// <summary>
+    /// True when the saved Enable checkbox requests Hi-Z. The matched driver changes the saved checkbox, leaving preparation,
+    /// handoff and restoration on the exact same path as the normal toggle.
+    /// </summary>
     internal bool BenchmarkRequestedHiZ => Settings.EnableHiZCulling.Value;
 
+    /// <summary>Requests a mode by writing the saved Enable checkbox; the next <see cref="Tick"/> performs the switch through the normal path.</summary>
+    /// <param name="mode">D enables Hi-Z, anything else disables it.</param>
     internal void RequestMode(TestMode mode)
     {
         Settings.EnableHiZCulling.Value = mode == TestMode.D;
     }
 
+    /// <summary>
+    /// True when the live state matches <paramref name="target"/>: A has no engine; D has a valid engine.
+    /// </summary>
+    /// <param name="target">The mode a benchmark arm is waiting for.</param>
     internal bool BenchmarkModeActive(TestMode target) =>
         Mode == target && (target == TestMode.A ? _engine == null : Mode == TestMode.D && _engine != null && !_engine.Invalid);
 
-    // One Update's worth of state-machine work: raid/world transitions, topology and camera refresh, preparation, then the controls.
+    #endregion
+
+    #region State machine
+
+    /// <summary>
+    /// One Update's worth of state-machine work: raid/world transitions, topology and camera refresh, preparation, then the controls.
+    /// Raid and world transitions, not absorbable topology mutations, own teardown. A defect propagates to the caller, which routes it to <see cref="Fail"/>.
+    /// </summary>
     internal void Tick()
     {
         var current = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
@@ -155,10 +218,13 @@ internal sealed class HiZController : IEngineHost
                 SetMode(TestMode.A);
         }
         else if (Mode != TestMode.D && _preparation?.Complete == true && ActivationReady)
+        {
             SetMode(TestMode.D);
+        }
     }
 
-    // Update's catch: a defect in the state machine disables Hi-Z and restores vanilla.
+    /// <summary>Update's catch: a defect in the state machine disables Hi-Z and restores vanilla.</summary>
+    /// <param name="error">The exception that escaped the update.</param>
     internal void Fail(Exception error)
     {
         Log.Error(error);
@@ -174,6 +240,10 @@ internal sealed class HiZController : IEngineHost
         _engine?.RestoreAll();
         Report(value ? "Visibility debug ON: queries active; research suppression bypassed" : "Visibility debug OFF: research suppression active");
     }
+
+    #endregion
+
+    #region Preparation and handoff
 
     private void LogStartupRestart(string reason)
     {
@@ -266,7 +336,7 @@ internal sealed class HiZController : IEngineHost
         if (game == null)
             return;
         var status = game.Status;
-        if (status != GameStatus.Running && status != GameStatus.Started)
+        if (status is not GameStatus.Running and not GameStatus.Started)
         {
             CancelPreparation("raid status left Running/Started");
             return;
@@ -275,11 +345,14 @@ internal sealed class HiZController : IEngineHost
         {
             bool locations = false;
             for (int i = 0; i < SceneManager.sceneCount; i++)
+            {
                 if (StartupPreparation.LocationScene(SceneManager.GetSceneAt(i)))
                 {
                     locations = true;
                     break;
                 }
+            }
+
             if (!locations)
                 return;
             _timeline.ClearStartupAttempt();
@@ -308,7 +381,12 @@ internal sealed class HiZController : IEngineHost
         }
     }
 
-    // Immediate A/D switch; the Tick checkbox-vs-Mode section is the only production caller.
+    /// <summary>
+    /// Immediate A/D switch; the <see cref="Tick"/> checkbox-vs-Mode section is the only production caller. Switching to D requires a complete preparation and an
+    /// open activation window; a failed handoff returns to vanilla with the Enable checkbox cleared and rethrows.
+    /// Full teardown on transitions keeps camera readbacks and PC state from crossing ownership generations.
+    /// </summary>
+    /// <param name="next">The mode to enter; D is ignored while the preparation is incomplete.</param>
     internal void SetMode(TestMode next)
     {
         // Never synchronously catch up a loading registry at the ownership switch.
@@ -362,7 +440,16 @@ internal sealed class HiZController : IEngineHost
         }
     }
 
-    // Only failures clear the saved checkbox, so a broken state cannot retry every frame.
+    #endregion
+
+    #region Reset and return to vanilla
+
+    /// <summary>
+    /// Disposes the engine and returns to vanilla Perfect Culling with the gate restored, then reports the reason and aborts any matched benchmark.
+    /// Only failures clear the saved checkbox, so a broken state cannot retry every frame.
+    /// </summary>
+    /// <param name="message">The notice shown with the gate status.</param>
+    /// <param name="disable">True for failures: clears the saved Enable checkbox and reports through <see cref="ReportFailure"/>.</param>
     internal void Reset(string message, bool disable)
     {
         try
@@ -413,8 +500,14 @@ internal sealed class HiZController : IEngineHost
         }
     }
 
+    #endregion
+
+    #region Scene and menu hooks
+
     private static bool LocationScenePath(Scene scene) => scene.path.Replace('\\', '/').IndexOf("/Locations/", StringComparison.OrdinalIgnoreCase) >= 0;
 
+    /// <summary>Resets to vanilla when a Locations scene unloads.</summary>
+    /// <param name="scene">The unloaded scene.</param>
     internal void SceneUnloaded(Scene scene)
     {
         if (LocationScenePath(scene))
@@ -425,6 +518,8 @@ internal sealed class HiZController : IEngineHost
         }
     }
 
+    /// <summary>Resets to vanilla and marks the Perfect Culling topology changed when a Locations scene loads.</summary>
+    /// <param name="scene">The loaded scene.</param>
     internal void SceneLoaded(Scene scene)
     {
         if (!LocationScenePath(scene))
@@ -435,6 +530,11 @@ internal sealed class HiZController : IEngineHost
         PcGeometryGate.TopologyChanged();
     }
 
+    /// <summary>
+    /// Optional, on-demand diagnostics only: logs ConfigurationManager's enabled, active, window, hotkey-override and cursor state when debug logging is on.
+    /// It does not take ownership of the menu's hotkey, cursor, enabled state or window state.
+    /// </summary>
+    /// <param name="trigger">What caused the dump, included in the line.</param>
     internal void LogConfigurationMenuState(string trigger)
     {
         if (!Log.DebugEnabled)
@@ -463,4 +563,6 @@ internal sealed class HiZController : IEngineHost
             Log.Debug("ConfigurationManager diagnostic: " + error.Message);
         }
     }
+
+    #endregion
 }

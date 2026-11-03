@@ -7,32 +7,48 @@ using Unity.Profiling.LowLevel.Unsafe;
 
 namespace FuckThisCulling.Diagnostics;
 
-// Discovery and metadata allocation happen only at capture start; Sample is fixed-storage.
+/// <summary>
+/// Shadow-related profiler recorders of one benchmark capture: 12 fixed-priority probes, reserved in order even when this player lacks them.
+/// Discovery and metadata allocation happen only at capture start; sampling is fixed-storage. Owned by <see cref="Benchmark"/>.
+/// </summary>
+/// <remarks>
+/// Values are raw <c>ProfilerRecorder.LastValue</c> units: time markers are nanoseconds, summed over all samples of the last completed frame; -1 is invalid or empty.
+/// </remarks>
 internal sealed class ShadowRecorders
 {
     private const int Width = 12;
     private readonly ProfilerRecorder[] _recorders = new ProfilerRecorder[Width];
     private readonly long[] _values = new long[72000 * Width];
     private int _count;
+    /// <summary>Description of one candidate profiler marker; <c>unit</c> and <c>data</c> stay <c>unavailable</c> for a probe missing from this player.</summary>
     private sealed class ShadowProbe
     {
+        /// <summary>Marker name.</summary>
         internal string name;
+        /// <summary>Unit type of the marker description.</summary>
         internal string unit = "unavailable";
+        /// <summary>Data type of the marker description.</summary>
         internal string data = "unavailable";
+        /// <summary>Profiler category the marker belongs to.</summary>
         internal ProfilerCategory category;
     }
     // Fixed priority: caster count, shadow-map render (main + job threads), caster culling/setup, distant-shadow draws.
     private static readonly string[] Priority =
-    {
+    [
         "Shadow Casters Count", "Shadows.RenderShadowMap", "Shadows.RenderJobDir", "Shadows.RenderJobSpot", "Shadows.RenderJobPoint",
         "Shadows.CullShadowCastersDirectional", "Shadows.CullShadowCastersLocal", "Shadows.PrepareShadowmap", "Shadows.ExtractCasters",
         "Shadows.SplitAndSortCasters", "Culling", "DistantShadowObjects"
-    };
+    ];
     private static int Compare(ShadowProbe a, ShadowProbe b)
     {
         int n = StringComparer.Ordinal.Compare(a.name, b.name);
         return n != 0 ? n : StringComparer.Ordinal.Compare(a.category.Name, b.category.Name);
     }
+    /// <summary>
+    /// Discovers markers whose name contains Shadow or Cull, opens the 12 priority probes and writes the provenance sidecar next to
+    /// <paramref name="output"/>. Disposes earlier recorders first; a sidecar failure disposes them again and rethrows.
+    /// </summary>
+    /// <param name="output">The benchmark CSV path the sidecar name derives from.</param>
     internal void Start(string output)
     {
         Dispose();
@@ -91,6 +107,8 @@ internal sealed class ShadowRecorders
             throw;
         }
     }
+    /// <summary>Stores the latest raw value of each opened probe in <paramref name="row"/>; -1 when invalid or empty.</summary>
+    /// <param name="row">Benchmark row index; the storage holds 72000 rows.</param>
     internal void Sample(int row)
     {
         int offset = row * Width;
@@ -100,11 +118,16 @@ internal sealed class ShadowRecorders
             _values[offset + i] = r.Valid && r.Count > 0 ? r.LastValue : -1;
         }
     }
+    /// <summary>Writes the comma-prefixed names of the opened probe columns, in the order <see cref="WriteRow"/> writes values.</summary>
+    /// <param name="writer">The CSV writer.</param>
     internal void WriteHeader(TextWriter writer)
     {
         for (int i = 0; i < _count; i++)
             writer.Write(",shadowRec" + i);
     }
+    /// <summary>Writes the comma-prefixed raw values of <paramref name="row"/> for each opened probe.</summary>
+    /// <param name="writer">The CSV writer.</param>
+    /// <param name="row">Benchmark row index.</param>
     internal void WriteRow(TextWriter writer, int row)
     {
         for (int i = 0; i < _count; i++)
@@ -113,6 +136,7 @@ internal sealed class ShadowRecorders
             writer.Write(_values[row * Width + i].ToString(CultureInfo.InvariantCulture));
         }
     }
+    /// <summary>Disposes every opened recorder.</summary>
     internal void Dispose()
     {
         for (int i = 0; i < _count; i++)

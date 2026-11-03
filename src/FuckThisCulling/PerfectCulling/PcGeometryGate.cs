@@ -16,27 +16,47 @@ using UnityEngine.Rendering;
 
 namespace FuckThisCulling.PerfectCulling;
 
-// Main-thread only. The caller must restore its own HiZ flags before any gate transition.
 /// <summary>
 /// The boundary owner of Perfect Culling's map geometry: discovered membership, the captured <see cref="Snapshot"/> and the restore. The work is split
 /// along its seams into owned sub-objects: <see cref="PcTopologyCollector"/> (discovery), <see cref="PcDesiredSeed"/> (desired visibility),
 /// <see cref="PcSnapshotCapture"/> (snapshot), <see cref="PcHandoff"/> (reconcile and unclaimed details) and <see cref="PcRestore"/> (exact restore).
 /// The gate keeps the state they share and the surface the engine calls.
 /// </summary>
+/// <remarks>
+/// Main thread only. The caller must restore its own HiZ flags before any gate transition.
+/// </remarks>
 internal sealed class PcGeometryGate
 {
     #region Ownership lists and handoff outcomes
 
-    internal readonly HashSet<Renderer> Owned = new HashSet<Renderer>();
-    internal readonly HashSet<Renderer> Proxies = new HashSet<Renderer>();
-    internal readonly List<ShadowLodGroup> ShadowGroups = new List<ShadowLodGroup>();
-    internal readonly HashSet<Renderer> ShadowLods = new HashSet<Renderer>();
+    /// <summary>Every discovered map renderer the gate may write: bake-group renderers, runtime proxies and switcher renderers. Filled by <see cref="PcTopologyCollector"/>.</summary>
+    internal readonly HashSet<Renderer> Owned = [];
+
+    /// <summary>The standalone shadow proxies (bake-group runtime proxies and switcher renderer arrays); disjoint from <see cref="Details"/>.</summary>
+    internal readonly HashSet<Renderer> Proxies = [];
+
+    /// <summary>One <see cref="ShadowLodGroup"/> per discovered bake group and per distance switcher.</summary>
+    internal readonly List<ShadowLodGroup> ShadowGroups = [];
+
+    /// <summary>The ShadowsOnly caster renderers of <see cref="ShadowGroups"/> that are not proxies.</summary>
+    internal readonly HashSet<Renderer> ShadowLods = [];
     // One bounded entry per renderer seeded at the current/last D boundary.
     // Restore retains diagnostic history for A; scene/world end explicitly clears it.
-    private readonly Dictionary<Renderer, string> _handoffOutcomes = new Dictionary<Renderer, string>();
+    private readonly Dictionary<Renderer, string> _handoffOutcomes = [];
+
+    /// <summary>The handoff outcome recorded for the renderer ("none" when it was never seeded) as the census reports it.</summary>
+    /// <param name="renderer">The renderer.</param>
     internal string CensusHandoffOutcome(Renderer renderer) => renderer != null && _handoffOutcomes.TryGetValue(renderer, out string outcome) ? outcome : "none";
+
+    /// <summary>True while the outcome history holds any seeded renderer.</summary>
     internal bool HasCensusHandoffHistory => _handoffOutcomes.Count != 0;
+
+    /// <summary>Drops the outcome history; the scene or world end owns this, a restore keeps it.</summary>
     internal void ClearCensusHandoffHistory() => _handoffOutcomes.Clear();
+
+    /// <summary>Updates the outcome of an already seeded renderer; never adds one, so the map stays bounded by the seeded population.</summary>
+    /// <param name="renderer">The renderer.</param>
+    /// <param name="outcome">The outcome label ("retained", "claimed", "released", "veto-only-revealed", "revealed-unclaimed").</param>
     internal void RecordHandoffOutcome(Renderer renderer, string outcome)
     {
         // Runtime transitions can update existing seeds only, never grow the map.
@@ -59,13 +79,18 @@ internal sealed class PcGeometryGate
     // Engine DisabledLods observer (IPcGateHoldObserver) and the retained-detail log sink; bound and cleared together, null otherwise.
     private IPcGateHoldObserver _holdObserver;
     private Action<string> _retainedLog;
+    /// <summary>The engine's hold observer; null while none is bound.</summary>
     internal IPcGateHoldObserver HoldObserver => _holdObserver;
+    /// <summary>Binds the engine's hold observer and the retained-detail log sink together.</summary>
+    /// <param name="observer">The engine's <see cref="IPcGateHoldObserver"/>.</param>
+    /// <param name="retainedLog">The log sink <see cref="SafeLog"/> forwards to.</param>
     internal void BindHoldObserver(IPcGateHoldObserver observer, Action<string> retainedLog)
     {
         _holdObserver = observer;
         _retainedLog = retainedLog;
     }
-    // Clears both only while `expected` is still the bound observer: a newer owner's binding survives the older owner's teardown.
+    /// <summary>Clears both only while <paramref name="expected"/> is still the bound observer: a newer owner's binding survives the older owner's teardown.</summary>
+    /// <param name="expected">The observer the caller bound.</param>
     internal void UnbindHoldObserver(IPcGateHoldObserver expected)
     {
         if (expected == null || !ReferenceEquals(_holdObserver, expected))
@@ -73,7 +98,8 @@ internal sealed class PcGeometryGate
         _holdObserver = null;
         _retainedLog = null;
     }
-    // Observers and log sinks never throw into the gate or its callers (including native workers).
+    /// <summary>Forwards to the retained-detail log sink; observers and log sinks never throw into the gate or its callers (including native workers).</summary>
+    /// <param name="message">The log line.</param>
     internal void SafeLog(string message)
     {
         try
@@ -90,8 +116,13 @@ internal sealed class PcGeometryGate
 
     #region Sub-owners
 
+    /// <summary>The retained-detail ledger: startup-retained and followed details with their exact baselines.</summary>
     internal PcRetainedDetails Retained { get; }
+
+    /// <summary>The native light eligibility owner.</summary>
     internal PcLightEligibility Lights { get; }
+
+    /// <summary>The PC static LOD-group cell ownership captured at handoff.</summary>
     internal PcLodGroupOwnership LodGroups { get; }
 
     /// <summary>The desired-visibility seed: observed camera, readiness wait and the captured desired map.</summary>
@@ -101,6 +132,7 @@ internal sealed class PcGeometryGate
     private readonly PcHandoff _handoff;
     private readonly PcRestore _restore;
 
+    /// <summary>Creates the gate and its sub-owners; the collector shares the gate's membership sets by reference.</summary>
     internal PcGeometryGate()
     {
         Retained = new PcRetainedDetails(this);
@@ -115,11 +147,13 @@ internal sealed class PcGeometryGate
 
     #endregion
 
+    #region Shadow LOD group
+
     /// <summary>One PC bake group's (or switcher's) detail and shadow renderers, with the suppression state the shadow policy mirrors into it.</summary>
     internal sealed class ShadowLodGroup
     {
-        private readonly HashSet<Renderer> _details = new HashSet<Renderer>();
-        private readonly HashSet<Renderer> _shadows = new HashSet<Renderer>();
+        private readonly HashSet<Renderer> _details = [];
+        private readonly HashSet<Renderer> _shadows = [];
 
         /// <summary>A group with no switcher children.</summary>
         internal ShadowLodGroup() { }
@@ -135,10 +169,10 @@ internal sealed class PcGeometryGate
         internal bool Suppressed { get; private set; }
 
         /// <summary>The detail (non-ShadowsOnly) renderers.</summary>
-        internal PcViews.SetView<Renderer> Details => new PcViews.SetView<Renderer>(_details);
+        internal PcViews.SetView<Renderer> Details => new(_details);
 
         /// <summary>The ShadowsOnly renderers.</summary>
-        internal PcViews.SetView<Renderer> Shadows => new PcViews.SetView<Renderer>(_shadows);
+        internal PcViews.SetView<Renderer> Shadows => new(_shadows);
 
         /// <summary>Adds a detail renderer.</summary>
         /// <param name="renderer">The renderer.</param>
@@ -161,10 +195,14 @@ internal sealed class PcGeometryGate
         internal void SetSuppressed(bool value) => Suppressed = value;
     }
 
+    #endregion
+
     #region Membership and status
 
+    /// <summary>True while the gate holds a snapshot, i.e. between handoff and <see cref="ClearSnapshot"/>.</summary>
     internal bool IsOff => _snapshot != null;
     private string _status = "PC geometry gate not discovered";
+    /// <summary>The gate's status line: its own text followed by the retained-detail and light fragments.</summary>
     internal string Status => _status + Retained.RetainedStatus + Lights.LightStatus;
 
     /// <summary>Replaces the gate's own status text.</summary>
@@ -175,23 +213,23 @@ internal sealed class PcGeometryGate
     /// <param name="text">The text to append.</param>
     internal void AppendStatus(string text) => _status += text;
 
-    private readonly HashSet<Renderer> _details = new HashSet<Renderer>();
+    private readonly HashSet<Renderer> _details = [];
     // Renderers with enabled writers other than PC bake groups/FTC (windows manager, culling-object toggles,
     // GPU instancing). Hiding them with enabled=false would fight those writers, so they keep forceRenderingOff.
-    private readonly HashSet<Renderer> _externalEnabledWriters = new HashSet<Renderer>();
-    private readonly HashSet<Renderer> _startupHidden = new HashSet<Renderer>();
+    private readonly HashSet<Renderer> _externalEnabledWriters = [];
+    private readonly HashSet<Renderer> _startupHidden = [];
 
     /// <summary>The PC detail renderers.</summary>
-    internal PcViews.SetView<Renderer> Details => new PcViews.SetView<Renderer>(_details);
+    internal PcViews.SetView<Renderer> Details => new(_details);
 
     /// <summary>The details the handoff hid that the engine has not claimed yet.</summary>
-    internal PcViews.SetView<Renderer> StartupHidden => new PcViews.SetView<Renderer>(_startupHidden);
+    internal PcViews.SetView<Renderer> StartupHidden => new(_startupHidden);
 
     /// <summary>The discovered bake groups, in discovery order.</summary>
-    internal PcViews.ListView<PerfectCullingBakeGroup> PreparedGroups => new PcViews.ListView<PerfectCullingBakeGroup>(_preparedGroups);
+    internal PcViews.ListView<PerfectCullingBakeGroup> PreparedGroups => new(_preparedGroups);
 
     /// <summary>The discovered PC light objects.</summary>
-    internal PcViews.SetView<CullingObject> PreparedLights => new PcViews.SetView<CullingObject>(_preparedLights);
+    internal PcViews.SetView<CullingObject> PreparedLights => new(_preparedLights);
 
     /// <summary>Marks a detail as hidden by the handoff and not yet claimed by the engine.</summary>
     /// <param name="renderer">The detail.</param>
@@ -204,6 +242,11 @@ internal sealed class PcGeometryGate
 
     #region Decode observation and readiness
 
+    /// <summary>
+    /// Begins observing the gameplay camera's decodes once no sampler recompute job is pending; a no-op while the camera is already observed.
+    /// Returns without observing, to be retried, while a sampler's recompute job is still running.
+    /// </summary>
+    /// <param name="camera">The gameplay camera.</param>
     internal void ObserveGameplayCamera(Camera camera)
     {
         if (camera == null || Seed.IsObserving(camera))
@@ -213,11 +256,17 @@ internal sealed class PcGeometryGate
         RefreshPreparedWriters();
         var samplers = _preparedSamplers ?? Resources.FindObjectsOfTypeAll<PerfectCullingCrossSceneSampler>();
         foreach (var sampler in samplers)
+        {
             if (SceneObject(sampler) && layout.RecomputeJob.GetValue(sampler) is JobHandle pending && !pending.IsCompleted)
                 return;
+        }
+
         foreach (var sampler in samplers)
+        {
             if (SceneObject(sampler))
                 PcNativeDrain.Complete(sampler, layout.RecomputeJob);
+        }
+
         Seed.BeginObserving(camera);
         PcDecodeObserver.NewObserver();
         // A stationary spawn camera may already have selected this cell before observation began.
@@ -225,10 +274,19 @@ internal sealed class PcGeometryGate
         PerfectCullingCrossSceneSampler.SetCullingCellLocked(null);
     }
 
-    // Completed desired decode gets this long to become ready (startup seed wait, retained details, uncertain followers, lights)
-    // before the gate fails open to the applied/native state. Per-frame step budgets stay separate.
+    /// <summary>
+    /// How long a completed desired decode gets to become ready (startup seed wait, retained details, uncertain followers, lights), in seconds, before the
+    /// gate fails open to the applied/native state. Per-frame step budgets stay separate.
+    /// </summary>
     internal const double ReadinessTimeout = 5d;
+    /// <summary>True once the decode is ready or the wait reached <see cref="ReadinessTimeout"/>.</summary>
+    /// <param name="ready">Whether the desired decode is ready.</param>
+    /// <param name="waited">The seconds waited so far.</param>
     internal static bool SeedWaitDecision(bool ready, double waited) => ready || waited >= ReadinessTimeout;
+    /// <summary>Evaluates the startup seed readiness against the prepared groups and layout; see <see cref="PcDesiredSeed.SeedReady"/>.</summary>
+    /// <param name="now">The current time in seconds.</param>
+    /// <param name="camera">The gameplay camera the caller wants to hand off.</param>
+    /// <param name="windowStart">The start of the wait window, or NaN to start at <paramref name="now"/>.</param>
     internal bool SeedReady(double now, Camera camera, double windowStart) =>
         Seed.SeedReady(now, camera, windowStart, _preparedComponents, _preparedLayout);
 
@@ -243,16 +301,20 @@ internal sealed class PcGeometryGate
     private PerfectCullingCrossSceneSampler[] _preparedSamplers;
     private PerfectCullingCrossSceneGroup[] _preparedComponents;
     private ScreenDistanceSwitcher[] _preparedSwitchers;
-    private readonly List<PerfectCullingBakeGroup> _preparedGroups = new List<PerfectCullingBakeGroup>();
-    private readonly HashSet<CullingObject> _preparedLights = new HashSet<CullingObject>();
+    private readonly List<PerfectCullingBakeGroup> _preparedGroups = [];
+    private readonly HashSet<CullingObject> _preparedLights = [];
     private int _preparedGeneration = -1;
+    /// <summary>Bumped (wrapping) whenever the baked map membership changes; a prepared topology is valid only for the generation it was built at.</summary>
     internal static int TopologyGeneration { get; private set; }
-    // Camera/sampler lifecycle never changes baked map membership: it only makes the prepared writer arrays stale.
+    /// <summary>Bumped (wrapping) by camera/sampler writer lifecycle, which never changes baked map membership: it only makes the prepared writer arrays stale.</summary>
     internal static int WriterGeneration { get; private set; }
+
+    /// <summary>The last recorded topology mutation, for the log that explains a topology restart.</summary>
     internal static string TopologyMutationSource { get; private set; } = "explicit topology invalidation";
-    private static readonly HashSet<PerfectCullingBakeGroup> MapGroups = new HashSet<PerfectCullingBakeGroup>();
+    private static readonly HashSet<PerfectCullingBakeGroup> MapGroups = [];
     private static PcGeometryGate _activeGate;
     private int _preparedWriterGeneration = -1;
+    /// <summary>Invalidates every prepared topology by bumping <see cref="TopologyGeneration"/>.</summary>
     internal static void TopologyChanged()
     {
         unchecked
@@ -260,7 +322,8 @@ internal sealed class PcGeometryGate
             TopologyGeneration++;
         }
     }
-    // Cheap refresh of the prepared camera/sampler arrays after writer lifecycle events; never touches bake topology.
+    /// <summary>Re-finds the prepared camera and sampler arrays after writer lifecycle events; cheap, never touches bake topology.</summary>
+    /// <returns>True when the arrays were refreshed; false without a prepared layout or when no writer lifecycle event happened since.</returns>
     internal bool RefreshPreparedWriters()
     {
         if (_preparedLayout == null || _preparedWriterGeneration == WriterGeneration)
@@ -270,12 +333,19 @@ internal sealed class PcGeometryGate
         _preparedSamplers = Resources.FindObjectsOfTypeAll<PerfectCullingCrossSceneSampler>();
         return true;
     }
+    /// <summary>
+    /// Records a lifecycle mutation of a PC component from the mutation journal. A map bake group, cross-scene group or distance switcher bumps
+    /// <see cref="TopologyGeneration"/>; a camera or sampler only bumps <see cref="WriterGeneration"/> and, while a snapshot is held, is captured
+    /// into it with its pending jobs drained. Anything else is ignored.
+    /// </summary>
+    /// <param name="instance">The mutated component.</param>
+    /// <param name="method">The mutated method's name, recorded in <see cref="TopologyMutationSource"/>.</param>
     internal static void RecordTopologyMutation(object instance, string method)
     {
         // CullingObject/light/player lifetimes do not change baked map membership.
         // Camera/sampler writers are journalled but stay live: Update feeds the dynamic grid's observation point,
         // and sampler Start only wires its camera/worker state. Neither changes bake groups, renderers or switchers.
-        if (instance is PerfectCullingCamera || instance is PerfectCullingCrossSceneSampler)
+        if (instance is PerfectCullingCamera or PerfectCullingCrossSceneSampler)
         {
             unchecked
             {
@@ -287,7 +357,9 @@ internal sealed class PcGeometryGate
                 saved.CaptureWriter(writer);
                 var layout = _activeGate._preparedLayout;
                 if (writer is PerfectCullingCamera)
+                {
                     PcNativeDrain.Complete(writer, layout.CameraJob);
+                }
                 else
                 {
                     PcNativeDrain.Complete(writer, layout.WorkerJob);
@@ -301,31 +373,47 @@ internal sealed class PcGeometryGate
             if (!MapGroups.Contains(group) && !MapGroup(group))
                 return;
             string example = "previously registered group (no surviving map renderer)";
-            foreach (var renderer in group.renderers ?? Array.Empty<Renderer>())
+            foreach (var renderer in group.renderers ?? [])
+            {
                 if (MapComponent(renderer))
                 {
                     example = CoverageLifecycle.Describe(renderer);
                     break;
                 }
+            }
+
             TopologyMutationSource = group.GetType().Name + "." + method + ": " + example;
         }
         else if (instance is Component component &&
             (component is PerfectCullingCrossSceneGroup || component is ScreenDistanceSwitcher) && MapComponent(component))
+        {
             TopologyMutationSource = CoverageLifecycle.Describe(component) + "." + method;
+        }
         else
+        {
             return;
+        }
+
         TopologyChanged();
     }
+    /// <summary>True for a loaded map component outside a player hierarchy, i.e. one whose lifecycle changes baked map membership.</summary>
+    /// <param name="component">The component.</param>
     internal static bool MapComponent(Component component) => SceneObject(component) &&
         StartupPreparation.LocationScene(component.gameObject.scene) && component.GetComponentInParent<EFT.Player>(true) == null;
     private static bool MapGroup(PerfectCullingBakeGroup group)
     {
-        foreach (var renderer in group.renderers ?? Array.Empty<Renderer>())
+        foreach (var renderer in group.renderers ?? [])
+        {
             if (MapComponent(renderer))
                 return true;
-        foreach (var content in group.RuntimeGroupData ?? Array.Empty<PerfectCullingBakeGroup.RuntimeGroupContent>())
+        }
+
+        foreach (var content in group.RuntimeGroupData ?? [])
+        {
             if (MapComponent(content.Renderer))
                 return true;
+        }
+
         return false;
     }
 
@@ -333,11 +421,16 @@ internal sealed class PcGeometryGate
     /// <param name="group">The group.</param>
     internal static void RegisterMapGroup(PerfectCullingBakeGroup group) => MapGroups.Add(group);
 
+    /// <summary>True while a prepared layout exists for the current <see cref="TopologyGeneration"/>.</summary>
     internal bool TopologyValid => _preparedLayout != null && _preparedGeneration == TopologyGeneration;
+    /// <summary>Presizes the prepared snapshot's renderer map for the handoff population.</summary>
+    /// <param name="candidates">The registered engine candidate count.</param>
+    /// <param name="shadows">The sibling shadow proxy count.</param>
     internal void ReserveHandoffRenderers(int candidates, int shadows)
     {
         _preparedSnapshot?.EnsureRendererCapacity(Owned.Count + candidates + shadows);
     }
+    /// <summary>Forgets the discovered topology, the seed and every unclaimed startup hide, and trims the sets; refused while the gate is off (a snapshot is held).</summary>
     internal void ForgetTopology()
     {
         if (IsOff)
@@ -376,11 +469,19 @@ internal sealed class PcGeometryGate
 
     #region Snapshot
 
+    /// <summary>The native flags of one renderer at capture; restoration compares against them.</summary>
     internal struct Flags
     {
+        /// <summary><c>Renderer.enabled</c> at capture.</summary>
         internal bool Enabled;
+
+        /// <summary><c>Renderer.forceRenderingOff</c> at capture.</summary>
         internal bool Forced;
+
+        /// <summary><c>Renderer.shadowCastingMode</c> at capture; meaningful only when <see cref="ShadowCaptured"/>.</summary>
         internal ShadowCastingMode Shadow;
+
+        /// <summary>True when <see cref="Shadow"/> was captured, so restore may write it.</summary>
         internal bool ShadowCaptured;
     }
 
@@ -398,6 +499,7 @@ internal sealed class PcGeometryGate
         private bool _workerDisabled;
         private bool _switchersAllowed;
 
+        /// <summary>Creates a snapshot with empty, unsized storage.</summary>
         internal Snapshot() : this(0, 0, 0, 0) { }
 
         /// <summary>Creates a snapshot with presized storage.</summary>
@@ -421,19 +523,19 @@ internal sealed class PcGeometryGate
         internal bool SwitchersAllowed => _switchersAllowed;
 
         /// <summary>The captured <c>enabled</c> of every PC writer behaviour.</summary>
-        internal PcViews.MapView<Behaviour, bool> Writers => new PcViews.MapView<Behaviour, bool>(_writers);
+        internal PcViews.MapView<Behaviour, bool> Writers => new(_writers);
 
         /// <summary>The captured native flags of every renderer the gate may write.</summary>
-        internal PcViews.MapView<Renderer, Flags> Renderers => new PcViews.MapView<Renderer, Flags>(_renderers);
+        internal PcViews.MapView<Renderer, Flags> Renderers => new(_renderers);
 
         /// <summary>The captured <c>isGroupEnabled</c> of every bake group.</summary>
-        internal PcViews.MapView<PerfectCullingBakeGroup, bool> Groups => new PcViews.MapView<PerfectCullingBakeGroup, bool>(_groups);
+        internal PcViews.MapView<PerfectCullingBakeGroup, bool> Groups => new(_groups);
 
         /// <summary>The captured native eligibility of every PC light.</summary>
-        internal PcViews.MapView<CullingObject, bool> LightAutocull => new PcViews.MapView<CullingObject, bool>(_lightAutocull);
+        internal PcViews.MapView<CullingObject, bool> LightAutocull => new(_lightAutocull);
 
         /// <summary>The lights whose native workers or eligibility the gate wrote or drained; a relinquished light is removed.</summary>
-        internal PcViews.SetView<CullingObject> WrittenLights => new PcViews.SetView<CullingObject>(_writtenLights);
+        internal PcViews.SetView<CullingObject> WrittenLights => new(_writtenLights);
 
         /// <summary>Captures PC's two global switches.</summary>
         /// <param name="workerDisabled">The current <c>disableWorkThread</c>.</param>
@@ -457,6 +559,7 @@ internal sealed class PcGeometryGate
         internal void CaptureBaseline(Renderer renderer)
         {
             if (renderer != null && !_renderers.ContainsKey(renderer))
+            {
                 _renderers.Add(renderer, new Flags
                 {
                     Enabled = renderer.enabled,
@@ -464,6 +567,7 @@ internal sealed class PcGeometryGate
                     Shadow = renderer.shadowCastingMode,
                     ShadowCaptured = true
                 });
+            }
         }
 
         /// <summary>Captures a bake group's <c>isGroupEnabled</c> unless it is already captured.</summary>
@@ -504,21 +608,36 @@ internal sealed class PcGeometryGate
 
     #region Static helpers
 
+    /// <summary>True for a live, loaded-scene component.</summary>
+    /// <param name="component">The component; null is false.</param>
     internal static bool SceneObject(Component component)
     {
         return component != null && component.gameObject.scene.IsValid() && component.gameObject.scene.isLoaded;
     }
 
-    // Typed field read for PerfectCullingCrossSceneGroup's live visibility counter. Compiled because FieldInfo.GetValue boxes; it is
-    // also read from PC's native decode workers, where it must neither allocate nor touch Unity APIs.
+    /// <summary>
+    /// Compiles a typed read of PerfectCullingCrossSceneGroup's live visibility counter, because <c>FieldInfo.GetValue</c> boxes. It is also read from PC's
+    /// native decode workers, where it must neither allocate nor touch Unity APIs.
+    /// </summary>
+    /// <param name="counter">The counter field.</param>
     internal static Func<PerfectCullingCrossSceneGroup, int> CompileGroupCounter(FieldInfo counter)
     {
         var component = Expression.Parameter(typeof(PerfectCullingCrossSceneGroup), "component");
         return Expression.Lambda<Func<PerfectCullingCrossSceneGroup, int>>(Expression.Field(component, counter), component).Compile();
     }
 
-    // One live read of a bake membership shared by retained details (label "retained") and light eligibility ("light").
-    // False is a transient decode miss (a replacement decode is in flight); a lost membership throws so the caller fails open.
+    /// <summary>
+    /// One live read of a bake membership shared by retained details (label "retained") and light eligibility ("light"). False is a transient decode miss
+    /// (a replacement decode is in flight); a lost membership throws so the caller fails open.
+    /// </summary>
+    /// <param name="component">The cross-scene group the membership belongs to.</param>
+    /// <param name="group">The bake group.</param>
+    /// <param name="syncRoot">The group's visibility lock; read under it.</param>
+    /// <param name="counterOf">The compiled counter accessor, see <see cref="CompileGroupCounter"/>.</param>
+    /// <param name="label">The caller label used in the failure text.</param>
+    /// <param name="visible">Whether the group is visible, when the read succeeded.</param>
+    /// <returns>True when the read belongs to a completed decode; false on a transient decode miss.</returns>
+    /// <exception cref="InvalidOperationException">The component, group or lock is gone.</exception>
     internal static bool TryGroupVisible(PerfectCullingCrossSceneGroup component, PerfectCullingBakeGroup group, object syncRoot,
         Func<PerfectCullingCrossSceneGroup, int> counterOf, string label, out bool visible)
     {
@@ -554,6 +673,8 @@ internal sealed class PcGeometryGate
         { }
     }
 
+    /// <summary>Runs the budgeted <see cref="PrepareTopology"/> to completion and sets the status line; refused while the gate is off.</summary>
+    /// <exception cref="InvalidOperationException">The gate holds a snapshot; restore PC first.</exception>
     internal void Discover()
     {
         if (IsOff)
@@ -564,28 +685,48 @@ internal sealed class PcGeometryGate
         _status = $"PC on: owned={Owned.Count}, details={_details.Count}, proxies={Proxies.Count}";
     }
 
-    // True only for PC details (not shadow proxies/ShadowsOnly casters/loot/panes) whose sole enabled writers are
-    // PC's bake groups, which FTC suppresses in D. Everything else must keep forceRenderingOff.
+    /// <summary>
+    /// True only for PC details (not shadow proxies/ShadowsOnly casters/loot/panes) whose sole enabled writers are PC's bake groups, which FTC suppresses in D.
+    /// Everything else must keep forceRenderingOff.
+    /// </summary>
+    /// <param name="renderer">The renderer.</param>
     internal bool CanDisable(Renderer renderer) => renderer != null && _details.Contains(renderer) && !_externalEnabledWriters.Contains(renderer);
-    // Shadow-only proxies/LODs may also hide via enabled=false unless another known writer toggles enabled.
+    /// <summary>Shadow-only proxies/LODs may also hide via enabled=false unless another known writer toggles enabled; this is that exclusion.</summary>
+    /// <param name="renderer">The renderer.</param>
     internal bool HasExternalEnabledWriter(Renderer renderer) => renderer != null && _externalEnabledWriters.Contains(renderer);
-    // LODGroups written by PC static cells are a separate ownership boundary; hidden-LOD disabling never touches them.
-    // The set is captured by CaptureLodGroupsSteps (handoff Snapshot phase); see DisabledLodController.Resolve for the ordering contract.
+    /// <summary>
+    /// LODGroups written by PC static cells are a separate ownership boundary; hidden-LOD disabling never touches them. The set is captured by
+    /// CaptureLodGroupsSteps (handoff Snapshot phase); see DisabledLodController.Resolve for the ordering contract.
+    /// </summary>
+    /// <param name="group">The LOD group.</param>
     internal bool IsPcLodGroup(LODGroup group) => group != null && LodGroups.IsCaptured(group);
+    /// <summary>True for a discovered PC detail renderer.</summary>
+    /// <param name="renderer">The renderer.</param>
     internal bool IsPcDetail(Renderer renderer) => renderer != null && _details.Contains(renderer);
 
-    // The prepared topology and handoff state the sub-owners read. Writes stay on the gate.
+    /// <summary>The held snapshot, null while the gate is not off. Read by the sub-owners; writes stay on the gate.</summary>
     internal Snapshot CurrentSnapshot => _snapshot;
+
+    /// <summary>The prepared PC reflection layout; null before preparation. Read by the sub-owners; writes stay on the gate.</summary>
     internal PcLayout PreparedLayout => _preparedLayout;
+    /// <summary>The prepared cross-scene group components. Read by the sub-owners; writes stay on the gate.</summary>
     internal PerfectCullingCrossSceneGroup[] PreparedComponents => _preparedComponents;
+    /// <summary>The prepared distance switchers. Read by the sub-owners; writes stay on the gate.</summary>
     internal ScreenDistanceSwitcher[] PreparedSwitchers => _preparedSwitchers;
+    /// <summary>Whether the handoff seeds from Perfect Culling's desired visibility, see <see cref="PcDesiredSeed.UseDesiredSeed"/>.</summary>
     internal bool UseDesiredSeed => Seed.UseDesiredSeed;
+    /// <summary>The observed gameplay camera, see <see cref="PcDesiredSeed.DecodeCamera"/>.</summary>
     internal Camera DecodeCamera => Seed.DecodeCamera;
 
     #endregion
 
     #region Budgeted topology preparation
 
+    /// <summary>
+    /// Budgeted discovery of the map topology: one step per yield, resumable per frame. While a snapshot is held (a rediscovery during handoff) the
+    /// original snapshot is retained, owned renderers that left the topology are restored to their captured flags, new writers are captured and
+    /// drained, and the lights fail open first.
+    /// </summary>
     internal IEnumerator PrepareTopology()
     {
         // During handoff retain the original snapshot; only membership/writer cursors change.
@@ -611,8 +752,10 @@ internal sealed class PcGeometryGate
         while (work.MoveNext())
             yield return null;
         if (_snapshot == null)
+        {
             _preparedSnapshot = new Snapshot(_preparedCameras.Length + _preparedSamplers.Length + _preparedComponents.Length + _preparedSwitchers.Length,
                 Owned.Count, _preparedGroups.Count, _preparedLights.Count);
+        }
         else
         {
             foreach (var renderer in previousOwned)
@@ -634,8 +777,11 @@ internal sealed class PcGeometryGate
                 yield return null;
             }
             foreach (var writer in _preparedCameras.Cast<Behaviour>().Concat(_preparedSamplers).Concat(_preparedComponents).Concat(_preparedSwitchers))
+            {
                 if (SceneObject(writer))
                     _snapshot.CaptureWriter(writer);
+            }
+
             PcNativeDrain.PauseDrain(_snapshot, _preparedCameras, _preparedSamplers, _preparedLayout);
         }
         yield return null;
@@ -648,7 +794,12 @@ internal sealed class PcGeometryGate
 
     #region Handoff
 
+    /// <summary>True when the handoff hid the detail and the engine has not claimed it.</summary>
+    /// <param name="renderer">The renderer.</param>
     internal bool HasStartupHidden(Renderer renderer) => renderer != null && _startupHidden.Contains(renderer);
+    /// <summary>Transfers a startup-hidden detail to the engine's ownership.</summary>
+    /// <param name="renderer">The renderer.</param>
+    /// <returns>False when the detail was not startup-hidden.</returns>
     internal bool ClaimStartupHidden(Renderer renderer)
     {
         if (renderer == null || !_startupHidden.Remove(renderer))
@@ -661,19 +812,25 @@ internal sealed class PcGeometryGate
     {
         int count = 0;
         foreach (var component in components)
+        {
             if (SceneObject(component))
                 count++;
+        }
+
         return count;
     }
 
+    /// <summary>Runs <see cref="RestoreUnclaimedSteps"/> to completion.</summary>
     internal void RestoreUnclaimedStartupVisibility()
     {
         var work = RestoreUnclaimedSteps();
         while (work.MoveNext())
         { }
     }
+    /// <summary>Budgeted reveal of the startup-hidden details the engine never claimed; see <see cref="PcHandoff"/>.</summary>
     internal IEnumerator RestoreUnclaimedSteps() => _handoff.RestoreUnclaimedSteps();
 
+    /// <summary>Opens the ownership boundary: rediscovers a stale topology, captures the writers and global switches, and pauses and drains PC's native writers. A failure restores and rethrows.</summary>
     internal void BeginHandoff()
     {
         BeginPauseDrain();
@@ -713,8 +870,11 @@ internal sealed class PcGeometryGate
         _preparedSnapshot = null;
         saved.CaptureSwitches(PerfectCullingCrossSceneSampler.disableWorkThread, ScreenDistanceSwitcher.AllowRuntimeUpdate);
         foreach (var writer in cameras.Cast<Behaviour>().Concat(samplers).Concat(components).Concat(switchers))
+        {
             if (SceneObject(writer))
                 saved.CaptureWriter(writer);
+        }
+
         _snapshot = saved;
         Retained.ResetRetainedBoundary();
         Lights.ResetLightEligibility();
@@ -744,19 +904,26 @@ internal sealed class PcGeometryGate
     internal void CaptureDesiredVisibility(PerfectCullingCrossSceneGroup[] components, ScreenDistanceSwitcher[] switchers, PcLayout layout) =>
         Seed.CaptureDesiredVisibility(components, switchers, layout);
 
+    /// <summary>Refreshes the desired-visibility seed over the prepared topology.</summary>
     internal void RefreshDesiredSeed() => Seed.Refresh(_preparedComponents, _preparedSwitchers, _preparedLayout);
 
     private void HandoffGeometry(Snapshot saved, PerfectCullingCrossSceneGroup[] components,
         ScreenDistanceSwitcher[] switchers, PcLayout layout, bool keepVisibility) =>
         _handoff.HandoffGeometry(saved, components, switchers, layout, keepVisibility);
 
+    /// <summary>Captures a renderer's native flags into the held snapshot before the gate writes it; a null renderer is ignored.</summary>
+    /// <param name="renderer">The renderer.</param>
     internal void CaptureRendererBaseline(Renderer renderer)
     {
         if (renderer != null)
             _snapshot.CaptureBaseline(renderer);
     }
+    /// <summary>Budgeted capture of the snapshot's renderer, bake-group and writer values.</summary>
     internal IEnumerator SnapshotSteps() => _capture.SnapshotGeometrySteps(_snapshot);
+    /// <summary>Budgeted capture of the PC lights' native eligibility.</summary>
     internal IEnumerator LightSteps() => _capture.LightSteps();
+    /// <summary>Budgeted reconcile of the owned geometry against the seed.</summary>
+    /// <param name="keepVisibility">True to keep the current visibility while reconciling.</param>
     internal IEnumerator ReconcileSteps(bool keepVisibility) => _handoff.ReconcileGeometrySteps(_snapshot, keepVisibility);
 
     /// <summary>Settles the prepared cameras', samplers' and content's pending PC jobs against the held snapshot.</summary>

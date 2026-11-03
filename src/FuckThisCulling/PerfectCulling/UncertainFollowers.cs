@@ -19,12 +19,24 @@ internal sealed class UncertainFollowers
     private readonly PcRetainedDetails _owner;
     // Release and resume follow log lines are each limited to one per interval (seconds).
     private const double FollowLogInterval = 5d;
-    // Uncertain followers: bounded state, paced evaluation and a small per-frame step budget.
+
+    /// <summary>One link of a renderer's follow-membership chain, stored in <see cref="_followNodes"/>.</summary>
+    /// <remarks>Uncertain followers keep bounded state, evaluate on a paced schedule and use a small per-frame step budget.</remarks>
     private readonly struct FollowNode
     {
+        /// <summary>The cross-scene group the membership was read through.</summary>
         internal readonly PerfectCullingCrossSceneGroup Component;
+
+        /// <summary>The bake group whose visibility decides the renderer.</summary>
         internal readonly PerfectCullingBakeGroup Group;
+
+        /// <summary>The 1-based index of the renderer's next link in the node list; 0 ends the chain.</summary>
         internal readonly int Next;
+
+        /// <summary>Creates a link.</summary>
+        /// <param name="component">The cross-scene group.</param>
+        /// <param name="group">The bake group.</param>
+        /// <param name="next">The 1-based index of the next link, or 0.</param>
         internal FollowNode(PerfectCullingCrossSceneGroup component, PerfectCullingBakeGroup group, int next)
         {
             Component = component;
@@ -32,10 +44,10 @@ internal sealed class UncertainFollowers
             Next = next;
         }
     }
-    private readonly Dictionary<Renderer, int> _followHeads = new Dictionary<Renderer, int>();
-    private readonly List<FollowNode> _followNodes = new List<FollowNode>();
-    private readonly Dictionary<PerfectCullingCrossSceneGroup, object> _followSyncRoots = new Dictionary<PerfectCullingCrossSceneGroup, object>();
-    private readonly List<Renderer> _followOrder = new List<Renderer>();
+    private readonly Dictionary<Renderer, int> _followHeads = [];
+    private readonly List<FollowNode> _followNodes = [];
+    private readonly Dictionary<PerfectCullingCrossSceneGroup, object> _followSyncRoots = [];
+    private readonly List<Renderer> _followOrder = [];
     private RetainedRefreshCursor _followRefresh;
     private bool _followArmed;
     private bool _followDirty;
@@ -51,9 +63,9 @@ internal sealed class UncertainFollowers
     private bool _followRequested;
     private bool _buildingFollowIndex;
     // Renderers mutated by a lifecycle owner this boundary are never followed, even without prior history.
-    private readonly HashSet<Renderer> _followTombstones = new HashSet<Renderer>();
-    private readonly Stack<List<RetainedSource>> _followListPool = new Stack<List<RetainedSource>>();
-    private readonly List<RetainedSource> _followScratch = new List<RetainedSource>();
+    private readonly HashSet<Renderer> _followTombstones = [];
+    private readonly Stack<List<RetainedSource>> _followListPool = new();
+    private readonly List<RetainedSource> _followScratch = [];
     // The engine sets this only around its explicit Hi-Z-occluded claim of a follower-hidden detail.
     private bool _claimFollowers;
     // Follow registrations the engine deferred (per-consume budget) and retries from its overflow queue; a deferred lane is never dropped.
@@ -87,10 +99,16 @@ internal sealed class UncertainFollowers
     /// <summary>True only inside the engine's explicit Hi-Z-occluded claim bracket.</summary>
     internal bool ClaimPermitted => _claimFollowers;
 
-    // Engine follow-lane protocol: the engine never writes these flags directly.
+    /// <summary>Records that the engine registered at least one follow lane. Follow-lane protocol: the engine never writes these flags directly.</summary>
     internal void RequestFollowLanes() => _followRequested = true;
+
+    /// <summary>Opens the engine's explicit Hi-Z-occluded claim bracket (see <see cref="ClaimPermitted"/>).</summary>
     internal void BeginFollowerClaim() => _claimFollowers = true;
+
+    /// <summary>Closes the claim bracket.</summary>
     internal void EndFollowerClaim() => _claimFollowers = false;
+
+    /// <summary>Counts a follow registration the engine deferred to its overflow queue; a deferred lane is never dropped.</summary>
     internal void DeferFollow() => _followDeferred++;
 
     #endregion
@@ -104,6 +122,7 @@ internal sealed class UncertainFollowers
     /// <summary>Creates a fresh refresh cursor over the follow order.</summary>
     internal void BindRefresh() => _followRefresh = new RetainedRefreshCursor(_owner, _gate, this, _followOrder);
 
+    /// <summary>Drops the follower membership index (heads, nodes and cached synchronization roots).</summary>
     internal void ClearFollowIndex()
     {
         _followHeads.Clear();
@@ -111,8 +130,13 @@ internal sealed class UncertainFollowers
         _followSyncRoots.Clear();
     }
 
-    // Called while the seed traversal captures membership: every CanDisable detail keeps its live bake-group
-    // memberships so a later Hi-Z uncertain classification can be handed back to PC visibility.
+    /// <summary>
+    /// Called while the seed traversal captures membership: every CanDisable detail keeps its live bake-group memberships so a later Hi-Z uncertain
+    /// classification can be handed back to PC visibility. Ignored outside an index capture, for sources without a group or component, and for details
+    /// with another known <c>enabled</c> writer.
+    /// </summary>
+    /// <param name="renderer">The renderer.</param>
+    /// <param name="source">The membership.</param>
     internal void AddFollowSource(Renderer renderer, RetainedSource source)
     {
         if (!_buildingFollowIndex || source.Group == null || ReferenceEquals(source.Component, null) || _gate.HasExternalEnabledWriter(renderer))
@@ -148,11 +172,19 @@ internal sealed class UncertainFollowers
     /// <param name="renderer">The mutated renderer.</param>
     internal void Tombstone(Renderer renderer) => _followTombstones.Add(renderer);
 
-    // ---- Hi-Z uncertain PC details follow PC live desired visibility ----
-    // The engine reports unowned CanDisable details whose Hi-Z lane is uncertain/outside. While completed matching
-    // desired decode is ready the gate hides them while any bake group's completed desired decode hides them (the same
-    // AND-visibility rule as retained details; switcher/cell terms stay frozen in D); otherwise they stay drawn exactly
-    // as before. Visible reveals immediately; occluded follower-hidden details transfer to the engine through ClaimRetainedHidden.
+    #region Hi-Z uncertain PC details follow PC live desired visibility
+
+    /// <summary>
+    /// Starts following an unowned CanDisable detail the engine reports as Hi-Z uncertain/outside. While the completed matching desired decode is ready the
+    /// gate hides it while any bake group's completed desired decode hides it (the same AND-visibility rule as retained details; switcher/cell terms stay
+    /// frozen in D); otherwise it stays drawn exactly as before. Visible reveals immediately; occluded follower-hidden details transfer to the engine
+    /// through <see cref="PcRetainedDetails.ClaimRetainedHidden"/>.
+    /// </summary>
+    /// <remarks>
+    /// Nothing is created for engine-owned, externally hidden or inactive renderers, tombstoned renderers, details without a live bake membership, or
+    /// renderers whose ownership was lost; there is no state cap, because only follow-eligible PC details reach here.
+    /// </remarks>
+    /// <param name="renderer">The uncertain detail.</param>
     internal void FollowUncertain(Renderer renderer)
     {
         var snapshot = _gate.CurrentSnapshot;
@@ -180,9 +212,14 @@ internal sealed class UncertainFollowers
         }
         // Lifecycle/ownership loss is permanent; an unclaimed startup-retained detail still belongs to startup retention.
         else if (!state.OwnEnabled || !state.OwnForced || !state.Transferred && !state.Follower)
+        {
             return;
+        }
         else if (state.Follower && state.Uncertain && !state.Transferred)
+        {
             wanted = true;
+        }
+
         if (ReferenceEquals(state.Sources, RetainedDetail.EmptySources))
             state.Sources = _followListPool.Count > 0 ? _followListPool.Pop() : new List<RetainedSource>(2);
         state.Sources.Clear();
@@ -208,7 +245,8 @@ internal sealed class UncertainFollowers
             _owner.SetLive(renderer, state);
     }
 
-    // The follow request ends; counted once however it ends (claimed, revealed, relinquished or lifecycle-released).
+    /// <summary>The follow request ends; counted once however it ends (claimed, revealed, relinquished or lifecycle-released).</summary>
+    /// <param name="state">The follower's record.</param>
     internal void EndWant(RetainedDetail state)
     {
         if (!state.Follower || !state.Uncertain)
@@ -217,7 +255,8 @@ internal sealed class UncertainFollowers
         _followEnded++;
     }
 
-    // Followers keep a pooled source list only while followed; dead/ended states return it.
+    /// <summary>Returns a follower's pooled source list; followers keep one only while followed, so dead or ended states give it back.</summary>
+    /// <param name="state">The record.</param>
     internal void RecycleSources(RetainedDetail state)
     {
         if (ReferenceEquals(state.Sources, RetainedDetail.EmptySources))
@@ -227,12 +266,15 @@ internal sealed class UncertainFollowers
         state.Sources = RetainedDetail.EmptySources;
     }
 
-    // Reveal every follower, drop follower state and the membership index; history keeps exact baselines and a later
-    // valid preparation (PrepareRetainedSources) re-derives the index.
+    /// <summary>
+    /// Reveals every follower, drops follower state and the membership index; history keeps exact baselines and a later valid preparation
+    /// (<see cref="PcRetainedDetails.PrepareRetainedSources"/>) re-derives the index.
+    /// </summary>
     internal void ClearFollowers()
     {
         _owner.ReleaseRetainedKind(_followOrder, true);
         foreach (var renderer in _followOrder)
+        {
             if (renderer != null && _owner.TryGetHistory(renderer, out var state) && state.Follower)
             {
                 state.Uncertain = false;
@@ -240,6 +282,8 @@ internal sealed class UncertainFollowers
                 state.Transferred = true;
                 RecycleSources(state);
             }
+        }
+
         _followOrder.Clear();
         _followArmed = _followDirty = false;
         if (_followRefresh != null)
@@ -250,7 +294,8 @@ internal sealed class UncertainFollowers
         ClearFollowIndex();
     }
 
-    // Hi-Z decided (visible, or occluded without an engine claim): the follow ends and the engine lane owns the renderer.
+    /// <summary>Hi-Z decided (visible, or occluded without an engine claim): the follow ends and the engine lane owns the renderer.</summary>
+    /// <param name="renderer">The renderer.</param>
     internal void EndUncertain(Renderer renderer)
     {
         if (renderer == null || !_owner.TryGetHistory(renderer, out var state) || !state.Follower || state.Transferred)
@@ -265,12 +310,17 @@ internal sealed class UncertainFollowers
         state.Transferred = true;
     }
 
+    /// <summary>Counts a follower whose group had no completed decode and reveals what the gate still owns; the pass goes on.</summary>
+    /// <param name="renderer">The renderer.</param>
+    /// <param name="state">The follower's record.</param>
     internal void RevealUnresolvedFollower(Renderer renderer, RetainedDetail state)
     {
         _followUnresolved++;
         if (_owner.ValidateRetainedOwnership(renderer, state))
             _owner.RevealRetained(renderer, state);
     }
+
+    #endregion
 
     #endregion
 
@@ -294,6 +344,12 @@ internal sealed class UncertainFollowers
         _gate.SafeLog("PC uncertain-detail follow " + message);
     }
 
+    /// <summary>
+    /// Reveals every live follower at once and stops following until <see cref="ArmFollowers"/>: uncertain follows never outlive their decode readiness.
+    /// A release failure is logged once and the provenance is kept so Restore retries the exact baseline.
+    /// </summary>
+    /// <param name="now">Realtime seconds, for the rate-limited log line.</param>
+    /// <param name="reason">The readiness observer's reason; null when none.</param>
     internal void DisarmFollowers(double now, string reason)
     {
         if (!_followArmed)
@@ -321,10 +377,17 @@ internal sealed class UncertainFollowers
             _owner.RemoveLive(renderer);
         }
         if (released > 0)
+        {
             FollowLog(now, "released " + released + " details immediately: " + (reason ?? "desired decode readiness lost") +
                 "; resumes when completed desired decode is ready", true);
+        }
     }
 
+    /// <summary>
+    /// Re-arms the tracked followers when the completed desired decode is ready again: wanted, still-owned followers that are drawn become live; hidden
+    /// ones belong to the engine or an external owner and are skipped.
+    /// </summary>
+    /// <param name="now">Realtime seconds, for the rate-limited log line.</param>
     internal void ArmFollowers(double now)
     {
         if (_followArmed)
@@ -335,7 +398,9 @@ internal sealed class UncertainFollowers
         {
             if (renderer == null || !_owner.TryGetHistory(renderer, out var state) || !state.Follower || !state.Uncertain || state.Transferred ||
                 !state.OwnEnabled || !state.OwnForced || _owner.IsLive(renderer))
+            {
                 continue;
+            }
             // Hidden by the engine or an external owner while disarmed: not ours to follow.
             if (!renderer.enabled || renderer.forceRenderingOff)
                 continue;
@@ -349,6 +414,11 @@ internal sealed class UncertainFollowers
             FollowLog(now, "resumed for " + armed + " details", false);
     }
 
+    /// <summary>
+    /// Runs one fixed-budget slice of the follower refresh. A pass starts on a new decode generation or after new follows; an interrupted pass is not
+    /// counted.
+    /// </summary>
+    /// <param name="generation">The completed decode generation.</param>
     internal void StepFollowers(long generation)
     {
         if (!_followArmed || _followRefresh == null || _followOrder.Count == 0)
@@ -363,12 +433,14 @@ internal sealed class UncertainFollowers
         }
         _followRefresh.ObserveGeneration(generation);
         for (int step = 0; step < FollowerStepsPerFrame; step++)
+        {
             if (!_followRefresh.MoveNext())
             {
                 if (!_followRefresh.Interrupted)
                     _followPasses++;
                 break;
             }
+        }
     }
 
     // Drop entries that no longer want following; their history stays for exact exit restoration.
@@ -377,11 +449,10 @@ internal sealed class UncertainFollowers
         if (_followOrder.Count < _followCompactAt)
             return;
         int kept = 0;
-        RetainedDetail state;
         for (int i = 0; i < _followOrder.Count; i++)
         {
             var renderer = _followOrder[i];
-            if (renderer != null && _owner.TryGetHistory(renderer, out state))
+            if (renderer != null && _owner.TryGetHistory(renderer, out RetainedDetail state))
             {
                 if (state.Follower && state.Uncertain && !state.Transferred && state.OwnEnabled && state.OwnForced)
                 {

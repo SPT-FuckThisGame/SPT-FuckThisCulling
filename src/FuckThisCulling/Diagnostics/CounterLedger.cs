@@ -25,7 +25,7 @@ internal sealed class CounterLedger
     private readonly long[] _backgroundAuditReasons = new long[BackgroundAuditReasonCount];
     private readonly long[] _total = new long[Width];
     private readonly long[] _previous = new long[Width];
-    private readonly List<long[]> _deltaChunks = new List<long[]>();
+    private readonly List<long[]> _deltaChunks = [];
 
     /// <summary>Atomically adds <paramref name="value"/> to the cumulative total of <paramref name="counter"/>.</summary>
     internal void Add(Counter counter, long value)

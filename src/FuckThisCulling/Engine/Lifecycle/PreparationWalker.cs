@@ -27,11 +27,12 @@ internal sealed class PreparationWalker
         private bool _blocked;
 
         /// <summary>True once a player ancestor or an explicit block rejects the subtree.</summary>
-        internal bool Blocked => _blocked;
+        internal readonly bool Blocked => _blocked;
 
         /// <summary>Marks the subtree blocked when <paramref name="blocked"/> is set; a block is never cleared.</summary>
         internal void Block(bool blocked) => _blocked |= blocked;
 
+        /// <summary>Folds <paramref name="t"/>'s own components into the context (self first, so the nearest owner wins) and latches a player as a block.</summary>
         internal void Visit(Transform t)
         {
             // GetComponent includes disabled components and inactive GameObjects. Taking
@@ -44,6 +45,8 @@ internal sealed class PreparationWalker
             _animation = t.GetComponent<Animation>() ?? _animation;
             _blocked |= t.GetComponent<EFT.Player>() != null;
         }
+
+        /// <summary>The context of <paramref name="t"/>'s ancestors and itself, resolved with <c>GetComponentInParent(true)</c>; default for a null transform.</summary>
         internal static AncestorContext Above(Transform t)
         {
             if (t == null)
@@ -59,25 +62,35 @@ internal sealed class PreparationWalker
                 _blocked = t.GetComponentInParent<EFT.Player>(true) != null
             };
         }
-        internal CoverageClassifier.Owners ToOwners() => new CoverageClassifier.Owners(_loot, _interactive, _window, _body, _animator, _animation);
+
+        /// <summary>The classifier owner set of this context.</summary>
+        internal readonly CoverageClassifier.Owners ToOwners() => new(_loot, _interactive, _window, _body, _animator, _animation);
     }
 
+    /// <summary>One entry of the depth-first stack: a node, the owners above it and how far its children have been pushed.</summary>
     private struct Frame
     {
+        /// <summary>The node this frame visits.</summary>
         internal Transform transform;
+
+        /// <summary>The owners above the node, extended by the node itself once <see cref="visited"/>.</summary>
         internal AncestorContext owners;
+
+        /// <summary>The index of the next child of <see cref="transform"/> to push.</summary>
         internal int child;
+
+        /// <summary>True once the node itself was inspected for owners and a renderer.</summary>
         internal bool visited;
     }
 
-    private readonly List<Frame> _stack = new List<Frame>();
-    private readonly Queue<Scene> _scenes = new Queue<Scene>();
-    private readonly HashSet<int> _sceneHandles = new HashSet<int>();
-    private readonly List<GameObject> _roots = new List<GameObject>();
+    private readonly List<Frame> _stack = [];
+    private readonly Queue<Scene> _scenes = new();
+    private readonly HashSet<int> _sceneHandles = [];
+    private readonly List<GameObject> _roots = [];
     private int _rootIndex;
-    private readonly List<RendererRegistry.Candidate> _candidates = new List<RendererRegistry.Candidate>();
-    private readonly List<MeshRenderer> _shadows = new List<MeshRenderer>();
-    private readonly Dictionary<MeshRenderer, RendererRegistry.Candidate> _seen = new Dictionary<MeshRenderer, RendererRegistry.Candidate>();
+    private readonly List<RendererRegistry.Candidate> _candidates = [];
+    private readonly List<MeshRenderer> _shadows = [];
+    private readonly Dictionary<MeshRenderer, RendererRegistry.Candidate> _seen = [];
 
     #region State
 
@@ -175,7 +188,9 @@ internal sealed class PreparationWalker
                 if (filter != null && filter.sharedMesh != null && ValidMaterials(materials))
                 {
                     if (r.shadowCastingMode == ShadowCastingMode.ShadowsOnly)
+                    {
                         _shadows.Add(r);
+                    }
                     else
                     {
                         var entry = new RendererRegistry.Candidate(r, filter, materials, frame.owners.ToOwners());
@@ -193,7 +208,9 @@ internal sealed class PreparationWalker
             _stack.Add(new Frame { transform = child, owners = frame.owners });
         }
         else
+        {
             _stack.RemoveAt(last);
+        }
     }
 
     /// <summary>Drops every cursor and every discovered candidate.</summary>
@@ -215,8 +232,11 @@ internal sealed class PreparationWalker
         if (materials.Length == 0)
             return false;
         for (int i = 0; i < materials.Length; i++)
+        {
             if (materials[i] == null || materials[i].shader == null)
                 return false;
+        }
+
         return true;
     }
 

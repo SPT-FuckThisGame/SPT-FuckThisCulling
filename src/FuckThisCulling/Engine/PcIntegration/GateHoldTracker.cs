@@ -59,13 +59,15 @@ internal sealed class GateHoldTracker : IPcGateHoldObserver
 
     #region Gate hooks
 
-    // Gate hook, AFTER the PC gate hid an unowned detail (startup-retained or uncertain follower): the member now counts as hidden for its
-    // LODGroup and starts the dwell exactly like an engine-owned hide. Unregistered renderers are ignored; their group stays ineligible
-    // because the controller's resolution requires every non-proxy member to be a registered entry.
     /// <inheritdoc />
+    /// <remarks>
+    /// Called AFTER the PC gate hid an unowned detail (startup-retained or uncertain follower): the member now counts as hidden for its LODGroup and
+    /// starts the dwell exactly like an engine-owned hide. Unregistered renderers are ignored; their group stays ineligible because the controller's
+    /// resolution requires every non-proxy member to be a registered entry.
+    /// </remarks>
     public void DetailHidden(Renderer renderer)
     {
-        if (!(renderer is MeshRenderer mesh) || !_registry.TryGetSlot(mesh, out int index))
+        if (renderer is not MeshRenderer mesh || !_registry.TryGetSlot(mesh, out int index))
             return;
         if (_ledger.IsOwned(index) || _holds.IsHeld(index) || _registry.IsRetired(index))
             return;
@@ -83,13 +85,15 @@ internal sealed class GateHoldTracker : IPcGateHoldObserver
         lods.CountHeld(index);
     }
 
-    // Gate hook, BEFORE the PC gate stops holding a detail hidden or makes it drawable (reveal, fail-open, relinquish, lifecycle release):
-    // a disabled group draws every level of a drawable member, so the group is re-enabled first, exactly like Restore. Idempotent and
-    // safe for details the gate never reported hidden.
     /// <inheritdoc />
+    /// <remarks>
+    /// Called BEFORE the PC gate stops holding a detail hidden or makes it drawable (reveal, fail-open, relinquish, lifecycle release): a disabled group
+    /// draws every level of a drawable member, so the group is re-enabled first, exactly like Restore. Idempotent and safe for details the gate never
+    /// reported hidden.
+    /// </remarks>
     public void DetailDrawable(Renderer renderer)
     {
-        if (!(renderer is MeshRenderer mesh) || !_registry.TryGetSlot(mesh, out int index))
+        if (renderer is not MeshRenderer mesh || !_registry.TryGetSlot(mesh, out int index))
             return;
         _lods.ReleaseSlot(index);
         if (!_holds.IsHeld(index))
@@ -99,8 +103,8 @@ internal sealed class GateHoldTracker : IPcGateHoldObserver
         _lods.GateHoldReleased(index);
     }
 
-    // Gate hook, BEFORE gate Restore/teardown writes every baseline: every disabled group is re-enabled and the gate no longer counts.
     /// <inheritdoc />
+    /// <remarks>Called BEFORE gate Restore/teardown writes every baseline: every disabled group is re-enabled and the gate no longer counts.</remarks>
     public void AllDetailsDrawable()
     {
         _lods.ReleaseAll();
@@ -145,10 +149,9 @@ internal sealed class GateHoldTracker : IPcGateHoldObserver
 
     #region Catch-up replay
 
-    // Replays gate hides that happened before the hooks were bound or before the entry was registered, and counts owned or gate-held members that
-    // were not resolved yet, once the shadow topology is final. Bounded per frame, idle otherwise.
     /// <summary>
-    /// Runs one bounded step of the controller's catch-up pass: gate hides the observer never saw are held now, and every owned or held member the
+    /// Runs one bounded step per frame of the controller's catch-up pass (idle otherwise), once the shadow topology is final: gate hides that happened
+    /// before the hooks were bound or before the entry was registered, and the observer never saw, are held now, and every owned or held member the
     /// controller has not resolved yet is resolved and counted.
     /// </summary>
     internal void StepCatchup()

@@ -278,7 +278,9 @@ internal sealed class RendererSuppression
         }
         slot = _ledger.BehindHiddenAt(_ledger.BehindHiddenCount - 1);
         if (_ledger.IsOwned(slot))
+        {
             Restore(slot);
+        }
         else if (_ledger.IsBehindHide(slot))
         {
             _writer.SetHideKind(slot, HideKind.Proven);
@@ -286,7 +288,10 @@ internal sealed class RendererSuppression
             _deltaCache?.SetBehindHidden(slot, false);
         }
         else
+        {
             _writer.RemoveBehindHidden(slot);
+        }
+
         return true;
     }
 
@@ -294,12 +299,11 @@ internal sealed class RendererSuppression
 
     #region Startup claims
 
-    // Claim desired-invisible PC geometry only after the ordinary coverage/bounds gates accept it.
-    // Flags may be inherited from PC or written by the gate to get ahead of PC's switch queue.
-    // The PC snapshot retains the exact pre-write native flags for exit/cancellation.
     /// <summary>
     /// Claims a Perfect Culling hidden renderer for the engine: the slot becomes owned with the inherited native flags as its startup baseline, desired and
-    /// admitted. Eligible visible details are released to ordinary Hi-Z ownership instead. Does nothing without a gate, for an owned slot or without a valid box.
+    /// admitted. Desired-invisible PC geometry is claimed only after the ordinary coverage/bounds gates accept it; the flags may be inherited from PC or
+    /// written by the gate to get ahead of PC's switch queue, and the PC snapshot retains the exact pre-write native flags for exit/cancellation.
+    /// Eligible visible details are released to ordinary Hi-Z ownership instead. Does nothing without a gate, for an owned slot or without a valid box.
     /// </summary>
     /// <param name="slot">A registered slot.</param>
     internal void SeedStartupVisibility(int slot)

@@ -56,7 +56,7 @@ internal sealed class PacketGuards
         _versionSnapshotValid = new bool[ringSize];
         _coverageRecorded = new bool[ringSize];
         for (int slot = 0; slot < ringSize; slot++)
-            _invalidatedEntries[slot] = new HashSet<int>();
+            _invalidatedEntries[slot] = [];
     }
 
     #endregion
@@ -120,8 +120,10 @@ internal sealed class PacketGuards
         if (_invalidatedEntries == null)
             return;
         for (int slot = 0; slot < _invalidatedEntries.Length; slot++)
+        {
             if (_coverageRecorded[slot])
                 _invalidatedEntries[slot].Add(index);
+        }
     }
 
     /// <summary>
@@ -138,8 +140,7 @@ internal sealed class PacketGuards
         if (!trace)
             return;
         var versions = _entryVersions[slot];
-        if (versions == null)
-            versions = _entryVersions[slot] = new int[_boxes.Capacity];
+        versions ??= _entryVersions[slot] = new int[_boxes.Capacity];
         for (int position = 0; position < _registry.DynamicCount; position++)
         {
             int index = _registry.DynamicSlot(position);

@@ -6,24 +6,32 @@ using BepInEx.Configuration;
 
 namespace FuckThisCulling.Diagnostics;
 
-// Live ConfigEntry values of PluginSettings for provenance text and the census config hash.
-// Reflection runs once; per-capture reads only call the cached PropertyInfo.
+/// <summary>
+/// Live <c>ConfigEntry</c> values of <see cref="PluginSettings"/> for provenance text and the census config hash.
+/// Reflection runs once; per-capture reads only call the cached <see cref="PropertyInfo"/>.
+/// </summary>
 internal static class ConfigDump
 {
+    /// <summary>One <c>ConfigEntry</c> property of <see cref="PluginSettings"/> with the cached <c>Value</c> accessor of its entry type.</summary>
     internal readonly struct DumpedSetting
     {
         private readonly PropertyInfo _entry;
         private readonly PropertyInfo _value;
 
+        /// <summary>Binds a settings property to its cached value accessor.</summary>
+        /// <param name="entry">The <see cref="PluginSettings"/> property that holds the entry.</param>
+        /// <param name="value">The <c>Value</c> property of the entry's <c>ConfigEntry&lt;T&gt;</c> type.</param>
         internal DumpedSetting(PropertyInfo entry, PropertyInfo value)
         {
             _entry = entry;
             _value = value;
         }
 
-        // Dump names (config.<name>= lines, census filter) are persisted provenance; see DumpName.
+        /// <summary>Dump name: the <c>config.&lt;name&gt;=</c> provenance line key and the census filter name. It is persisted provenance; see <c>DumpName</c>.</summary>
         internal string Name => DumpName(_entry);
 
+        /// <summary>Invariant-culture text of the entry's current value on <paramref name="settings"/>.</summary>
+        /// <param name="settings">The settings instance that owns the entry.</param>
         internal string Read(PluginSettings settings) =>
             Convert.ToString(_value.GetValue(_entry.GetValue(settings, null), null), CultureInfo.InvariantCulture);
     }
@@ -41,7 +49,7 @@ internal static class ConfigDump
 
     private static DumpedSetting[] _entries;
 
-    // Every ConfigEntry<> property of PluginSettings, ordered by dump name (ordinal) so output is stable.
+    /// <summary>Every <c>ConfigEntry&lt;T&gt;</c> property of <see cref="PluginSettings"/>, ordered by dump name (ordinal) so output is stable. Built once on first use.</summary>
     internal static DumpedSetting[] Entries => _entries ??= Build();
 
     private static DumpedSetting[] Build()

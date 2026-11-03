@@ -85,9 +85,13 @@ internal sealed class PacketDecoder
     {
         // Detailed reasons are observed only during an explicitly armed trace.
         if (traceLane != null)
+        {
             for (int i = 0; i < _registry.Count; i++)
+            {
                 if (_boxes.Valid(i) == 1)
                     traceLane(i);
+            }
+        }
     }
 
     // The GPU word mask is the only change detection. Update(data) is its internal resync step, taken for the first packet, a token gap
@@ -112,11 +116,14 @@ internal sealed class PacketDecoder
             metrics.Add(RuntimeMetrics.Counter.DecoderSkippedTokens, sample.Token - _lastDecodedToken - 1);
         }
         if (metrics != null)
+        {
             metrics.Add(!chain
                 ? (_lastDecodedToken < 0 ? RuntimeMetrics.Counter.ScanInitialFallback : RuntimeMetrics.Counter.ScanTokenGapFallback)
                 : used ? RuntimeMetrics.Counter.ScanGpuSparse
                 : _deltaCache.LastScanMode == 3 ? RuntimeMetrics.Counter.ScanDenseFallback
                 : RuntimeMetrics.Counter.ScanInitialFallback);
+        }
+
         _stats.RecordScan(_deltaCache.LastScanMode, _deltaCache.LastForcedWords, _deltaCache.LastRepairWords);
         _deltaCache.AdvanceGpuRepairs();
         if (sample.Present)
@@ -161,13 +168,18 @@ internal sealed class PacketDecoder
         {
             bool follow = !debugVisible;
             while (_suppression.RevealNextBehind(out int index))
+            {
                 if (follow)
                     _follow.AfterRestore(index);
+            }
+
             _behind.Clear();
         }
         if (_deltaCache != null && _classificationCacheReady)
+        {
             for (int i = 0; i < _registry.Count; i++)
                 _behind.SyncLane(i, _deltaCache);
+        }
     }
 
     #endregion

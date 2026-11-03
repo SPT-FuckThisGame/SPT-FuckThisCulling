@@ -20,23 +20,39 @@ internal sealed class SuppressionLedger
     /// <summary>Per-slot record: the ownership flag, the native baselines to restore and the startup-claim flags.</summary>
     private struct Claim
     {
+        /// <summary>Whether the engine owns the slot's hide; set and cleared through <see cref="Writer.SetOwned"/>.</summary>
         internal bool owned;
+
+        /// <summary>The <c>forceRenderingOff</c> baseline captured when the engine took ownership; always false for a claimed renderer.</summary>
         internal bool oldForce;
-        // This owned hide was applied by writing enabled=false (PC detail with no other enabled writer), which removes the renderer from Unity's cull
-        // scene, unlike forceRenderingOff.
+
+        /// <summary>
+        /// This owned hide was applied by writing <c>enabled=false</c> (PC detail with no other enabled writer), which removes the renderer from Unity's cull
+        /// scene, unlike <c>forceRenderingOff</c>.
+        /// </summary>
         internal bool disabledHide;
+
+        /// <summary>Why the slot is hidden.</summary>
         internal HideKind hideKind;
+
+        /// <summary>The startup claim still holds the renderer's inherited <c>enabled=false</c> and must undo it.</summary>
         internal bool startupDisabled;
+
+        /// <summary>The startup claim still holds the renderer's inherited <c>forceRenderingOff=true</c> and must undo it.</summary>
         internal bool startupForced;
+
+        /// <summary>The shadow casting mode the renderer had before the engine changed it.</summary>
         internal ShadowCastingMode oldShadow;
+
+        /// <summary>The shadow casting mode the engine last applied.</summary>
         internal ShadowCastingMode appliedShadow;
     }
 
-    private Claim[] _claims = Array.Empty<Claim>();
+    private Claim[] _claims = [];
     // Insertion order with tail-swap removal: the exact order of the owned list this replaces. Hide and the startup claim add; Restore removes.
-    private readonly DenseSlotSet _owned = new DenseSlotSet(0);
+    private readonly DenseSlotSet _owned = new(0);
     // Owned slots held by an off-screen behind hide. Removal of an absent slot is a no-op, which is the identity check the former index list made.
-    private readonly DenseSlotSet _behindHidden = new DenseSlotSet(0);
+    private readonly DenseSlotSet _behindHidden = new(0);
     private readonly int[] _suppressed = new int[3];
     private int _startupSuppressed;
     private bool _writerIssued;
@@ -156,8 +172,12 @@ internal sealed class SuppressionLedger
     {
         private readonly SuppressionLedger _ledger;
 
-        // A nested type's private constructor is not reachable from Create, so the one-writer rule is enforced here: the ledger issues exactly one Writer,
-        // and Create (the only holder of a fresh ledger) takes it.
+        /// <summary>
+        /// Binds the writer to its ledger. A nested type's private constructor is not reachable from <see cref="SuppressionLedger.Create"/>, so the
+        /// one-writer rule is enforced here: the ledger issues exactly one writer, and <c>Create</c> (the only holder of a fresh ledger) takes it.
+        /// </summary>
+        /// <param name="ledger">The ledger this writer mutates; it must not have issued a writer yet.</param>
+        /// <exception cref="InvalidOperationException">The ledger already issued its writer.</exception>
         internal Writer(SuppressionLedger ledger)
         {
             if (ledger._writerIssued)

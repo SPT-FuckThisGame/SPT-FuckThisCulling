@@ -5,9 +5,14 @@ using BepInEx.Logging;
 
 namespace FuckThisCulling;
 
-// The only place that writes to the BepInEx log. Default output is minimal: the init line, errors, real
-// misconfiguration warnings and the one-shot activation summary. Everything else goes through Debug, which
-// is gated on the `9. Debug` logging toggle and rate-limited. Every method is a no-op before Init and never throws.
+/// <summary>
+/// The only place that writes to the BepInEx log. Default output is minimal: the init line, errors, real
+/// misconfiguration warnings and the one-shot activation summary. Everything else goes through <see cref="Debug"/>, which
+/// is gated on the <c>9. Debug</c> logging toggle and rate-limited.
+/// </summary>
+/// <remarks>
+/// Every method is a no-op before <see cref="Init"/> and never throws.
+/// </remarks>
 internal static class Log
 {
     private const double DebugLinesPerSecond = 20d;
@@ -22,14 +27,23 @@ internal static class Log
     private static long _debugLastTicks;
     private static int _debugDropped;
 
-    // Called once from Plugin.Awake after the settings are bound.
+    #region Setup
+
+    /// <summary>
+    /// Binds the log source and the debug-toggle probe. Called once from <c>Plugin.Awake</c> after the settings are bound.
+    /// </summary>
+    /// <param name="source">The plugin's BepInEx log source.</param>
+    /// <param name="debugEnabled">Reads the live <c>9. Debug</c> logging toggle; a throwing probe counts as off.</param>
     internal static void Init(ManualLogSource source, Func<bool> debugEnabled)
     {
         _debugEnabled = debugEnabled;
         _source = source;
     }
 
-    // True while Debug lines are emitted; lets callers skip building an expensive message.
+    /// <summary>
+    /// True while <see cref="Debug"/> lines are emitted; lets callers skip building an expensive message. False before <see cref="Init"/>
+    /// and when the toggle probe throws.
+    /// </summary>
     internal static bool DebugEnabled
     {
         get
@@ -45,15 +59,31 @@ internal static class Log
         }
     }
 
+    #endregion
+
+    #region Levels
+
+    /// <summary>Default-level line; reserve for the init line and the one-shot activation summary.</summary>
+    /// <param name="message">The line to write.</param>
     internal static void Info(string message) => Write(LogLevel.Info, message);
 
+    /// <summary>Real-misconfiguration warning; always written, not rate-limited.</summary>
+    /// <param name="message">The line to write.</param>
     internal static void Warning(string message) => Write(LogLevel.Warning, message);
 
+    /// <summary>Error line; always written, not rate-limited.</summary>
+    /// <param name="message">The line to write.</param>
     internal static void Error(string message) => Write(LogLevel.Error, message);
 
+    /// <summary>Error line carrying the full exception text, stack trace included.</summary>
+    /// <param name="exception">The exception to log.</param>
     internal static void Error(Exception exception) => Write(LogLevel.Error, exception?.ToString());
 
-    // Once per key per process; for silent-catch fallbacks. Use Warning only for real misconfiguration.
+    /// <summary>
+    /// Info line emitted once per key per process; for silent-catch fallbacks. Use <see cref="Warning"/> only for real misconfiguration.
+    /// </summary>
+    /// <param name="key">Process-wide identity of the line; a null key never emits.</param>
+    /// <param name="message">The line to write on the first call for <paramref name="key"/>.</param>
     internal static void InfoOnce(string key, string message)
     {
         if (FirstTime(key))
@@ -62,6 +92,9 @@ internal static class Log
         }
     }
 
+    /// <summary>Warning line emitted once per key per process.</summary>
+    /// <param name="key">Process-wide identity of the line; a null key never emits.</param>
+    /// <param name="message">The line to write on the first call for <paramref name="key"/>.</param>
     internal static void WarningOnce(string key, string message)
     {
         if (FirstTime(key))
@@ -70,8 +103,15 @@ internal static class Log
         }
     }
 
-    // Emitted only while Debug/Logging is on; a global token bucket (20 lines/s, burst 20) drops the excess
-    // and reports the dropped count on the next emitted line. Safe from worker threads.
+    #endregion
+
+    #region Debug output
+
+    /// <summary>
+    /// Emitted only while <see cref="DebugEnabled"/>; a global token bucket (20 lines/s, burst 20) drops the excess
+    /// and reports the dropped count on the next emitted line. Safe from worker threads.
+    /// </summary>
+    /// <param name="message">The line to write; a null message is ignored.</param>
     internal static void Debug(string message)
     {
         try
@@ -117,6 +157,10 @@ internal static class Log
         }
     }
 
+    #endregion
+
+    #region Writing
+
     private static bool FirstTime(string key)
     {
         try
@@ -140,4 +184,6 @@ internal static class Log
             // Logging must never take the plugin down.
         }
     }
+
+    #endregion
 }

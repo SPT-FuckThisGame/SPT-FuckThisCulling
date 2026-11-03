@@ -13,8 +13,8 @@ namespace FuckThisCulling.Diagnostics;
 /// </summary>
 internal sealed class AuditCapture
 {
-    private readonly List<AuditStudy> _studies = new List<AuditStudy>();
-    private readonly AuditPolicySnapshot _policy = new AuditPolicySnapshot();
+    private readonly List<AuditStudy> _studies = [];
+    private readonly AuditPolicySnapshot _policy = new();
     private VisibilityEngine _engine;
     private int _epoch;
     private long _subjects;
@@ -94,8 +94,10 @@ internal sealed class AuditCapture
     internal void AppendStudies(StringBuilder b)
     {
         for (int i = 0; i < _studies.Count; i++)
+        {
             b.AppendLine("auditPopulation.study." + i + ".status=" + _studies[i].Status + ";error=" + _studies[i].Error +
                 ";boundaryMs=" + R(_studies[i].BoundaryMs) + ";baselineBoundaryMs=" + R(_studies[i].BaselineBoundaryMs) +
                 ";finalBoundaryMs=" + R(_studies[i].FinalBoundaryMs));
+        }
     }
 }

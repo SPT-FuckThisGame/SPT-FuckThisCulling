@@ -77,26 +77,50 @@ internal sealed class OpticView
     private const float OpticLensMarginScale = 1.1f;
     private const float OpticExitHoldSeconds = .4f;
 
-    // The view captured this frame; written by CaptureOpticView (and the output size by EnsureOpticResources), read by RecordOpticMerge.
+    /// <summary>The view captured this frame; written by <see cref="CaptureOpticView"/> (and the output size by the resource setup), read by <see cref="RecordOpticMerge"/>.</summary>
     private struct CapturedView
     {
+        /// <summary>The GPU view-projection of the stabilised query projection.</summary>
         internal Matrix4x4 QueryVP;
+
+        /// <summary>The GPU view-projection of the optic camera's own projection.</summary>
         internal Matrix4x4 RasterVP;
+
+        /// <summary>The view-projection that covers the optic and lens footprint.</summary>
         internal Matrix4x4 MarginVP;
+
+        /// <summary>The depth projection terms of the query projection.</summary>
         internal Vector4 DepthProjection;
+
+        /// <summary>The optic camera's world position.</summary>
         internal Vector3 Position;
+
+        /// <summary>The optic depth size in pixels (width, height, 0, 0).</summary>
         internal Vector4 OutputSize;
+
+        /// <summary>The optic camera's near clip plane.</summary>
         internal float Near;
+
+        /// <summary>The optic camera's vertical field of view in degrees.</summary>
         internal float Fov;
     }
 
-    // The attach the last diagnostic line described; a line is written only when it changes.
+    /// <summary>The attach the last diagnostic line described; a line is written only when it changes.</summary>
     private struct AttachSignature
     {
+        /// <summary>The optic camera's instance id.</summary>
         internal int Id;
+
+        /// <summary>The optic depth width in pixels.</summary>
         internal int Width;
+
+        /// <summary>The optic depth height in pixels.</summary>
         internal int Height;
+
+        /// <summary>The number of pyramid levels.</summary>
         internal int Levels;
+
+        /// <summary>The optic camera's actual rendering path.</summary>
         internal RenderingPath Path;
     }
 
@@ -113,7 +137,7 @@ internal sealed class OpticView
     private readonly int[] _sourceSize = new int[2];
     private readonly int[] _destSize = new int[2];
     private readonly int[] _fullSize = new int[2];
-    private readonly List<RenderTexture> _opticLevels = new List<RenderTexture>(13);
+    private readonly List<RenderTexture> _opticLevels = new(13);
     private CameraManager _opticManager;
     private Camera _opticCamera;
     private CommandBuffer _opticCommands;
@@ -496,9 +520,11 @@ internal sealed class OpticView
             var toLens = b.center - eye;
             float d = toLens.magnitude;
             if (d > .001f)
+            {
                 marginHalf = Mathf.Max(
                     marginHalf,
                     (Vector3.Angle(rotation * Vector3.forward, toLens) + Mathf.Atan(b.extents.magnitude / d) * Mathf.Rad2Deg) * OpticLensMarginScale);
+            }
         }
         marginHalf = Mathf.Min(marginHalf, 75f);
         var marginView = Matrix4x4.Inverse(Matrix4x4.TRS(eye, rotation, new Vector3(1, 1, -1)));

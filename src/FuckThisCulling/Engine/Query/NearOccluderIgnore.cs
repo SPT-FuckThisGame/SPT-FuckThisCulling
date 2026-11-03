@@ -23,9 +23,11 @@ internal sealed class NearOccluderIgnore
 
     #region Binding
 
-    // Shader scalars are global, not per kernel, so every command buffer that dispatches a copy/query/merge kernel binds them: a skipped bind would leak the previous dispatch's values.
-    // Bound disabled (enabled 0, empty rect) for optic evaluation (slot may then be null), outside mode D, with a zero setting, or with an unusable projection/source size.
-    /// <summary>Binds the ignore flag, raw depth and rectangle for one dispatch set, always (disabled values when the feature is off).</summary>
+    /// <summary>
+    /// Binds the ignore flag, raw depth and rectangle for one dispatch set, always (disabled values when the feature is off). Shader scalars are global, not per
+    /// kernel, so every command buffer that dispatches a copy/query/merge kernel binds them: a skipped bind would leak the previous dispatch's values.
+    /// Bound disabled (enabled 0, empty rect) for optic evaluation (slot may then be null), outside mode D, with a zero setting, or with an unusable projection/source size.
+    /// </summary>
     /// <param name="cb">Command buffer being recorded.</param>
     /// <param name="shader">The Hi-Z compute shader.</param>
     /// <param name="slot">The slot whose depth projection converts the metric distance; null allowed when <paramref name="optic"/>.</param>
@@ -34,8 +36,7 @@ internal sealed class NearOccluderIgnore
     /// <param name="optic">True for the optic evaluation, which never uses the ignore box.</param>
     internal void BindNearIgnore(CommandBuffer cb, ComputeShader shader, QuerySlot slot, int width, int height, bool optic)
     {
-        if (_nearIgnoreRect == null)
-            _nearIgnoreRect = new int[4];
+        _nearIgnoreRect ??= new int[4];
         float raw = 0;
         bool on = false;
         if (!optic && _host.Mode == TestMode.D)
@@ -59,9 +60,11 @@ internal sealed class NearOccluderIgnore
 
     #region Geometry
 
-    // Raw depth of view depth `metres` via z=(a*d+b)/(c*d+e) with (a,b,c,e)=DepthProjection, plus the centred source-pixel rectangle (x0,y0,x1,y1; max exclusive; pixel centres inside).
-    // False (feature off) for a zero/NaN setting, a non-finite or degenerate projection, a projection whose depth slope contradicts the Z convention, or an empty rectangle.
-    /// <summary>Computes the raw depth of the ignore distance and the centred pixel rectangle; false disables the feature.</summary>
+    /// <summary>
+    /// Computes the raw depth of the ignore distance and the centred pixel rectangle; false disables the feature. The raw depth of view depth <c>metres</c> is
+    /// <c>z=(a*d+b)/(c*d+e)</c> with <c>(a,b,c,e)=DepthProjection</c>; the rectangle is <c>(x0,y0,x1,y1)</c> in source pixels (max exclusive; pixel centres inside).
+    /// False (feature off) for a zero/NaN setting, a non-finite or degenerate projection, a projection whose depth slope contradicts the Z convention, or an empty rectangle.
+    /// </summary>
     internal static bool TryNearIgnore(Vector4 projection, bool reversed, float metres, float widthPercent, float heightPercent, int width, int height, int[] rect, out float rawDepth)
     {
         rawDepth = 0;

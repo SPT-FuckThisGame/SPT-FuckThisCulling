@@ -94,7 +94,7 @@ internal sealed class QueryPipeline
     private readonly OpticView _optic;
     private readonly RootSeams _seams;
     private readonly ComputeShader _shader;
-    private readonly List<RenderTexture> _levels = new List<RenderTexture>();
+    private readonly List<RenderTexture> _levels = [];
     private readonly QuerySlot[] _slots = new QuerySlot[3];
     private readonly int[] _sourceSize = new int[2];
     private readonly int[] _destSize = new int[2];
@@ -288,6 +288,7 @@ internal sealed class QueryPipeline
     internal void CreateTiming()
     {
         if (_settings.GpuTimers.Value)
+        {
             try
             {
                 _timing = new GpuTiming(ModPaths.PluginDir, _levels[0]);
@@ -296,6 +297,7 @@ internal sealed class QueryPipeline
             {
                 Log.WarningOnce("GpuTiming", "GPU timing unavailable: " + ex.Message);
             }
+        }
     }
 
     /// <summary>Creates the query command buffer.</summary>
@@ -322,6 +324,7 @@ internal sealed class QueryPipeline
         _renderCommands = null;
         DisposeTiming();
         foreach (var slot in _slots)
+        {
             if (slot != null)
             {
                 slot.buffer?.Release();
@@ -332,6 +335,8 @@ internal sealed class QueryPipeline
                     slot.packet = IntPtr.Zero;
                 }
             }
+        }
+
         _bounds?.Release();
         _bounds = null;
         _info?.Release();
@@ -419,8 +424,10 @@ internal sealed class QueryPipeline
     internal void ClearRing()
     {
         foreach (var slot in _slots)
+        {
             if (slot != null)
                 slot.ready = false;
+        }
     }
 
     /// <summary>
@@ -436,6 +443,7 @@ internal sealed class QueryPipeline
         QuerySlot newest = null;
         int floor = Math.Max(lastConsumedToken, retained == null ? -1 : retained.token);
         foreach (var s in _slots)
+        {
             if (s != retained && s.ready)
             {
                 if (s.generation != _guards.Generation || s.token <= floor)
@@ -447,16 +455,21 @@ internal sealed class QueryPipeline
                 if (newest == null || s.token > newest.token)
                     newest = s;
             }
+        }
+
         if (newest == null)
             return retained;
         if (retained != null)
             retained.ready = false;
         foreach (var s in _slots)
+        {
             if (s != newest && s.ready)
             {
                 metrics?.Add(RuntimeMetrics.Counter.ReadySuperseded);
                 s.ready = false;
             }
+        }
+
         return newest;
     }
 
@@ -464,8 +477,11 @@ internal sealed class QueryPipeline
     internal QuerySlot FindSlot(int token)
     {
         foreach (var slot in _slots)
+        {
             if (slot != null && slot.token == token && token > 0)
                 return slot;
+        }
+
         return null;
     }
 
@@ -514,11 +530,14 @@ internal sealed class QueryPipeline
         _timing?.Drain();
         QuerySlot slot = null;
         foreach (var s in _slots)
+        {
             if (!s.busy && !s.ready)
             {
                 slot = s;
                 break;
             }
+        }
+
         if (slot == null)
         {
             BusyDrops++;
@@ -770,7 +789,9 @@ internal sealed class QueryPipeline
                     metrics.Add(RuntimeMetrics.Counter.CompletionAgeSamples);
                 }
                 else
+                {
                     metrics.Add(RuntimeMetrics.Counter.CompletionAgeUnknown);
+                }
             }
             slot.ready = true;
         }

@@ -11,9 +11,11 @@ namespace FuckThisCulling.PerfectCulling;
 /// accumulator and read position are private, and callers drive it only through <see cref="Reset"/>, <see cref="BeginPass"/>, <see cref="MoveNext"/>,
 /// <see cref="Abort"/>, <see cref="Stop"/> and <see cref="Invalidate"/>.
 /// </summary>
-// One reusable cursor per order list (startup-retained, uncertain-followed); claims remove dictionary entries
-// without invalidating this stable list. Each step reads one source (or retires one empty/dead detail). The last AND
-// source applies its decision in the SAME step, never through a budgeted reveal queue.
+/// <remarks>
+/// One reusable cursor per order list (startup-retained, uncertain-followed); claims remove dictionary entries without invalidating this stable list.
+/// Each step reads one source (or retires one empty/dead detail). The last AND source applies its decision in the SAME step, never through a budgeted
+/// reveal queue. Main thread only, like the ledger it walks.
+/// </remarks>
 internal sealed class RetainedRefreshCursor : IEnumerator
 {
     private readonly PcRetainedDetails _owner;
@@ -48,8 +50,10 @@ internal sealed class RetainedRefreshCursor : IEnumerator
         _order = order;
     }
 
+    /// <summary>Always null: the cursor is driven only through <see cref="MoveNext"/>.</summary>
     public object Current => null;
 
+    /// <summary>Rewinds to the first renderer, clears the partial AND accumulator and marks the pass running.</summary>
     public void Reset()
     {
         _index = _sourceIndex = 0;
@@ -73,6 +77,7 @@ internal sealed class RetainedRefreshCursor : IEnumerator
     /// <summary>Forgets the pass generation so the next paced step restarts even for the same decode generation.</summary>
     internal void Invalidate() => _passGeneration = -1;
 
+    /// <summary>Ends the pass as interrupted (readiness lost or a decode generation changed mid-pass) and forgets the pass generation, so a same-generation retry is allowed.</summary>
     internal void Abort()
     {
         _index = _sourceIndex = 0;
@@ -82,6 +87,9 @@ internal sealed class RetainedRefreshCursor : IEnumerator
         Interrupted = true;
         _passGeneration = -1;
     }
+
+    /// <summary>Restarts the read from the first renderer when a different completed decode generation is observed, so one AND never mixes generations.</summary>
+    /// <param name="generation">The completed decode generation currently observed.</param>
     internal void ObserveGeneration(long generation)
     {
         if (generation == _readGeneration)
@@ -90,6 +98,12 @@ internal sealed class RetainedRefreshCursor : IEnumerator
         _index = _sourceIndex = 0;
         _visible = true;
     }
+
+    /// <summary>
+    /// Performs one paced step: retires a dead or missing live record, skips the other kind, or reads one bake-group source. The last source applies its
+    /// decision to the renderer in the same step after confirming the decode generation did not change.
+    /// </summary>
+    /// <returns>True while the pass continues; false when it finished or was interrupted (see <see cref="Interrupted"/>).</returns>
     public bool MoveNext()
     {
         if (_index >= _order.Count)
@@ -98,8 +112,7 @@ internal sealed class RetainedRefreshCursor : IEnumerator
             return false;
         }
         var renderer = _order[_index];
-        RetainedDetail state = null;
-        if (renderer == null || !_owner.TryGetLive(renderer, out state))
+        if (renderer == null || !_owner.TryGetLive(renderer, out RetainedDetail state))
         {
             _owner.RemoveLive(renderer);
             _index++;

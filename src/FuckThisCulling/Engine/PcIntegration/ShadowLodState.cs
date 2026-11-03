@@ -23,8 +23,7 @@ internal sealed class ShadowLodState
     /// <summary>Whether this is a standalone sibling proxy rather than a PC shadow LOD.</summary>
     internal bool sibling;
 
-    // We wrote enabled=false (no external enabled writer); undone only while it is still false.
-    /// <summary>Whether the plugin itself wrote <c>enabled=false</c> for this suppressed renderer.</summary>
+    /// <summary>Whether the plugin itself wrote <c>enabled=false</c> for this suppressed renderer (no external enabled writer); undone only while it is still false.</summary>
     internal bool disabledByUs;
 
     /// <summary>Whether the handoff captured this renderer's native baseline.</summary>

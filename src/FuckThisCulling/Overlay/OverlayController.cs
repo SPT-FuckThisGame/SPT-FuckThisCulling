@@ -6,6 +6,15 @@ using UnityEngine;
 
 namespace FuckThisCulling;
 
+/// <summary>
+/// Per-frame driver of the read-only history overlay: feeds <see cref="OverlayHistory"/> from the engine's counters, refreshes <see cref="OverlayPanel"/>
+/// every 0.25 s (immediately after any <see cref="StatusNotice"/> write) and paints it from <c>OnGUI</c>.
+/// </summary>
+/// <remarks>
+/// Owns the history and the panel. The history resets when the engine or mode changes; both are released when the overlay setting is off.
+/// A UI error releases them, is logged once and disables the overlay for the rest of the session until the setting is switched off and on again.
+/// Main thread only (Unity <c>LateUpdate</c> and <c>OnGUI</c>).
+/// </remarks>
 internal sealed class OverlayController
 {
     private readonly HiZController _controller;
@@ -20,6 +29,11 @@ internal sealed class OverlayController
     private float _nextRefresh;
     private int _noticeVersion;
 
+    /// <summary>Creates the driver; the history and panel are created lazily while the overlay setting is on.</summary>
+    /// <param name="controller">Supplies the engine and the mode.</param>
+    /// <param name="settings">Overlay, corner, scale and shadow-policy settings.</param>
+    /// <param name="notice">Its <see cref="StatusNotice.Version"/> triggers an immediate refresh.</param>
+    /// <param name="benchmark">Resolves the benchmark, whose progress is drawn in <see cref="OnGUI"/>.</param>
     internal OverlayController(HiZController controller, PluginSettings settings, StatusNotice notice, Func<Benchmark> benchmark)
     {
         _controller = controller;
@@ -28,6 +42,12 @@ internal sealed class OverlayController
         _benchmark = benchmark;
     }
 
+    #region Observe and refresh
+
+    /// <summary>
+    /// Observes one frame into the history and, on the refresh cadence, rebuilds the panel. With the overlay setting off it releases everything and clears a previous failure.
+    /// Any exception disables the overlay.
+    /// </summary>
     internal void Update()
     {
         if (!_settings.Overlay.Value)
@@ -44,8 +64,7 @@ internal sealed class OverlayController
         {
             var engine = _controller.Engine;
             var controllerMode = _controller.Mode;
-            if (_history == null)
-                _history = new OverlayHistory();
+            _history ??= new OverlayHistory();
             if (_source != engine || _mode != controllerMode)
             {
                 _history.Reset();
@@ -54,7 +73,7 @@ internal sealed class OverlayController
                 _nextRefresh = 0;
             }
             double now = Time.realtimeSinceStartup;
-            _history.Observe(now, Time.unscaledDeltaTime * 1000.0, engine?.OverlayMetrics() ?? default(OverlayHistory.Input));
+            _history.Observe(now, Time.unscaledDeltaTime * 1000.0, engine?.OverlayMetrics() ?? default);
             if (metrics != null)
             {
                 metrics.Elapsed(RuntimeMetrics.Counter.OverlayObserveMs, observeStart);
@@ -70,8 +89,7 @@ internal sealed class OverlayController
                 return;
             _nextRefresh = (float)(now + .25);
             long refreshStart = metrics?.Begin() ?? 0;
-            if (_panel == null)
-                _panel = new OverlayPanel();
+            _panel ??= new OverlayPanel();
             bool frozen = engine?.Frozen == true;
             string mode = controllerMode == TestMode.A ? "Vanilla PC" : "Hi-Z culling";
             if (frozen)
@@ -101,6 +119,14 @@ internal sealed class OverlayController
         }
     }
 
+    #endregion
+
+    #region Paint and release
+
+    /// <summary>
+    /// Draws the benchmark progress, then on Repaint events only the panel in the configured corner and scale, restoring the GUI matrix afterwards.
+    /// Any exception disables the overlay.
+    /// </summary>
     internal void OnGUI()
     {
         _benchmark()?.DrawProgress();
@@ -131,6 +157,7 @@ internal sealed class OverlayController
         }
     }
 
+    /// <summary>Disposes the panel and drops the history and engine reference; the next <see cref="Update"/> rebuilds them while the overlay is on.</summary>
     internal void Release()
     {
         _panel?.Dispose();
@@ -146,4 +173,6 @@ internal sealed class OverlayController
         Release();
         Log.Error("History overlay disabled after UI error: " + error);
     }
+
+    #endregion
 }

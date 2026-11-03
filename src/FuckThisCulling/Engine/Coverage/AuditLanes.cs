@@ -18,16 +18,19 @@ namespace FuckThisCulling.Engine;
 /// </remarks>
 internal sealed class AuditLanes
 {
-    // One record per slot so the lane inputs share a cache line, as the Entry fields they replace did.
+    /// <summary>One record per slot so the lane inputs share a cache line, as the <c>Entry</c> fields they replace did.</summary>
     private struct Lane
     {
-        // Created on first entry into the cold lane and reused in place afterwards.
+        /// <summary>The slot's schedule node, created on first entry into the cold lane and reused in place afterwards.</summary>
         internal ColdRecoverySchedule.Node node;
-        // An explicit invalidation keeps the slot in the fast lane until a full refresh clears it.
+
+        /// <summary>An explicit invalidation keeps the slot in the fast lane until a full refresh clears it.</summary>
         internal bool wake;
-        // Cached at registration, rebind and full refresh; classification never re-reads the hierarchy.
+
+        /// <summary>Cached at registration, rebind and full refresh; classification never re-reads the hierarchy.</summary>
         internal bool unsupportedDriver;
-        // Deferred full checks left before the next one (set to 3 by a failed cold visit, only ever counted down by audits).
+
+        /// <summary>Deferred full checks left before the next one: set to 3 by a failed cold visit, only ever counted down by audits.</summary>
         internal byte coldRemaining;
     }
 
@@ -36,11 +39,11 @@ internal sealed class AuditLanes
     private readonly SuppressionLedger _ledger;
     private readonly CandidateTable _candidates;
     private readonly HideQueue _hideQueue;
-    private Lane[] _lanes = Array.Empty<Lane>();
+    private Lane[] _lanes = [];
     private int _staged;
     // Insertion order with tail-swap removal: the exact order of the audit and fast-lane index lists these replace.
-    private readonly DenseSlotSet _audited = new DenseSlotSet(0);
-    private readonly DenseSlotSet _fast = new DenseSlotSet(0);
+    private readonly DenseSlotSet _audited = new(0);
+    private readonly DenseSlotSet _fast = new(0);
     private ColdRecoverySchedule _schedule;
     private ColdRecoveryPolicy _policy = ColdRecoveryPolicy.Uncaptured;
     private bool _ready;
@@ -247,8 +250,7 @@ internal sealed class AuditLanes
         {
             _fast.Remove(slot);
             ref var lane = ref _lanes[slot];
-            if (lane.node == null)
-                lane.node = new ColdRecoverySchedule.Node(slot);
+            lane.node ??= new ColdRecoverySchedule.Node(slot);
             _schedule.Add(lane.node);
             return;
         }

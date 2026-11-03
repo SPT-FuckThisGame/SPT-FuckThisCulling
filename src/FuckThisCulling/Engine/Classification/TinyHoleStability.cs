@@ -92,12 +92,17 @@ internal sealed class TinyHoleStability
         }
         bool changed = !_viewValid || (position - _position).sqrMagnitude > PositionSqrTolerance || Quaternion.Angle(rotation, _rotation) > RotationDegreesTolerance;
         if (!changed)
+        {
             for (int i = 0; i < 16; i++)
+            {
                 if (System.Math.Abs(queryProjection[i] - _projection[i]) > ProjectionTolerance)
                 {
                     changed = true;
                     break;
                 }
+            }
+        }
+
         if (changed)
         {
             cache.ResetTinyHoleHistory();
