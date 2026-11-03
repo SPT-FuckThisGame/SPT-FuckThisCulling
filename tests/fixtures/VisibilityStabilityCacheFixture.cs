@@ -80,7 +80,7 @@ for(int raw=0;raw<4;raw++)for(int lane=0;lane<7;lane++)
     {
         var settings=KitSettings(assembly,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("KeepShadows",false),("CoverJitterCycle",false),("StableQueries",1),("BoundsScale",1.05f),("BoundsPadding",.75f),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("StartupHideWarmupSeconds",0f),("StaticBoundsPadding",-1f),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f),("PreservedShadowMinDiameter",0f));
         var e=KitEngine(assembly,260,settings,KitHost(assembly,null,"D"),null);
-        KitSetGeneration(e,7);KitSet(e,"_compactWords",69);KitSet(e,"_dirtyMaskWords",3);KitSet(e,"_words",73);KitSet(KitConsumer(e),"_lastDecodedToken",-1);return e;
+        KitSetGeneration(e,7);KitSet(KitPipeline(e),"_compactWords",69);KitSet(KitPipeline(e),"_dirtyMaskWords",3);KitSet(KitPipeline(e),"_words",73);KitSet(KitConsumer(e),"_lastDecodedToken",-1);return e;
     }
     // The detail mode lives in the immutable CoverageCapture QueryBoxes holds: rewrite the snapshot with the wanted mode.
     void DetailMode(object engine,int mode)
@@ -93,7 +93,7 @@ for(int raw=0;raw<4;raw++)for(int lane=0;lane<7;lane++)
     for(int policy=0;policy<policies.GetLength(0);policy++)
     {
         var engine=Engine();var cfg=KitSettingsOf(engine);var cache=KitGet(engine,"_deltaCache");var objects=new List<GameObject>();
-        var commands=new UnityEngine.Rendering.CommandBuffer{name="visible-share policy fixture"};KitSet(engine,"_renderCommands",commands);
+        var commands=new UnityEngine.Rendering.CommandBuffer{name="visible-share policy fixture"};KitSet(KitPipeline(engine),"_renderCommands",commands);
         try
         {
             var renderers=new List<MeshRenderer>();
@@ -105,7 +105,7 @@ for(int raw=0;raw<4;raw++)for(int lane=0;lane<7;lane++)
             int laneCount=(int)KitGet(KitRegistry(engine),"Count");
             object Packet(int token)
             {
-                var slot=KitNew(engine,"Slot");KitSet(slot,"token",token);KitSet(slot,"generation",KitGet(engine,"_generation"));
+                var slot=KitNewQuerySlot(engine);KitSet(slot,"token",token);KitSet(slot,"generation",KitGeneration(engine));
                 KitSet(slot,"rotation",Quaternion.identity);KitSet(slot,"queryProjection",Matrix4x4.identity);return slot;
             }
             var oldPacket=Packet(99);KitSet(engine,"_retained",oldPacket);var oldData=new uint[73];oldData[4]=1;
@@ -118,7 +118,7 @@ for(int raw=0;raw<4;raw++)for(int lane=0;lane<7;lane++)
             KitCall(KitConfirmation(engine),"AddDesired",2);KitCall(KitConfirmation(engine),"AddWaiting",2);
             KitSet(KitTinyHole(engine),"_viewValid",true);
             KitCall(cache,"MarkGpuRepair",0);KitCall(cache,"AdvanceGpuRepairs");KitCall(cache,"MarkGpuRepair",4);
-            var slots=(Array)KitGet(engine,"_slots");var busyPacket=Packet(100);KitSet(oldPacket,"ready",true);KitSet(busyPacket,"ready",true);KitSet(busyPacket,"busy",true);
+            var slots=(Array)KitGet(KitPipeline(engine),"_slots");var busyPacket=Packet(100);KitSet(oldPacket,"ready",true);KitSet(busyPacket,"ready",true);KitSet(busyPacket,"busy",true);
             slots.SetValue(oldPacket,0);slots.SetValue(busyPacket,1);
             KitSet(KitConsumer(engine),"_lastDecodedToken",99);KitSet(KitConsumer(engine),"_lastConsumed",99);KitSet(KitConfirmation(engine),"_admissionToken",99);KitSet(KitConsumer(engine),"_applied",true);
             commands.SetGlobalFloat(Shader.PropertyToID("VisibilityPolicyFixture"),1f);
@@ -128,39 +128,39 @@ for(int raw=0;raw<4;raw++)for(int lane=0;lane<7;lane++)
             var oldShadow=renderers[0].shadowCastingMode;bool oldEnabled=renderers[0].enabled;int oldCommandBytes=commands.sizeInBytes;
             void Unchanged(string stage)
             {
-                Check((int)KitGet(engine,"_generation")==7&&!(bool)KitGet(KitConfirmation(engine),"_classificationInvalid")&&ReferenceEquals(KitGet(engine,"_retained"),oldPacket),stage+" keeps packet generation/classification");
+                Check(KitGeneration(engine)==7&&!(bool)KitGet(KitConfirmation(engine),"_classificationInvalid")&&ReferenceEquals(KitGet(engine,"_retained"),oldPacket),stage+" keeps packet generation/classification");
                 Check((bool)KitGet(oldPacket,"ready")&&(bool)KitGet(busyPacket,"ready")&&(int)KitGet(KitConsumer(engine),"_lastDecodedToken")==99&&(int)KitGet(KitConsumer(engine),"_lastConsumed")==99&&(bool)KitGet(KitConsumer(engine),"_applied"),stage+" keeps ready/predecessor/applied state");
                 Check(KitPending(engine,1)&&KitPendingCount(engine)==1&&(int)KitGet(cache,"tinyHeld")==1,stage+" keeps pending/tiny-hole evidence");
                 Check(commands.sizeInBytes==oldCommandBytes,stage+" keeps commands");
             }
-            KitCall(engine,"SyncDecalPolicy");Unchanged("first observation "+policy);
-            Check((bool)KitGet(engine,"_decalPolicyObserved")&&(float)KitGet(engine,"_decalVisibleSharePercent")==policies[policy,0]&&(float)KitGet(engine,"_decalMinimumDistanceMetres")==policies[policy,1],"first observation stores both settings "+policy);
-            KitCall(engine,"SyncDecalPolicy");Unchanged("identical values "+policy);
+            KitCall(KitDecalPolicy(engine),"SyncDecalPolicy");Unchanged("first observation "+policy);
+            Check((bool)KitGet(KitDecalPolicy(engine),"_decalPolicyObserved")&&(float)KitGet(KitDecalPolicy(engine),"_decalVisibleSharePercent")==policies[policy,0]&&(float)KitGet(KitDecalPolicy(engine),"_decalMinimumDistanceMetres")==policies[policy,1],"first observation stores both settings "+policy);
+            KitCall(KitDecalPolicy(engine),"SyncDecalPolicy");Unchanged("identical values "+policy);
             KitSet(KitGet(cfg,"DecalVisibleSharePercent"),"_typedValue",policies[policy,2]);KitSet(KitGet(cfg,"DecalMinimumDistanceMetres"),"_typedValue",policies[policy,3]);
-            KitCall(engine,"SyncDecalPolicy");
-            Check((int)KitGet(engine,"_generation")==8&&(bool)KitGet(KitConfirmation(engine),"_classificationInvalid")&&(long)KitGet(engine,"ClassificationResets")==resets,"policy "+policy+" defers classification reset and increments generation exactly once");
-            Check((float)KitGet(engine,"_decalVisibleSharePercent")==policies[policy,2]&&(float)KitGet(engine,"_decalMinimumDistanceMetres")==policies[policy,3],"policy "+policy+" observes both edited values");
+            KitCall(KitDecalPolicy(engine),"SyncDecalPolicy");
+            Check(KitGeneration(engine)==8&&(bool)KitGet(KitConfirmation(engine),"_classificationInvalid")&&(long)KitGet(engine,"ClassificationResets")==resets,"policy "+policy+" defers classification reset and increments generation exactly once");
+            Check((float)KitGet(KitDecalPolicy(engine),"_decalVisibleSharePercent")==policies[policy,2]&&(float)KitGet(KitDecalPolicy(engine),"_decalMinimumDistanceMetres")==policies[policy,3],"policy "+policy+" observes both edited values");
             Check(KitGet(engine,"_retained")==null&&!(bool)KitGet(oldPacket,"ready")&&!(bool)KitGet(busyPacket,"ready")&&(bool)KitGet(busyPacket,"busy"),"policy "+policy+" retires ready/retained packets without recycling in-flight work");
             Check((int)KitGet(KitConsumer(engine),"_lastDecodedToken")==-1&&(int)KitGet(KitConsumer(engine),"_lastConsumed")==-1&&!(bool)KitGet(KitConsumer(engine),"_applied")&&commands.sizeInBytes==0,"policy "+policy+" invalidates predecessor/applied state and recorded commands");
             Check((int)KitGet(cache,"tinyHeld")==0&&(int)KitGet(cache,"_tinyTouchedCount")==0&&!(bool)KitGet(KitTinyHole(engine),"_viewValid"),"policy "+policy+" clears sparse tiny-hole history and view");
             Check((bool)KitGet(KitConsumer(engine),"_holdNewOcclusion"),"policy "+policy+" requires fresh coverage");
             Check(!KitPending(engine,1)&&(int)KitCall(KitHideQueue(engine),"PendingPrevious",1)==-1&&(int)KitCall(KitHideQueue(engine),"PendingNext",1)==-1&&KitPendingCount(engine)==0&&(int)KitGet(KitHideQueue(engine),"PendingHead")==-1&&(int)KitGet(KitHideQueue(engine),"PendingTail")==-1,"policy "+policy+" cancels the old pending hide");
             Check(renderers[0].forceRenderingOff&&renderers[0].enabled==oldEnabled&&renderers[0].shadowCastingMode==oldShadow&&KitOwned(engine,0)&&Enumerable.Range(0,KitOwnedCount(engine)).Select(position=>(int)KitCall(KitLedger(engine),"OwnedAt",position)).SequenceEqual(new[]{0})&&(long)KitGet(engine,"StateWrites")==writes&&(long)KitGet(engine,"RestoreTransitions")==restores,"policy "+policy+" preserves actual renderer flags and ownership without restore writes");
-            KitCall(engine,"SyncDecalPolicy");KitCall(engine,"SyncDecalPolicy");
-            Check((int)KitGet(engine,"_generation")==8&&(long)KitGet(engine,"ClassificationResets")==resets,"policy "+policy+" unchanged edited values do not invalidate again");
+            KitCall(KitDecalPolicy(engine),"SyncDecalPolicy");KitCall(KitDecalPolicy(engine),"SyncDecalPolicy");
+            Check(KitGeneration(engine)==8&&(long)KitGet(engine,"ClassificationResets")==resets,"policy "+policy+" unchanged edited values do not invalidate again");
             KitPump(engine,false);
             Check(!renderers[1].forceRenderingOff&&!KitPending(engine,1),"policy "+policy+" cannot drain a canceled old-policy hide before a fresh packet");
             void PollPolicy(string stage,bool resetDone)
             {
                 long clock=KitConfirmationClock(engine);int desiredCount=KitDesiredCount(engine),waitingCount=KitWaitingCount(engine),ownedCount=KitOwnedCount(engine),pendingCount=KitPendingCount(engine);
-                KitCall(engine,"SyncDecalPolicy");KitCall(engine,"SyncDecalPolicy");
-                Check((int)KitGet(engine,"_generation")==8&&(bool)KitGet(KitConfirmation(engine),"_classificationInvalid")==!resetDone&&(long)KitGet(engine,"ClassificationResets")==resets+(resetDone?1:0),stage+" unchanged polling keeps exactly one generation cutover/reset");
+                KitCall(KitDecalPolicy(engine),"SyncDecalPolicy");KitCall(KitDecalPolicy(engine),"SyncDecalPolicy");
+                Check(KitGeneration(engine)==8&&(bool)KitGet(KitConfirmation(engine),"_classificationInvalid")==!resetDone&&(long)KitGet(engine,"ClassificationResets")==resets+(resetDone?1:0),stage+" unchanged polling keeps exactly one generation cutover/reset");
                 Check(KitConfirmationClock(engine)==clock&&KitDesiredCount(engine)==desiredCount&&KitWaitingCount(engine)==waitingCount&&KitOwnedCount(engine)==ownedCount&&KitPendingCount(engine)==pendingCount,stage+" unchanged polling preserves proof, admission and ownership");
             }
             void FreshPacket(int token,uint packed,int predecessor,uint changedWords)
             {
                 var packet=Packet(token);var data=new uint[73];data[3]=(uint)token;data[4]=packed;data[69]=(uint)predecessor;data[70]=changedWords;
-                KitSet(packet,"data",data);KitCall(engine,"SnapshotCoverage",packet);KitSet(engine,"_retained",packet);KitSet(KitScheduler(engine),"_budgetFrame",-1);
+                KitSet(packet,"data",data);KitSnapshotCoverage(engine,packet);KitSet(engine,"_retained",packet);KitSet(KitScheduler(engine),"_budgetFrame",-1);
             }
             void ProofState(int sample,string stage)
             {

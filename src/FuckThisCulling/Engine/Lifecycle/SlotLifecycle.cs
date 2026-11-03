@@ -25,15 +25,15 @@ namespace FuckThisCulling.Engine;
 /// </para>
 /// <para>
 /// Four edges still reach into the engine as <see cref="EngineSeams"/>, because the state or operation is engine-root owned: the preparation flag, the
-/// coverage-active predicate (preparing, or mode D), the gameplay camera's culling mask and the subtree walk, plus the packet invalidation until the
-/// packet guards are extracted. The audit population study is engine-private, so its events arrive as delegates (<see cref="BindAuditStudy"/>).
+/// coverage-active predicate (preparing, or mode D), the gameplay camera's culling mask and the subtree walk. The packet invalidation goes straight to
+/// <see cref="PacketGuards"/>. The audit population study is engine-private, so its events arrive as delegates (<see cref="BindAuditStudy"/>).
 /// </para>
 /// </remarks>
 internal sealed class SlotLifecycle
 {
     #region Construction
 
-    /// <summary>The engine-root state and operations the lifecycle needs; transitional until the query pipeline and the packet guards exist.</summary>
+    /// <summary>The engine-root state and operations the lifecycle needs; transitional until the query pipeline exists.</summary>
     internal readonly struct EngineSeams
     {
         /// <summary>Whether the engine is still preparing (the staged startup or handoff).</summary>
@@ -48,22 +48,17 @@ internal sealed class SlotLifecycle
         /// <summary>Registers every candidate under a subtree synchronously (the owner inspection's discovery). Receives the subtree root.</summary>
         internal readonly Action<Transform> Walk;
 
-        /// <summary>Marks the slot invalid in every recorded packet. Replaced by the packet guards.</summary>
-        internal readonly Action<int> InvalidatePackets;
-
         /// <summary>Creates the seam set.</summary>
         /// <param name="preparing">The preparation flag.</param>
         /// <param name="coverageActive">The coverage-active predicate.</param>
         /// <param name="cameraMask">The camera's culling mask.</param>
         /// <param name="walk">The subtree walk.</param>
-        /// <param name="invalidatePackets">The packet invalidation.</param>
-        internal EngineSeams(Func<bool> preparing, Func<bool> coverageActive, Func<int> cameraMask, Action<Transform> walk, Action<int> invalidatePackets)
+        internal EngineSeams(Func<bool> preparing, Func<bool> coverageActive, Func<int> cameraMask, Action<Transform> walk)
         {
             Preparing = preparing;
             CoverageActive = coverageActive;
             CameraMask = cameraMask;
             Walk = walk;
-            InvalidatePackets = invalidatePackets;
         }
     }
 
@@ -91,6 +86,7 @@ internal sealed class SlotLifecycle
     private readonly BehindHides _behind;
     private readonly HideScheduler _scheduler;
     private readonly ConfirmationPolicy _confirmation;
+    private readonly PacketGuards _guards;
     private readonly EngineSeams _seams;
     // Created late by the staged engine; null until AttachDeltaCache.
     private VisibilityDeltaCache _deltaCache;
@@ -115,11 +111,12 @@ internal sealed class SlotLifecycle
     /// <param name="behind">The off-screen behind hides.</param>
     /// <param name="scheduler">The hide scheduler.</param>
     /// <param name="confirmation">The admission policy.</param>
+    /// <param name="guards">The packet guards; every invalidation marks the slot invalid in the recorded packets.</param>
     /// <param name="seams">The engine-root state and operations.</param>
     internal SlotLifecycle(PluginSettings settings, PcGeometryGate gate, RendererRegistry registry, QueryBoxes boxes, CandidateTable candidates,
         HideQueue hideQueue, SuppressionLedger ledger, HeldMask heldMask, AuditLanes auditLanes, DisabledLodController disabledLods,
         ShadowProxyController shadows, GateHoldTracker gateHoldTracker, PcFollowLanes pcFollow, RendererSuppression suppression, BehindHides behind,
-        HideScheduler scheduler, ConfirmationPolicy confirmation, EngineSeams seams)
+        HideScheduler scheduler, ConfirmationPolicy confirmation, PacketGuards guards, EngineSeams seams)
     {
         _settings = settings;
         _gate = gate;
@@ -138,6 +135,7 @@ internal sealed class SlotLifecycle
         _behind = behind;
         _scheduler = scheduler;
         _confirmation = confirmation;
+        _guards = guards;
         _seams = seams;
     }
 
@@ -273,7 +271,7 @@ internal sealed class SlotLifecycle
         }
         if (registry.IsDynamic(index))
             SyncCoverageAudit(index);
-        _seams.InvalidatePackets(index);
+        _guards.Invalidate(index);
         _deltaCache.Invalidate(index);
         MarkBoundsDirty(index);
     }
@@ -549,7 +547,7 @@ internal sealed class SlotLifecycle
         _candidates.SetAdmitted(index, false);
         _candidates.SetOccludedSamples(index, 0);
         _registry.BumpVersion(index);
-        _seams.InvalidatePackets(index);
+        _guards.Invalidate(index);
         _deltaCache.Invalidate(index);
         CoverageInvalidations++;
         CopyFrustumCounts();

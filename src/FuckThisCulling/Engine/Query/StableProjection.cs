@@ -3,8 +3,10 @@ using UnityEngine;
 
 namespace FuckThisCulling.Engine;
 
-internal sealed partial class VisibilityEngine
+/// <summary>Projection helpers shared by the main and the optic query capture: the metric-depth terms and the jitter-stable raster footprint.</summary>
+internal static class StableProjection
 {
+    /// <summary>Extracts the (a,b,c,e) terms that map view depth to NDC depth; zero when the projection is oblique.</summary>
     internal static Vector4 DepthProjectionTerms(ref Matrix4x4 gpuProjection)
     {
         // Scalar NDC depth only identifies view depth when z/w do not depend on view x/y.
@@ -17,6 +19,7 @@ internal sealed partial class VisibilityEngine
     // The existing shader expands its raster footprint by two full-resolution
     // pixels. Use a stable footprint only when jitter is within one pixel and
     // all other projection terms match, retaining coverage of jittered depth.
+    /// <summary>Returns the rendered projection with the sub-pixel x/y jitter replaced by the stable projection's, or the rendered projection when anything else differs.</summary>
     internal static Matrix4x4 StableQueryProjection(Matrix4x4 rendered, Matrix4x4 stable, int width, int height)
     {
         if (width <= 0 || height <= 0)

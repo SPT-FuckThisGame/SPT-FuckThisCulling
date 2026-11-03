@@ -6,34 +6,73 @@ using UnityEngine.Rendering;
 
 namespace FuckThisCulling.Engine;
 
-internal sealed partial class VisibilityEngine
+/// <summary>
+/// The Hi-Z actor mask: an own stencil pass or FuckTheseFX's mask (read-only), bound to the level-0 copy and query kernels so actors do not occlude.
+/// Fails open: any unavailable source binds the disabled state and depth is used as before. The FuckTheseFX texture is never written, resized or released.
+/// </summary>
+internal sealed class ActorMask
 {
     private enum ActorMaskSource { None, Own, FuckTheseFX }
-    private static readonly int IgnoreActorsId = Shader.PropertyToID("IgnoreActors"), ActorMaskId = Shader.PropertyToID("ActorMask"), ActorChainId = Shader.PropertyToID("ActorChain");
-    // Allocated lazily on the first masked query; reflection-built engines skip field initializers.
+
+    private readonly PluginSettings _settings;
+    private readonly IEngineHost _host;
+    private readonly Func<Shader> _resolveActorMaskShader;
+    // Allocated lazily on the first masked query.
     private Material _actorMaskMaterial;
     private RenderTexture _ownActorMask, _boundActorMask;
     private FtfxActorMask _ftfxActorMask;
     private bool _actorMaskUnavailable;
     private ActorMaskSource _actorMaskSource;
     private int _actorMaskLogs;
+
+    /// <summary>Creates the mask over the live settings.</summary>
+    /// <param name="settings">Source of the IgnoreActors setting.</param>
+    /// <param name="host">Supplies the A/D mode and the diagnostic sink.</param>
+    /// <param name="resolveActorMaskShader">Resolves the stencil-pass shader lazily, so the mask never holds a bundle reference; null or a null result fails open.</param>
+    internal ActorMask(PluginSettings settings, IEngineHost host, Func<Shader> resolveActorMaskShader)
+    {
+        _settings = settings;
+        _host = host;
+        _resolveActorMaskShader = resolveActorMaskShader;
+    }
+
+    #region Diagnostics
+
     // Diagnostics: the mask the last masked query bound (own pass or FuckTheseFX's, read-only); null while disabled. An Editor snippet may dump it; no runtime readback.
+    /// <summary>The mask the last masked query bound; null while the feature is disabled.</summary>
     internal RenderTexture ActorMaskTexture => _boundActorMask;
+
+    /// <summary>"FuckTheseFX", "own" or "none".</summary>
     internal string ActorMaskSourceName => _actorMaskSource == ActorMaskSource.FuckTheseFX ? "FuckTheseFX" : _actorMaskSource == ActorMaskSource.Own ? "own" : "none";
+
+    #endregion
+
+    #region Binding
+
     // Shader scalars and kernel textures are global to the compute shader, so every dispatch set binds both: IgnoreActors 0 plus the built-in black texture (never read at 0) disables the feature.
     // ActorChain 0 is part of the disabled binding: the optic pyramid, optic merge and every unmasked build read and write plain depths.
-    private void BindNoActorMask(CommandBuffer cb, int kernel)
+    /// <summary>Binds the disabled mask (IgnoreActors 0, ActorChain 0, black texture) to a kernel.</summary>
+    internal static void BindNoActorMask(CommandBuffer cb, ComputeShader shader, int kernel)
     {
-        cb.SetComputeIntParam(_shader, IgnoreActorsId, 0);
-        cb.SetComputeIntParam(_shader, ActorChainId, 0);
-        cb.SetComputeTextureParam(_shader, kernel, ActorMaskId, Texture2D.blackTexture);
+        cb.SetComputeIntParam(shader, ShaderIds.IgnoreActorsId, 0);
+        cb.SetComputeIntParam(shader, ShaderIds.ActorChainId, 0);
+        cb.SetComputeTextureParam(shader, kernel, ShaderIds.ActorMaskId, Texture2D.blackTexture);
     }
+
     // Records the mask pass (own source only) before the level-0 copy and binds the mask to the copy and query kernels. A build with a mask writes the actor-flagged pyramid (ActorChain=1).
-    private void BindActorMask(CommandBuffer cb, int level0Kernel, int queryKernel)
+    /// <summary>Acquires the mask for this build, records the own stencil pass when needed, and binds the mask (or the disabled state) to both kernels.</summary>
+    /// <param name="cb">Command buffer being recorded; the pass is appended to it before the caller's level-0 copy.</param>
+    /// <param name="shader">The Hi-Z compute shader.</param>
+    /// <param name="camera">The gameplay camera, the FuckTheseFX bridge's lookup key.</param>
+    /// <param name="width">Source width in pixels; the own mask's size.</param>
+    /// <param name="height">Source height in pixels; the own mask's size.</param>
+    /// <param name="level0Kernel">The level-0 copy kernel.</param>
+    /// <param name="queryKernel">The query kernel.</param>
+    internal void BindActorMask(CommandBuffer cb, ComputeShader shader, Camera camera, int width, int height, int level0Kernel, int queryKernel)
     {
         RenderTexture texture = null;
         if (_host.Mode == TestMode.D && _settings.IgnoreActors.Value && !_actorMaskUnavailable)
-            texture = AcquireActorMask(cb);
+            texture = AcquireActorMask(cb, camera, width, height);
         else
         {
             ReleaseOwnActorMask();
@@ -42,28 +81,33 @@ internal sealed partial class VisibilityEngine
         }
         if (texture == null)
         {
-            BindNoActorMask(cb, level0Kernel);
-            BindNoActorMask(cb, queryKernel);
+            BindNoActorMask(cb, shader, level0Kernel);
+            BindNoActorMask(cb, shader, queryKernel);
             return;
         }
         _boundActorMask = texture;
-        cb.SetComputeIntParam(_shader, IgnoreActorsId, 1);
-        cb.SetComputeIntParam(_shader, ActorChainId, 1);
-        cb.SetComputeTextureParam(_shader, level0Kernel, ActorMaskId, texture);
-        cb.SetComputeTextureParam(_shader, queryKernel, ActorMaskId, texture);
+        cb.SetComputeIntParam(shader, ShaderIds.IgnoreActorsId, 1);
+        cb.SetComputeIntParam(shader, ShaderIds.ActorChainId, 1);
+        cb.SetComputeTextureParam(shader, level0Kernel, ShaderIds.ActorMaskId, texture);
+        cb.SetComputeTextureParam(shader, queryKernel, ShaderIds.ActorMaskId, texture);
     }
-    private RenderTexture AcquireActorMask(CommandBuffer cb)
+
+    #endregion
+
+    #region Acquisition
+
+    private RenderTexture AcquireActorMask(CommandBuffer cb, Camera camera, int width, int height)
     {
         if (_ftfxActorMask == null)
-            _ftfxActorMask = new FtfxActorMask(_camera);
-        var shared = _ftfxActorMask.Acquire(_width, _height);
+            _ftfxActorMask = new FtfxActorMask(camera);
+        var shared = _ftfxActorMask.Acquire(width, height);
         if (shared != null)
         {
             ReleaseOwnActorMask();
             NoteActorMaskSource(ActorMaskSource.FuckTheseFX, null);
             return shared;
         }
-        if (!EnsureOwnActorMask())
+        if (!EnsureOwnActorMask(width, height))
             return null;
         // Same capture as FuckTheseFX CameraOcclusion.Record: colour = R8 mask, depth-stencil = the camera target, colour-only clear, fullscreen draw of the stencil pass.
         // Our event is BeforeReflections (after its AfterGBuffer capture), so the camera target's stencil bits 0-1 are already complete. Like FuckTheseFX the target is returned to the camera target afterwards; depth/stencil are never cleared or written.
@@ -76,7 +120,8 @@ internal sealed partial class VisibilityEngine
         NoteActorMaskSource(ActorMaskSource.Own, _ftfxActorMask.Reason);
         return _ownActorMask;
     }
-    private bool EnsureOwnActorMask()
+
+    private bool EnsureOwnActorMask(int width, int height)
     {
         try
         {
@@ -102,11 +147,11 @@ internal sealed partial class VisibilityEngine
                 }
                 _actorMaskMaterial = material;
             }
-            if (_ownActorMask != null && _ownActorMask.width == _width && _ownActorMask.height == _height && _ownActorMask.IsCreated())
+            if (_ownActorMask != null && _ownActorMask.width == width && _ownActorMask.height == height && _ownActorMask.IsCreated())
                 return true;
             ReleaseOwnActorMask();
             // Same descriptor as FuckTheseFX GpuAssets.Target: R8_UNorm, no depth, no MSAA, linear, point/clamp.
-            var descriptor = new RenderTextureDescriptor(_width, _height) { graphicsFormat = GraphicsFormat.R8_UNorm, depthBufferBits = 0, msaaSamples = 1, sRGB = false };
+            var descriptor = new RenderTextureDescriptor(width, height) { graphicsFormat = GraphicsFormat.R8_UNorm, depthBufferBits = 0, msaaSamples = 1, sRGB = false };
             var target = new RenderTexture(descriptor) { name = "FuckThisCulling actor mask", hideFlags = HideFlags.HideAndDontSave, filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
             if (!target.Create())
             {
@@ -123,6 +168,7 @@ internal sealed partial class VisibilityEngine
             return false;
         }
     }
+
     private void MarkActorMaskUnavailable(string reason)
     {
         _actorMaskUnavailable = true;
@@ -130,6 +176,7 @@ internal sealed partial class VisibilityEngine
         _actorMaskSource = ActorMaskSource.None;
         Log.WarningOnce("actor-mask.unavailable." + reason, "Hi-Z actor mask unavailable (" + reason + "); IgnoreActors has no effect, depth is used as before.");
     }
+
     // One line per source change, capped so a flapping source cannot spam the log.
     private void NoteActorMaskSource(ActorMaskSource source, string fallbackReason)
     {
@@ -140,14 +187,21 @@ internal sealed partial class VisibilityEngine
             return;
         _host.Diagnostic("Hi-Z actor mask source: " + (source == ActorMaskSource.FuckTheseFX ? "FuckTheseFX stencil mask (shared, read-only)" : "own stencil pass" + (string.IsNullOrEmpty(fallbackReason) ? "" : " (FuckTheseFX: " + fallbackReason + ")")));
     }
+
+    #endregion
+
+    #region Lifetime
+
     // A replaced camera has a new size and a new FuckTheseFX effect: drop the own target (lazily reallocated at the new size) and the cached bridge.
-    private void ResetActorMaskForCamera()
+    /// <summary>Drops the own target and the cached FuckTheseFX bridge after the gameplay camera was replaced.</summary>
+    internal void ResetActorMaskForCamera()
     {
         ReleaseOwnActorMask();
         _ftfxActorMask = null;
         _boundActorMask = null;
         _actorMaskSource = ActorMaskSource.None;
     }
+
     private void ReleaseOwnActorMask()
     {
         if (_boundActorMask != null && ReferenceEquals(_boundActorMask, _ownActorMask))
@@ -159,7 +213,9 @@ internal sealed partial class VisibilityEngine
             _ownActorMask = null;
         }
     }
-    private void ReleaseActorMask()
+
+    /// <summary>Releases the own target and material and drops the FuckTheseFX bridge; the shared texture is never released.</summary>
+    internal void ReleaseActorMask()
     {
         ReleaseOwnActorMask();
         if (_actorMaskMaterial != null)
@@ -171,4 +227,6 @@ internal sealed partial class VisibilityEngine
         _boundActorMask = null;
         _actorMaskSource = ActorMaskSource.None;
     }
+
+    #endregion
 }

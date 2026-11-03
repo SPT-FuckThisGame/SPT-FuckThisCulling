@@ -6,8 +6,9 @@ const BindingFlags statics=BindingFlags.Public|BindingFlags.NonPublic|BindingFla
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-var engine=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
-var resolver=engine.GetMethod("ResolveDetailDisplaySize",statics);
+// Standalone (no kit): the moved type when present, else the pre-WP3.1 VisibilityEngine members.
+var detailPixelType=assembly.GetType("FuckThisCulling.Engine.DetailPixelSpace")??assembly.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
+var resolver=detailPixelType.GetMethod("ResolveDetailDisplaySize",statics);
 int checks=0;void Check(bool okay,string why){checks++;if(!okay)throw new Exception("Display pixel CPU fixture: "+why);}
 Vector2 Resolve(bool ssaa,Vector2 output,Vector2 screen,Rect rect,Vector2 source)=>(Vector2)resolver.Invoke(null,new object[]{ssaa,output,screen,rect,source});
 var full=new Vector2(3840,2160);var input=new Vector2(2560,1440);var crop=new Rect(0,0,2f/3f,2f/3f);

@@ -17,7 +17,6 @@ namespace FuckThisCulling.Engine;
 
 internal sealed partial class VisibilityEngine
 {
-    private static readonly int DetailStaticBoundsPaddingId = Shader.PropertyToID("DetailStaticBoundsPadding");
     // Include every configuration value, plus AA policy; exclude changing jitter offsets.
     // The AA policy comes from the gameplay camera the caller resolves (preparation camera, else the measurement camera).
     internal static string CensusPolicy(PluginSettings settings, Camera gameplay) => CensusPolicyText(settings, gameplay, false);
@@ -91,18 +90,13 @@ internal sealed partial class VisibilityEngine
             text.Append(' ').Append(VisibleReason.Names[slot]).Append('(').Append(VisibleReason.Reason(slot)).Append("):").Append(counts[slot]);
         return text.ToString();
     }
-    private sealed partial class Slot
-    {
-        internal Matrix4x4 censusQueryVP;
-        internal int censusBoxCount;
-    }
-    private Matrix4x4 CensusQueryMatrix(Slot slot, Matrix4x4 view)
+    private Matrix4x4 CensusQueryMatrix(QuerySlot slot, Matrix4x4 view)
     {
         // Save the exact GPU clip-space matrix already needed by the query.
         // Frozen mode discards 'retained', but leaves its slot and packet alive.
         slot.censusBoxCount = Registry.Count;
         var gpuProjection = GL.GetGPUProjectionMatrix(slot.queryProjection, false);
-        slot.sourceDepthProjection = DepthProjectionTerms(ref gpuProjection);
+        slot.sourceDepthProjection = StableProjection.DepthProjectionTerms(ref gpuProjection);
         return slot.censusQueryVP = gpuProjection * view;
     }
     private static Vector4[] CensusPlanes(Matrix4x4 vp)
@@ -149,7 +143,7 @@ internal sealed partial class VisibilityEngine
         if (!renderer.gameObject.activeInHierarchy)
             reasons.Add("inactive");
         int layer = 1 << renderer.gameObject.layer;
-        if ((_mask & layer) == 0)
+        if ((_pipeline.Mask & layer) == 0)
             reasons.Add("excluded query layer");
         if ((Registry.ReservedLayerMask & layer) != 0)
             reasons.Add("reserved ambient layer");
@@ -200,7 +194,7 @@ internal sealed partial class VisibilityEngine
     // Diagnostic estimate of Unity's LODGroup selection for the retained query pose, using the
     // LODGroupGUI relative-height formula with global lodBias/maximumLODLevel. Cross-fade overlap,
     // per-frame bias changes by other code and LODGroups disabled by native owners are not modelled.
-    private static Dictionary<Renderer, string> CensusLodStates(Slot query, Dictionary<Renderer, Tuple<LODGroup, int>> memberships)
+    private static Dictionary<Renderer, string> CensusLodStates(QuerySlot query, Dictionary<Renderer, Tuple<LODGroup, int>> memberships)
     {
         var states = new Dictionary<Renderer, string>();
         float m11 = query.queryProjection.m11, tanHalf = m11 > 0 ? 1f / m11 : float.NaN, bias = QualitySettings.lodBias;
@@ -254,13 +248,7 @@ internal sealed partial class VisibilityEngine
             return "Culling census needs an active Hi-Z engine";
         // No future/in-flight query may stand in for the applied frozen pose.
         int token = Frozen ? FrozenToken : Confirmation.AdmissionToken;
-        Slot query = null;
-        foreach (var slot in _slots)
-            if (slot != null && slot.token == token && token > 0)
-            {
-                query = slot;
-                break;
-            }
+        QuerySlot query = _pipeline.FindSlot(token);
         if (query == null)
             return "Culling census needs a consumed Hi-Z query; enable Hi-Z culling and let it evaluate first";
         return ExportCullingCensusCore(_settings, _pc, _camera, this, query);
@@ -270,7 +258,7 @@ internal sealed partial class VisibilityEngine
         if (camera == null)
             return "Culling census needs an active FPS camera";
         var projection = camera.nonJitteredProjectionMatrix;
-        var query = new Slot
+        var query = new QuerySlot
         {
             position = camera.transform.position,
             rotation = camera.transform.rotation,
@@ -280,7 +268,7 @@ internal sealed partial class VisibilityEngine
         };
         return ExportCullingCensusCore(settings, pc, camera, null, query);
     }
-    private static string ExportCullingCensusCore(PluginSettings settings, PcGeometryGate pc, Camera camera, VisibilityEngine engine, Slot query)
+    private static string ExportCullingCensusCore(PluginSettings settings, PcGeometryGate pc, Camera camera, VisibilityEngine engine, QuerySlot query)
     {
         bool hasEngine = engine != null;
         string mode = hasEngine ? "D" : "A";
@@ -325,6 +313,7 @@ internal sealed partial class VisibilityEngine
                     var candidates = hasEngine ? engine.Candidates : null;
                     var hideQueue = hasEngine ? engine.HideQueue : null;
                     var ledger = hasEngine ? engine.Ledger : null;
+                    var guards = hasEngine ? engine.Guards : null;
                     int index = -1;
                     if (hasEngine && meshRenderer != null && registry.TryGetSlot(meshRenderer, out int found))
                         index = found;
@@ -348,10 +337,10 @@ internal sealed partial class VisibilityEngine
                             : engine.CensusEligibility(renderer, facts, assessedFilter, assessedMesh, registered);
                     int raw = -1;
                     bool sameVersion = registered && !registry.IsRetired(index) && index < query.censusBoxCount &&
-                        (query.coverageRecorded
-                            ? !query.invalidatedEntries.Contains(index)
-                            : !registry.IsDynamic(index) || query.entryVersions != null && index < query.entryVersions.Length && query.entryVersions[index] == registry.Version(index));
-                    if (sameVersion && query.data != null && TryPacketRaw(query, index, out int packetRaw))
+                        (guards.IsRecorded(query.index)
+                            ? !guards.Invalidated(query.index).Contains(index)
+                            : !registry.IsDynamic(index) || guards.Versions(query.index) != null && index < guards.Versions(query.index).Length && guards.Versions(query.index)[index] == registry.Version(index));
+                    if (sameVersion && query.data != null && QuerySlot.TryPacketRaw(query, index, out int packetRaw))
                         raw = packetRaw;
                     int state = raw < 0 ? -1 : raw & 3, reason = raw < 0 ? -1 : raw >> 2;
                     if (raw >= 0)

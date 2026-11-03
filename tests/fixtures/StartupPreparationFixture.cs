@@ -450,18 +450,18 @@ try
                 {
                     var replacementObject=Node("replacement gameplay camera");var replacement=replacementObject.AddComponent<Camera>();
                     replacement.enabled=false;replacement.renderingPath=RenderingPath.DeferredShading;
-                    var oldEntries=KitGet(staged,"_core.Registry._records");var oldBounds=KitGet(staged,"_bounds");var oldBoxes=KitGet(staged,"_core.Boxes._boxes");
+                    var oldEntries=KitGet(staged,"_core.Registry._records");var oldBounds=KitGet(KitPipeline(staged),"_bounds");var oldBoxes=KitGet(staged,"_core.Boxes._boxes");
                     Check(!(bool)KitCall(staged,"PreparedCameraObjectMatches",replacement),"different gameplay camera identity detected");
                     Drain((System.Collections.IEnumerator)KitCall(staged,"RefreshPreparedCameraSteps",replacement));
-                    Check((bool)KitCall(staged,"PreparedCameraObjectMatches",replacement)&&ReferenceEquals(oldEntries,KitGet(staged,"_core.Registry._records"))&&ReferenceEquals(oldBounds,KitGet(staged,"_bounds"))&&ReferenceEquals(oldBoxes,KitGet(staged,"_core.Boxes._boxes")),"camera replacement refreshes only camera/GPU hierarchy, not registration/storage");
+                    Check((bool)KitCall(staged,"PreparedCameraObjectMatches",replacement)&&ReferenceEquals(oldEntries,KitGet(staged,"_core.Registry._records"))&&ReferenceEquals(oldBounds,KitGet(KitPipeline(staged),"_bounds"))&&ReferenceEquals(oldBoxes,KitGet(staged,"_core.Boxes._boxes")),"camera replacement refreshes only camera/GPU hierarchy, not registration/storage");
                     Check(replacement.GetCommandBuffers(UnityEngine.Rendering.CameraEvent.BeforeReflections).Length==0,"camera refresh remains detached until commit");
                     replacement.cullingMask^=1;
                     Check((bool)KitCall(staged,"PreparedCameraObjectMatches",replacement)&&!(bool)KitCall(staged,"PreparedCameraMatches",replacement),"same-camera layout change is distinct from camera replacement");
                 }
                 KitCall(p,"Cancel");storageChecks++;
-                Check((bool)KitGet(staged,"_disposed")&&KitGet(staged,"_bounds")==null&&KitGet(staged,"_info")==null&&KitGet(staged,"_renderCommands")==null,"cancel "+phase+" releases engine buffers/commands");
-                Check((int)KitGet(KitGet(staged,"_levels"),"Count")==0&&KitGet(router,"_harmony")==null,"cancel "+phase+" releases RTs/router");
-                foreach(var slot in (System.Collections.IEnumerable)KitGet(staged,"_slots"))if(slot!=null)Check(KitGet(slot,"buffer")==null&&(IntPtr)KitGet(slot,"packet")==IntPtr.Zero,"cancel "+phase+" releases readback slot");
+                Check((bool)KitGet(staged,"_disposed")&&KitGet(KitPipeline(staged),"_bounds")==null&&KitGet(KitPipeline(staged),"_info")==null&&KitGet(KitPipeline(staged),"_renderCommands")==null,"cancel "+phase+" releases engine buffers/commands");
+                Check((int)KitGet(KitGet(KitPipeline(staged),"_levels"),"Count")==0&&KitGet(router,"_harmony")==null,"cancel "+phase+" releases RTs/router");
+                foreach(var slot in (System.Collections.IEnumerable)KitGet(KitPipeline(staged),"_slots"))if(slot!=null)Check(KitGet(slot,"buffer")==null&&(IntPtr)KitGet(slot,"packet")==IntPtr.Zero,"cancel "+phase+" releases readback slot");
                 Check(PatchSnapshot().SetEquals(patches),"cancel "+phase+" restores patch set");UnchangedGates();
             }
         }

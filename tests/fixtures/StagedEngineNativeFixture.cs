@@ -23,8 +23,8 @@ object Engine()
     var settings=KitSettings(assembly,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("KeepShadows",false),("CoverJitterCycle",false),("StableQueries",2),("BoundsScale",1.05f),("BoundsPadding",.75f),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("MaxAge",6),("MotionDistance",1f),("MotionAngle",10f),("DepthBias",.001f),("StaticBoundsPadding",-1f),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("PreservedShadowMinDiameter",0f));
     var engine=KitEngine(assembly,capacity,settings,KitHost(assembly,null,"D"),null);engines.Add(engine);
     // The kit sets the mask to -1, leaves the camera unset and binds the PC detail hooks; this fixture always ran with the camera mask, the sizes and no hooks.
-    KitUnbindGateObserver(engine);KitSet(engine,"_camera",camera);KitSet(engine,"_mask",camera.cullingMask);KitSet(engine,"_width",camera.pixelWidth);KitSet(engine,"_height",camera.pixelHeight);
-    KitCall(KitCandidates(engine),"ResetConfirmation");KitSet(KitConsumer(engine),"_lastConsumed",-1);KitSet(KitConfirmation(engine),"_admissionToken",-1);KitSet(KitConsumer(engine),"_lastDecodedToken",-1);KitSet(engine,"_compactWords",4+packedWords);KitSet(engine,"_dirtyMaskWords",(packedWords+31)/32);KitSet(engine,"_words",4+packedWords+1+(packedWords+31)/32);
+    KitUnbindGateObserver(engine);KitSet(engine,"_camera",camera);KitSet(KitPipeline(engine),"_mask",camera.cullingMask);KitSet(KitPipeline(engine),"_width",camera.pixelWidth);KitSet(KitPipeline(engine),"_height",camera.pixelHeight);
+    KitCall(KitCandidates(engine),"ResetConfirmation");KitSet(KitConsumer(engine),"_lastConsumed",-1);KitSet(KitConfirmation(engine),"_admissionToken",-1);KitSet(KitConsumer(engine),"_lastDecodedToken",-1);KitSet(KitPipeline(engine),"_compactWords",4+packedWords);KitSet(KitPipeline(engine),"_dirtyMaskWords",(packedWords+31)/32);KitSet(KitPipeline(engine),"_words",4+packedWords+1+(packedWords+31)/32);
     foreach(int index in indices)
     {
         Pad(engine,index);
@@ -35,9 +35,9 @@ object Engine()
 // One whole packet in the production layout: header, packed lanes, predecessor token and GPU dirty-word mask.
 object Packet(object engine,byte raw=1,int visibleIndex=-1,int age=0)
 {
-    var slot=KitNew(engine,"Slot");var data=new uint[(int)KitGet(engine,"_words")];for(int w=4;w<4+packedWords;w++)data[w]=0x03030303u;
+    var slot=KitNewQuerySlot(engine);var data=new uint[(int)KitGet(KitPipeline(engine),"_words")];for(int w=4;w<4+packedWords;w++)data[w]=0x03030303u;
     foreach(int i in indices){int local=4+i/4;data[local]=(data[local]&~255u)|(i==visibleIndex?0u:raw);}
-    KitSet(slot,"token",++token);KitSet(slot,"generation",(int)KitGet(engine,"_generation"));KitSet(slot,"frame",Time.frameCount-age);KitSet(slot,"sourceBoxCount",385);KitSet(slot,"data",data);KitSet(slot,"position",camera.transform.position);KitSet(slot,"rotation",camera.transform.rotation);KitSet(slot,"projection",camera.projectionMatrix);KitSet(slot,"queryProjection",camera.projectionMatrix);KitCall(engine,"SnapshotCoverage",slot);return slot;
+    KitSet(slot,"token",++token);KitSet(slot,"generation",KitGeneration(engine));KitSet(slot,"frame",Time.frameCount-age);KitSet(slot,"sourceBoxCount",385);KitSet(slot,"data",data);KitSet(slot,"position",camera.transform.position);KitSet(slot,"rotation",camera.transform.rotation);KitSet(slot,"projection",camera.projectionMatrix);KitSet(slot,"queryProjection",camera.projectionMatrix);KitSnapshotCoverage(engine,slot);return slot;
 }
 void Consume(object engine,object slot,string reason=null)
 {
@@ -74,13 +74,13 @@ try
         before=KitConfirmationClock(engine);Consume(engine,Packet(engine,1,-1,ageLimit+1));
         Check(KitConfirmationClock(engine)==before&&!(bool)KitGet(KitConfirmation(engine),"_validConfirmationSample"),"source frame, not dispatch frame, enforces the MaxAge limit "+ageLimit);
         // Geometry revocation recorded on a captured packet guards that lane with uncertainty and restores native ownership.
-        int moved=indices[3];var old=Packet(engine);KitCall(KitLifecycle(engine),"Invalidate",moved);((HashSet<int>)KitGet(old,"invalidatedEntries")).Add(moved);Consume(engine,old);
+        int moved=indices[3];var old=Packet(engine);KitCall(KitLifecycle(engine),"Invalidate",moved);KitPacketInvalidated(engine,old).Add(moved);Consume(engine,old);
         Check(!KitRenderer(engine,moved).forceRenderingOff&&(((uint[])KitGet(old,"data"))[4+moved/4]&255u)==90u,"local guard rewrites only the matching lane and restores native ownership");
         // A renderer registered after the capture cannot borrow the packet's reserved lanes as occlusion proof.
         Pad(engine,512);
-        var pending=Packet(engine);var slots=(Array)KitGet(engine,"_slots");slots.SetValue(pending,0);
+        var pending=Packet(engine);var slots=(Array)KitGet(KitPipeline(engine),"_slots");slots.SetValue(pending,0);
         var lateObject=Cube("HiZ engine late membership");var lateRenderer=lateObject.GetComponent<MeshRenderer>();KitAddCandidate(engine,lateRenderer);
-        Check(((HashSet<int>)KitGet(pending,"invalidatedEntries")).Contains(512),"late registry membership revokes the captured packet");
+        Check(KitPacketInvalidated(engine,pending).Contains(512),"late registry membership revokes the captured packet");
         var lateData=(uint[])KitGet(pending,"data");lateData[4+128]=(lateData[4+128]&~255u)|1u;Consume(engine,pending);
         Check(!lateRenderer.forceRenderingOff&&(lateData[4+128]&255u)==90u,"post-capture entry cannot borrow reserved GPU lanes as valid occlusion proof");
         Array.Clear(slots,0,slots.Length);

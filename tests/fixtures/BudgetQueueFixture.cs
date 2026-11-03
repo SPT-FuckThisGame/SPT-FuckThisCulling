@@ -3,15 +3,14 @@ const string root="@@REPO@@";
 @@FIXTURE_KIT@@
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-var engineType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
-var slotType=engineType.GetNestedType("Slot",BindingFlags.NonPublic);
+var slotType=KitQuerySlotType(assembly);
 int checks=0;void Check(bool value,string message){checks++;if(!value)throw new Exception("Budget queue fixture: "+message);}
 // Entries not overridden take their real defaults; this fixture formerly left them null, so pin the ones the CPU paths read through a null fallback.
 var settings=KitSettings(assembly,("KeepShadows",true),("StableQueries",1),("CoverJitterCycle",false),("HideBudget",1),("MaxExternalStatusChecksPerFrame",2),("MaxAge",6),("StartupHideWarmupSeconds",0f),("StartupMaxNewHidesPerFrame",3),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f),("PreservedShadowMinDiameter",0f));
 var engine=KitEngine(assembly,4,settings,KitHost(assembly,null,0),null);var cfg=KitSettingsOf(engine);
 var hideBudget=KitGet(cfg,"HideBudget");var startupWarmupSeconds=KitGet(cfg,"StartupHideWarmupSeconds");var startupHideBudget=KitGet(cfg,"StartupMaxNewHidesPerFrame");
 // The kit initializes the full registry; restore the minimal uninitialized state this fixture always ran with.
-KitSet(engine,"_pc",null);KitSet(KitConsumer(engine),"_gate",null);KitSet(KitLifecycle(engine),"_gate",null);KitSet(engine,"_mask",0);KitSet(KitRegistry(engine),"_open",false);KitSet(KitConfirmation(engine),"_admissionToken",-1);KitSet(engine,"_slots",Array.CreateInstance(slotType,0));
+KitSet(engine,"_pc",null);KitSet(KitConsumer(engine),"_gate",null);KitSet(KitLifecycle(engine),"_gate",null);KitSet(KitPipeline(engine),"_mask",0);KitSet(KitRegistry(engine),"_open",false);KitSet(KitConfirmation(engine),"_admissionToken",-1);KitSet(KitPipeline(engine),"_slots",Array.CreateInstance(slotType,0));
 var cache=KitGet(engine,"_deltaCache");
 var objects=new List<GameObject>();var renderers=new List<MeshRenderer>();var data=new uint[5];
 int Pending()=>KitPendingCount(engine);
@@ -79,7 +78,7 @@ try
     Queue(0);Queue(1);KitCall(KitConfirmation(engine),"ResetClassification");
     Check(Pending()==0&&(int)KitGet(Hq(),"PendingHead")==-1&&(int)KitGet(Hq(),"PendingTail")==-1,"classification reset clears queue and endpoints");
     Queue(0);KitCall(engine,"RestoreAll");Check(Pending()==0,"full restore clears queued suppression");
-    Queue(0);var freezeSlot=KitNew(engine,"Slot");KitSet(freezeSlot,"token",50);KitSet(engine,"_retained",freezeSlot);KitSet(KitConsumer(engine),"_applied",true);
+    Queue(0);var freezeSlot=KitNewQuerySlot(engine);KitSet(freezeSlot,"token",50);KitSet(engine,"_retained",freezeSlot);KitSet(KitConsumer(engine),"_applied",true);
     KitCall(engine,"ToggleFreeze");Check(Pending()==0&&(bool)KitGet(engine,"Frozen"),"freeze clears pending queue");
     KitCall(engine,"ToggleFreeze");Check(!(bool)KitGet(engine,"Frozen"),"resume restores normal state");
 
@@ -119,9 +118,9 @@ try
     Check((int)KitGet(cache,"ChangedCount")==1,"invalidating unchanged raw state re-emits one lane");
     Check(((int[])KitGet(cache,"ChangedIndices"))[0]==2&&((byte[])KitGet(cache,"CurrentStates"))[0]==0&&((byte[])KitGet(cache,"PreviousStates"))[0]==255,"invalidated lane carries correct index and fresh previous-state sentinel");
     var dynamicSlots=(List<int>)KitGet(KitRegistry(engine),"_dynamicSlots");dynamicSlots.Add(0);dynamicSlots.Add(1);
-    var slot=KitNew(engine,"Slot");KitSet(slot,"data",new uint[]{0,0,0,0,0x01010101});
-    KitSet(slot,"entryVersions",new[]{KitVersion(engine,0),KitVersion(engine,1)-1,0,0});
-    KitCall(engine,"ValidateCoverageResult",slot);uint masked=((uint[])KitGet(slot,"data"))[4];
+    var slot=KitNewQuerySlot(engine);KitSet(slot,"data",new uint[]{0,0,0,0,0x01010101});
+    KitSetPacketVersions(engine,slot,new[]{KitVersion(engine,0),KitVersion(engine,1)-1,0,0});
+    KitValidateCoverageResult(engine,slot);uint masked=((uint[])KitGet(slot,"data"))[4];
     Check((masked&3)==1&&((masked>>8)&3)==2,"matching incarnation retained and mismatched dynamic incarnation becomes uncertain");
     Check(((masked>>16)&0xffff)==0x0101,"version masking preserves unrelated lanes");
     var result="BUDGET_QUEUE_FIXTURE_PASS checks="+checks+"; active/expired/disabled startup warm-up, live warm-up duration and ceiling-divided hide budgets, FIFO cancellation, stale versions/generations, debug/freeze/reset, bounded native-disabled checks, re-enable, targeted expiry and full desired requeue, forced deltas and dynamic result masking. CPU-only; no rendering or performance claim.";

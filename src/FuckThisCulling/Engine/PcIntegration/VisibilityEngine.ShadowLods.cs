@@ -11,7 +11,7 @@ internal sealed partial class VisibilityEngine
     {
         if (!_preparing && _host.Mode != TestMode.D)
             return;
-        Shadows.CollectSibling(renderer, _mask);
+        Shadows.CollectSibling(renderer, _pipeline.Mask);
     }
 
     // Register after all raw bounds and inherited startup hides have been seeded.

@@ -531,9 +531,39 @@ These notes describe the code as landed for WP2.1–2.7 and Milestone M2. Where 
 
 ### Phase 3: GPU producer
 
+**WP3.0** (tests only; added after Phase 2 because fixtures that reflect engine members by name were rewritten in several WPs). Route every test access to a member that WP3.1 moves through kit part helpers: `KitPart(engine, typeName)` (searches the engine, `_core` and the `QueryPipeline` instance; falls back to the engine for today's layout and the frozen `aac2d6a` build), `KitPipeline`, `KitGuards`, `KitOptic`, `KitActorMask`, `KitDecalPolicy`, `KitNearIgnore`, `KitNearZone`, `KitDetailPixels`, `KitPartType` for statics, `KitQuerySlotType`/`KitNewQuerySlot`, and the packet helpers (`KitPacketInvalidated`, `KitPacketVersions`, `KitPacketVersionValid`, `KitPacketCoverageRecorded`, `KitSnapshotCoverage`, `KitValidateCoverageResult`, `KitInvalidatePackets`, `KitGeneration`, `KitReadback`). Production is unchanged; the full gate passes with identical check counts. WP3.1 then edits the kit, not the fixtures.
+
 **WP3.1** Extract `QueryPipeline`, `QuerySlot`, `ShaderIds`, the `DispatchBindings` classes, `ActorMask` and `OpticView`. `RecordQueryCommands` keeps its exact command order (`VisibilityEngine.cs:2073-2159`). `OpticView.RecordMerge` is called at the same position. GPU fixtures (`*GpuFixture`), `OpticCameraCpuFixture`, `StagedEngineNativeFixture` and `NativeTimingFixture` are the acceptance set. Run the playmode group once.
 
 **Milestone M3:** `VisibilityEngine` is the root only. Perf gate passes, including the Editor-hosted raid capture.
+
+#### Phase 3 implementation notes
+
+- **WP3.0 paid off.** After it, none of the three WP3.1 steps edited a fixture; each step changed only `FixtureKit.cs` (part helpers, `KitAttachPipeline`). Three standalone fixtures (`ActorMaskGpuFixture`, `NearIgnoreGpuFixture`, `DisplayPixelSpaceCpuFixture`) do not load the kit and resolve the moved types inline.
+- **WP3.1 ran in three gated steps.**
+  1. `QuerySlot` (the `Slot` class with its partials merged, plus a ring `index`), `ShaderIds`, `PacketGuards`.
+  2. `OpticView` and the binding classes (`ActorMask`, `DecalPolicy`, `NearOccluderIgnore`, `NearZone`, `DetailPixelSpace`, `StableProjection`), in parallel.
+  3. `QueryPipeline`.
+  Each step passed the full gate (safe 50/50 with check counts unchanged, asset 3/3).
+- **Deviations.**
+  - The packet generation lives in `PacketGuards` (`Generation`, `Advance()`), not in `QueryPipeline`: `HideScheduler`, `BehindHides` and the consume context are L2 and must read it without an edge to L3. `HideScheduler.SetGeneration` and its copy are gone.
+  - `PacketGuards` methods take a ring position and data (`Snapshot(int, bool)`, `Validate(int, uint[])`, `GuardLane(uint[], int)`), not a `QuerySlot`, so the L1 type does not reference L3. The ring size is bound once in `PrepareRuntime`.
+  - `HeldMask` and `BehindHides` shader ids were renamed inside `ShaderIds` (`HeldMaskId`, `BehindEnabledId`, ...); the property strings are unchanged.
+  - `OpticView` also reads `QueryBoxes`, `HideScheduler`, `HeldMask`, `BehindHides` and three bindings (constructor arguments), beyond §2.3's "ShaderIds and QuerySlot". Its root state arrives through `OpticView.RootSeams`; the eight captured view values and five attach diagnostics are grouped in two private structs to stay at 37 fields.
+  - The binding `Bind` methods take the `ComputeShader` and the dimensions/kernels they read, not the plan's `Bind(CommandBuffer, QuerySlot, bool optic)` shape.
+  - `QueryPipeline` reaches the root through a 14-delegate `RootSeams` struct built once in the root constructor (permanent seam, no type edge).
+  - On a submit exception the picked slot is reset inside `CompleteSubmit` before the root clears the commands and fails; the old order was clear, reset, fail. The `_fullSize` scratch array is gone (the full-size parameters reuse `_sourceSize` after the level loop; `SetComputeIntParams` copies at record time). Neither is observable.
+  - `Submitted`, `BusyDrops` and `ReadbackErrors` are `internal long` fields on `QueryPipeline` (criterion 4 will list them at M4).
+- **Sizes.** `QueryPipeline` 785 lines / 40 fields, `OpticView` 611 / 37, root `VisibilityEngine.cs` 897 lines (criterion 3 at M4: the consume/handoff code is still in the root). Remaining `VisibilityEngine` partials: `Coverage/` (2), `Diagnostics/` (5), `PcIntegration/` (2), `Policies/VisibilityEngine.OffscreenBehind.cs` (behind counters only); WP4.1/WP4.2 remove them.
+- **Open for WP4.2.** The comment at `ResultConsumer.cs` "Uninitialized isolated fixtures initialize once on first consume" (criterion 7).
+- **Perf gate.** The `RefactorConsumerPerf` medians per step were 1.019, 1.031 and 1.039, but six runs of the final DLL spanned 0.991–1.034 (median 1.020), the same as WP3.0 with production unchanged (1.021).
+- **M3 Editor raid capture.** Stationary arms were not usable: the spawn pose is random per raid, and even at a fixed pose two raids of the same build gave core-envelope p50 0.204 and 0.118 ms. The capture was therefore changed to `RunSpinSweep` `slow` (camera teleported to the Customs hill pose, 48 s at 45°/s = six full turns), with interleaved arms in fresh Play sessions; every arm ran 60 fps-locked (dt p50 16.6 ms). Consume per frame over the spin (15 arms):
+  - `aac2d6a` (6 arms): arm p50s 0.694–0.752 ms, median 0.715, mean 0.720; consume 43.9 ms per second; mean p99 2.08 ms.
+  - Phase 2 commit `0f7d604` (3 arms): 0.691–0.764, median 0.705, mean 0.720; 43.9 ms/s; p99 2.07.
+  - Phase 3 (6 arms): 0.684–0.787, median 0.765 (+7%), mean 0.752 (+4.4%); 45.0 ms/s (+2.5%); p99 2.03 (−2%).
+  - Hidden counts, changed renderers and hide/restore transitions match across all arms (behavior unchanged).
+  - A diff review of the Phase 3 consume path found no added per-lane work (estimated under 1 µs per frame). The within-build arm spread (up to 15%) is larger than the 5% gate, so the +5% median criterion is neither demonstrated nor clearly failed; the owner decides (recorded 2026-11-03).
+  - Playmode group in an Editor raid: 4/4.
 
 ### Phase 4: diagnostics and root closure
 

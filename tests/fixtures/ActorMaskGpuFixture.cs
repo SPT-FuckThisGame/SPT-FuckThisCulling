@@ -11,10 +11,12 @@ var shader=bundle.LoadAsset<ComputeShader>("Assets/Editor/FuckThisCullingBuild/V
 if(shader==null){bundle.Unload(true);throw new Exception("Packaged compute unavailable");}
 var maskShader=bundle.LoadAsset<Shader>("Assets/Editor/FuckThisCullingBuild/ActorMask.shader");
 if(maskShader==null||!maskShader.isSupported){bundle.Unload(true);throw new Exception("Packaged actor mask shader unavailable");}
-var engineType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine");
+// Standalone (no kit): the moved type when present, else the pre-WP3.1 VisibilityEngine members.
+Type PartType(string name)=>assembly.GetType("FuckThisCulling.Engine."+name)??assembly.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
+var nearIgnoreType=PartType("NearOccluderIgnore");
 var boxType=assembly.GetType("FuckThisCulling.Engine.QueryBoxes").GetNestedType("Box",BindingFlags.NonPublic);
-var tryIgnore=engineType.GetMethod("TryNearIgnore",BindingFlags.NonPublic|BindingFlags.Static);
-var depthTerms=engineType.GetMethod("DepthProjectionTerms",BindingFlags.NonPublic|BindingFlags.Static);
+var tryIgnore=nearIgnoreType.GetMethod("TryNearIgnore",BindingFlags.NonPublic|BindingFlags.Static);
+var depthTerms=PartType("StableProjection").GetMethod("DepthProjectionTerms",BindingFlags.NonPublic|BindingFlags.Static);
 if(tryIgnore==null||depthTerms==null||boxType==null){bundle.Unload(true);throw new Exception("Engine near-ignore surface unavailable");}
 foreach(string kernel in new[]{"CopyDepth","ReduceDepth","TestCompact"})if(!shader.HasKernel(kernel)){bundle.Unload(true);throw new Exception("Missing kernel "+kernel);}
 // Square 64x64 source (32x32 level 0), camera at (0,1.6,0) looking +Z, 60 degree FOV.

@@ -5,14 +5,13 @@ const string root="@@REPO@@";
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-var engineType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
 int checks=0;void Check(bool okay,string message){checks++;if(!okay)throw new Exception("Consumer fixture: "+message);}
 // Entries not overridden take their real defaults; this fixture formerly left them null, so pin the ones ConsumeData/PreCull read.
 var settings=KitSettings(assembly,("KeepShadows",true),("StableQueries",1),("CoverJitterCycle",false),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f));
 var host=KitHost(assembly,null,0);var engine=KitEngine(assembly,3,settings,host,null);
 var stable=KitGet(settings,"StableQueries");var cover=KitGet(settings,"CoverJitterCycle");
 // The kit initializes the full registry; restore the minimal uninitialized state this fixture always ran with. The consumer and the slot lifecycle hold the gate the engine's _pc used to be, so they go null too (no uncertain follower).
-KitSet(engine,"_pc",null);KitSet(KitConsumer(engine),"_gate",null);KitSet(KitLifecycle(engine),"_gate",null);KitSet(engine,"_slots",null);KitSet(engine,"_mask",0);KitSetGeneration(engine,0);KitSet(KitRegistry(engine),"_open",false);KitSet(KitRegistry(engine),"_eligibleLayerMask",-1);
+KitSet(engine,"_pc",null);KitSet(KitConsumer(engine),"_gate",null);KitSet(KitLifecycle(engine),"_gate",null);KitSet(KitPipeline(engine),"_slots",null);KitSet(KitPipeline(engine),"_mask",0);KitSetGeneration(engine,0);KitSet(KitRegistry(engine),"_open",false);KitSet(KitRegistry(engine),"_eligibleLayerMask",-1);
 var objects=new List<GameObject>();var renderers=new List<MeshRenderer>();
 var cameraObject=new GameObject("FuckThisCulling CPU callback fixture");var other=cameraObject.AddComponent<Camera>();other.enabled=false;
 var data=new uint[5];
@@ -44,14 +43,14 @@ try
     for(int i=0;i<7;i++){Consume(1);Check(!KitOwned(engine,0),"confirmation remains visible before eighth sample");}
     Consume(1);Check(KitOwned(engine,0),"eighth successive occluded sample admits");Consume(2);Check(!KitOwned(engine,0),"uncertainty restores immediately after admission");
     for(int cycle=0;cycle<8;cycle++){for(int i=0;i<7;i++)Consume(1);Check(!KitOwned(engine,0),"jitter-sensitive candidate never reaches confirmation");Consume(0);}
-    KitCall(KitConfirmation(engine),"ResetClassification");var fake=KitNew(engine,"Slot");KitSet(fake,"token",400);KitSet(engine,"_retained",fake);
+    KitCall(KitConfirmation(engine),"ResetClassification");var fake=KitNewQuerySlot(engine);KitSet(fake,"token",400);KitSet(engine,"_retained",fake);
     for(int i=0;i<16;i++)Consume(1);Check(KitOccludedSamples(engine,0)==1&&!KitOwned(engine,0),"same retained token cannot advance confirmation");
     for(int token=401;token<=407;token++){KitSet(fake,"token",token);Consume(1);}Check(KitOwned(engine,0),"eight distinct accepted tokens admit");
     KitRestoreAll(engine);KitSet(KitConfirmation(engine),"_classificationInvalid",true);KitSet(fake,"token",408);Consume(1);Check(!KitOwned(engine,0)&&KitOccludedSamples(engine,0)==1,"invalidated view restarts proof");
     KitSet(engine,"_retained",null);KitSet(stable,"_typedValue",1);KitCall(KitConfirmation(engine),"ResetClassification");Consume(1);KitSet(KitRegistry(engine),"_eligibleLayerMask",1);other.cullingMask=1<<28;
     KitCall(engine,"PreCull",other);Check(KitOwned(engine,0),"disjoint ambient layer cannot trigger world restoration");other.cullingMask=1;KitCall(engine,"PreCull",other);Check(!KitOwned(engine,0),"overlapping camera retains fail-open restoration");
     var matrix=Matrix4x4.Perspective(60,1.8f,.03f,10000);var render=matrix;render.m02=1.8f/2340;render.m12=-1.8f/1264;
-    var helper=engineType.GetMethod("StableQueryProjection",BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic);
+    var helper=KitPartType(assembly,"StableProjection").GetMethod("StableQueryProjection",BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic);
     Matrix4x4 Stable(Matrix4x4 actual,Matrix4x4 original)=>(Matrix4x4)helper.Invoke(null,new object[]{actual,original,2340,1264});
     var fixedMatrix=Stable(render,matrix);Check(fixedMatrix.m02==matrix.m02&&fixedMatrix.m12==matrix.m12,"subpixel jitter removed");
     render.m22+=.000005f;fixedMatrix=Stable(render,matrix);Check(fixedMatrix.m22==render.m22,"rendered depth terms preserved exactly");
@@ -63,7 +62,7 @@ try
     try
     {
         KitSet(cover,"_typedValue",true);KitSet(stable,"_typedValue",8);repeatProperty.SetValue(null,1);
-        var slotArray=Array.CreateInstance(engineType.GetNestedType("Slot",BindingFlags.NonPublic),3);KitSet(engine,"_slots",slotArray);
+        var slotArray=Array.CreateInstance(KitQuerySlotType(assembly),3);KitSet(KitPipeline(engine),"_slots",slotArray);
         foreach(int phases in new[]{8,18,32})
         {
             phaseField.SetValue(null,phases);KitRestoreAll(engine);KitCall(KitConfirmation(engine),"ResetClassification");

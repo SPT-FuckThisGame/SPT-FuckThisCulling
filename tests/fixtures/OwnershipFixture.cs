@@ -12,7 +12,7 @@ var host=KitHost(assembly,null,0);var engine=KitEngine(assembly,3,settings,host,
 var keep=KitGet(settings,"KeepShadows");
 // The gate is captured at construction by the engine and its components; KitUseGate swaps every holder (engine, disabled-LOD controller, shadow policy, follow lanes, gate-hold tracker, behind, suppression).
 // The kit initializes the full registry; restore the minimal uninitialized state this fixture always ran with.
-KitUseGate(engine,null);KitSet(engine,"_slots",null);KitSet(engine,"_mask",0);KitSetGeneration(engine,0);KitSet(engine,"_core.Registry._open",false);
+KitUseGate(engine,null);KitSet(KitPipeline(engine),"_slots",null);KitSet(KitPipeline(engine),"_mask",0);KitSetGeneration(engine,0);KitSet(engine,"_core.Registry._open",false);
 var cube=GameObject.CreatePrimitive(PrimitiveType.Cube);cube.name="FuckThisCulling ownership fixture";cube.layer=31;cube.transform.position=new Vector3(30000,10000,0);
 var renderer=cube.GetComponent<MeshRenderer>();KitInjectEntry(engine,renderer,1);
 bool DisabledHide()=>(bool)KitCall(KitLedger(engine),"DisabledHide",0);
@@ -65,8 +65,8 @@ try
     KitHide(engine,0);Check(KitOwned(engine,0)&&renderer.enabled&&!renderer.forceRenderingOff&&!DisabledHide()&&renderer.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly,"shadow-preserving PC detail uses ShadowsOnly, not enabled=false");
     KitRestoreAll(engine);Check(renderer.enabled&&!renderer.forceRenderingOff&&renderer.shadowCastingMode==shadowOn,"ShadowsOnly PC detail restores");
     gateDetails.Clear();SetPc(false);KitUseGate(engine,null);
-    KitSet(engine,"_width",64);KitSet(engine,"_height",64);KitSet(engine,"_mask",camera.cullingMask);KitSetGeneration(engine,1);
-    var slot=KitNew(engine,"Slot");KitSet(slot,"frame",Time.frameCount);KitSet(slot,"generation",1);KitSet(slot,"position",camera.transform.position);KitSet(slot,"rotation",camera.transform.rotation);KitSet(slot,"projection",camera.projectionMatrix);
+    KitSet(KitPipeline(engine),"_width",64);KitSet(KitPipeline(engine),"_height",64);KitSet(KitPipeline(engine),"_mask",camera.cullingMask);KitSetGeneration(engine,1);
+    var slot=KitNewQuerySlot(engine);KitSet(slot,"frame",Time.frameCount);KitSet(slot,"generation",1);KitSet(slot,"position",camera.transform.position);KitSet(slot,"rotation",camera.transform.rotation);KitSet(slot,"projection",camera.projectionMatrix);
     Check((string)KitCall(engine,"Stale",slot,camera)=="","current pose accepted");
     camera.transform.position+=Vector3.right*.5f;Check((string)KitCall(engine,"Stale",slot,camera)=="","permissive translation accepted");
     camera.transform.position+=Vector3.right*10;Check((string)KitCall(engine,"Stale",slot,camera)=="translation/cut","translation cut rejected");camera.transform.position=(Vector3)KitGet(slot,"position");

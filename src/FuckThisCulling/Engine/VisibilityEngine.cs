@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Linq;
-using System.Runtime.InteropServices;
 using FuckThisCulling.Diagnostics;
 using FuckThisCulling.PerfectCulling;
 using UnityEngine;
@@ -12,85 +10,16 @@ namespace FuckThisCulling.Engine;
 
 internal sealed partial class VisibilityEngine : IDisposable
 {
-    private sealed partial class Slot
-    {
-        internal ComputeBuffer buffer;
-        internal uint[] data;
-        internal Action<AsyncGPUReadbackRequest> callback;
-        internal bool busy;
-        internal bool ready;
-        internal int frame;
-        internal int token;
-        internal int generation;
-        internal Vector3 position;
-        internal Quaternion rotation;
-        internal Matrix4x4 projection;
-        internal Matrix4x4 queryProjection;
-        internal bool flipY;
-        internal IntPtr packet;
-        internal int[] entryVersions;
-        internal readonly HashSet<int> invalidatedEntries = new HashSet<int>();
-        internal bool coverageRecorded;
-        internal bool versionSnapshotValid;
-        internal int diagnosticWidth;
-        internal int diagnosticHeight;
-        internal int diagnosticMask;
-    }
     private readonly IEngineHost _host;
     private readonly PluginSettings _settings;
-    private readonly Func<Shader> _resolveActorMaskShader;
+    private readonly OpticView _optic;
+    private readonly QueryPipeline _pipeline;
     private Camera _camera;
-    private readonly ComputeShader _shader;
     private readonly PcGeometryGate _pc;
-    private readonly List<RenderTexture> _levels = new List<RenderTexture>();
-    private readonly Slot[] _slots = new Slot[3];
     private readonly Stopwatch _watch = new Stopwatch();
-    private readonly int[] _sourceSize = new int[2];
-    private readonly int[] _destSize = new int[2];
-    private readonly int[] _fullSize = new int[2];
-    private static readonly int[] HizIds = Enumerable.Range(0, 13).Select(i => Shader.PropertyToID("H" + i)).ToArray();
-    private static readonly int ReversedId = Shader.PropertyToID("Reversed");
-    private static readonly int SourceTokenId = Shader.PropertyToID("SourceToken");
-    private static readonly int SourceSizeId = Shader.PropertyToID("SourceSize");
-    private static readonly int DestinationSizeId = Shader.PropertyToID("DestinationSize");
-    private static readonly int RecordSourceId = Shader.PropertyToID("RecordSource");
-    private static readonly int DepthInfoId = Shader.PropertyToID("DepthInfo");
-    private static readonly int SourceId = Shader.PropertyToID("Source");
-    private static readonly int DestinationId = Shader.PropertyToID("Destination");
-    private static readonly int FullSizeId = Shader.PropertyToID("FullSize");
-    private static readonly int BoxCountId = Shader.PropertyToID("BoxCount");
-    private static readonly int LevelCountId = Shader.PropertyToID("LevelCount");
-    private static readonly int TopOriginId = Shader.PropertyToID("TopOrigin");
-    private static readonly int VpId = Shader.PropertyToID("VP");
-    private static readonly int CameraPositionId = Shader.PropertyToID("CameraPosition");
-    private static readonly int NearPlaneId = Shader.PropertyToID("NearPlane");
-    private static readonly int DepthBiasId = Shader.PropertyToID("DepthBias");
-    private static readonly int RasterVpId = Shader.PropertyToID("RasterVP");
-    private static readonly int DepthBiasMaxMetresId = Shader.PropertyToID("DepthBiasMaxMetres");
-    private static readonly int DepthProjectionId = Shader.PropertyToID("DepthProjection");
-    private static readonly int DetailModeId = Shader.PropertyToID("DetailMode");
-    private static readonly int DetailOutputSizeId = Shader.PropertyToID("DetailOutputSize");
-    private static readonly int DetailMinDistanceId = Shader.PropertyToID("DetailMinDistance");
-    private static readonly int DetailMaxDiameterId = Shader.PropertyToID("DetailMaxDiameter");
-    private static readonly int DetailMaxVisibleAreaId = Shader.PropertyToID("DetailMaxVisibleArea");
-    private static readonly int DetailBoundsScaleId = Shader.PropertyToID("DetailBoundsScale");
-    private static readonly int DetailBoundsPaddingId = Shader.PropertyToID("DetailBoundsPadding");
-    private static readonly int FullDepthId = Shader.PropertyToID("FullDepth");
-    private static readonly int SmallCullDistanceId = Shader.PropertyToID("SmallCullDistance");
-    private static readonly int BoxesId = Shader.PropertyToID("Boxes");
-    private static readonly int CompactId = Shader.PropertyToID("Compact");
-    private static readonly int PackedWordCountId = Shader.PropertyToID("PackedWordCount");
-    private static readonly int DirtyMaskOffsetId = Shader.PropertyToID("DirtyMaskOffset");
-    private static readonly int PreviousVisibilityId = Shader.PropertyToID("PreviousVisibility");
-    private ComputeBuffer _bounds;
-    private ComputeBuffer _info;
-    private GpuTiming _timing;
-    private CommandBuffer _renderCommands;
     private VisibilityDeltaCache _deltaCache;
     // Cached method group for EngineCore.FinishRestoreAll's hand-back callback; RestoreAll can run every frame under debug-visible, so it is created once.
     private Action<int> _behindHandBack;
-    private int _width, _height, _words, _mask, _generation = 1, _serial, _lastQuery = -1;
-    private int _copyKernel, _reduceKernel, _queryKernel;
     private bool _disposed, _invalid;
     /// <summary>The number of slots the engine owns the hide of, per renderer kind (mesh, tree, pane).</summary>
     internal int SuppressedCount(int kind) => Ledger.SuppressedCount(kind);
@@ -106,7 +35,11 @@ internal sealed partial class VisibilityEngine : IDisposable
     internal int CoverageAuditChecks => Audit.CoverageAuditChecks;
     internal int CoverageAuditCheapChecks => Audit.CoverageAuditCheapChecks;
     internal int CoverageAuditBoundsReads => Audit.CoverageAuditBoundsReads;
-    internal long Submitted, BusyDrops, ReadbackErrors;
+    // The GPU counters belong to the QueryPipeline; the benchmark, the overlay and the metrics read them under their old names.
+    internal long Submitted => _pipeline.Submitted;
+    internal long BusyDrops => _pipeline.BusyDrops;
+    internal long ReadbackErrors => _pipeline.ReadbackErrors;
+    internal bool SubmittedThisFrame => _pipeline.SubmittedThisFrame;
     // Native writes of the engine's own hides, restores and startup claims (counted by RendererSuppression) plus the shadow policy's own.
     internal long StateWrites => Suppression.StateWrites + Shadows.ShadowLodWrites;
     internal long HideTransitions => Suppression.HideTransitions;
@@ -155,7 +88,6 @@ internal sealed partial class VisibilityEngine : IDisposable
     internal double DiagnosticDecodeMs => Consumer.DiagnosticDecodeMs;
     internal double RestoreMs => Consumer.RestoreMs;
     internal double HideApplyMs => Consumer.HideApplyMs;
-    private bool _depthMapping;
     private Camera _diagnosticRestoringCamera;
     private int _diagnosticLines;
     private bool _diagnosticInactive;
@@ -170,22 +102,22 @@ internal sealed partial class VisibilityEngine : IDisposable
         // UnityEngine.Debug logging, so write through the plugin's BepInEx log source.
         try
         {
-            _host.Diagnostic("Hi-Z diag: " + message + " opticLive=" + _opticLive + " frame=" + Time.frameCount + DisabledLodStatus);
+            _host.Diagnostic("Hi-Z diag: " + message + " opticLive=" + _optic.Live + " frame=" + Time.frameCount + DisabledLodStatus);
         }
         catch
         {
         }
     }
     internal int ResultAge;
-    internal int PayloadBytes;
+    internal int PayloadBytes => _pipeline.PayloadBytes;
     internal string Rejection = "none";
     internal long ClassificationResets => Confirmation.ClassificationResets;
     internal double PrepareMs, ConsumeMs, CallbackMs;
     private bool _preparing, _committed;
-    internal double HiZMs => Frozen ? 0 : _timing == null ? double.NaN : _timing.HiZ;
-    internal double QueryMs => Frozen ? 0 : _timing == null ? double.NaN : _timing.Query;
-    internal int TimingDrops => _timing == null ? 0 : _timing.Drops;
-    internal int TimingInvalid => _timing == null ? 0 : _timing.Invalid;
+    internal double HiZMs => Frozen ? 0 : _pipeline.HiZMs;
+    internal double QueryMs => Frozen ? 0 : _pipeline.QueryMs;
+    internal int TimingDrops => _pipeline.TimingDrops;
+    internal int TimingInvalid => _pipeline.TimingInvalid;
     internal bool Invalid => _invalid;
     internal bool CameraLayoutInvalid => _invalid && Rejection == "camera layout";
     internal bool Frozen { get; private set; }
@@ -194,7 +126,7 @@ internal sealed partial class VisibilityEngine : IDisposable
     internal int Count => Registry.Count;
     private bool EffectiveDebugVisible => _host.DebugVisible;
     internal bool PreparedCameraMatches(Camera gameplay) => gameplay != null && gameplay == _camera &&
-        gameplay.pixelWidth == _width && gameplay.pixelHeight == _height && gameplay.cullingMask == _mask;
+        gameplay.pixelWidth == _pipeline.Width && gameplay.pixelHeight == _pipeline.Height && gameplay.cullingMask == _pipeline.Mask;
     internal bool PreparedCameraObjectMatches(Camera gameplay) => gameplay != null && gameplay == _camera;
     internal bool PreparationCameraAvailable => _camera != null;
     private static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
@@ -209,12 +141,21 @@ internal sealed partial class VisibilityEngine : IDisposable
         _settings = settings;
         // The captured DisableHiddenLodGroups value is a constructor argument of the disabled-LOD controller, which EngineCore builds.
         _core = new EngineCore(settings, gate, settings.DisableHiddenLodGroups.Value, RestoreAll,
-            new SlotLifecycle.EngineSeams(() => _preparing, () => _preparing || _host.Mode == TestMode.D, () => _mask, root => Walk(root, false), InvalidateCoveragePackets));
-        _resolveActorMaskShader = resolveActorMaskShader;
+            new SlotLifecycle.EngineSeams(() => _preparing, () => _preparing || _host.Mode == TestMode.D, () => _pipeline.Mask, root => Walk(root, false)));
+        var decal = new DecalPolicy(settings, host, RetireForDecalPolicy);
+        var nearIgnore = new NearOccluderIgnore(settings, host);
+        var nearZone = new NearZone(settings, host);
+        // The pipeline is built after the optic view (it records the optic merge), so the optic's two recording seams reach it through the field.
+        _optic = new OpticView(settings, host, Boxes, Scheduler, HeldMask, Behind, decal, nearZone, nearIgnore,
+            new OpticView.RootSeams(() => _camera, () => _disposed || _invalid, () => Frozen, () => DiagnosticAvailable, ReportDiagnostic,
+                cb => _pipeline.FlushHeldMask(cb), (cb, kernel) => _pipeline.BindBoxAxes(cb, kernel)));
+        _pipeline = new QueryPipeline(settings, Boxes, HeldMask, Behind, Guards, new ActorMask(settings, host, resolveActorMaskShader), decal, nearIgnore, nearZone,
+            new DetailPixelSpace(() => _camera), _optic, compute,
+            new QueryPipeline.RootSeams(() => _camera, () => Metrics, () => _disposed || Frozen, Reject, RestoreAll, Fail, RecordCallback, () => DiagnosticAvailable,
+                ReportOwnedDiagnostic, () => TraceActive, () => Count, () => Registry.Capacity, () => _host.Mode == TestMode.D, CensusQueryMatrix));
         _camera = gameplay;
-        _shader = compute;
         _pc = gate;
-        _depthMapping = _settings.FlipDepthY.Value;
+        _pipeline.DepthMapping = _settings.FlipDepthY.Value;
         _preparing = true;
         if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11 || !SystemInfo.supportsComputeShaders || !SystemInfo.supportsAsyncGPUReadback)
             throw new InvalidOperationException("D3D11 compute and async GPU readback required");
@@ -222,9 +163,7 @@ internal sealed partial class VisibilityEngine : IDisposable
             throw new InvalidOperationException("Perspective deferred FPS camera required");
         // Bind only after validation: a throwing constructor leaves no instance to Dispose, so hooks bound earlier would dangle.
         _pc.BindHoldObserver(GateHoldTracker, _host.Report);
-        _width = _camera.pixelWidth;
-        _height = _camera.pixelHeight;
-        _mask = _camera.cullingMask;
+        _pipeline.SetLayout(_camera.pixelWidth, _camera.pixelHeight, _camera.cullingMask);
     }
     internal System.Collections.IEnumerator PrepareRuntime(StartupPreparation preparation)
     {
@@ -285,71 +224,27 @@ internal sealed partial class VisibilityEngine : IDisposable
         Audit.InitializeLanes();
         yield return null;
         preparation.SetPhase("GPU");
-        _bounds = new ComputeBuffer(capacity, 32);
+        _pipeline.AllocateBounds(capacity);
         yield return null;
-        _axesBounds = new ComputeBuffer(capacity, 48);
+        _pipeline.AllocateAxes(capacity);
         yield return null;
-        HeldMask.Ensure(Registry.Capacity, Registry.Count);
+        _pipeline.AllocateHeldMask();
         yield return null;
-        _info = new ComputeBuffer(4, 4);
+        _pipeline.AllocateInfo();
         yield return null;
-        _compactWords = 4 + (capacity + 3) / 4;
-        _dirtyMaskWords = ((_compactWords - 4) + 31) / 32;
-        _words = _compactWords + 1 + _dirtyMaskWords;
-        PayloadBytes = _words * 4;
-        _changeKernel = _shader.FindKernel("MarkChangedWords");
-        _previousVisibility = new ComputeBuffer(_compactWords - 3, 4);
-        _previousVisibility.SetData(new uint[_compactWords - 3]);
+        _pipeline.AllocateChangeScan(capacity);
         yield return null;
-        for (int i = 0; i < _slots.Length; i++)
-        {
-            var slot = new Slot();
-            _slots[i] = slot;
-            slot.buffer = new ComputeBuffer(_words, 4);
-            slot.data = new uint[_words];
-            slot.buffer.SetData(slot.data);
-            slot.packet = Marshal.AllocHGlobal(8);
-            slot.callback = r => Read(slot, r);
+        var ring = _pipeline.AllocateRingSteps();
+        while (ring.MoveNext())
             yield return null;
-        }
-        var hierarchy = PrepareCameraHierarchySteps();
+        var hierarchy = _pipeline.PrepareCameraHierarchySteps();
         while (hierarchy.MoveNext())
             yield return null;
-        if (_levels.Count > 13)
-            throw new InvalidOperationException("Viewport exceeds hierarchy capacity");
-        _copyKernel = _shader.FindKernel("CopyDepth");
-        _reduceKernel = _shader.FindKernel("ReduceDepth");
-        _queryKernel = _shader.FindKernel("TestCompact");
+        _pipeline.CheckHierarchyCapacity();
+        _pipeline.ResolveKernels();
         yield return null;
-        if (_settings.GpuTimers.Value)
-            try
-            {
-                _timing = new GpuTiming(ModPaths.PluginDir, _levels[0]);
-            }
-            catch (Exception ex)
-            {
-                Log.WarningOnce("GpuTiming", "GPU timing unavailable: " + ex.Message);
-            }
-        _renderCommands = new CommandBuffer { name = "Tarkov HiZ compact" };
-    }
-    private System.Collections.IEnumerator PrepareCameraHierarchySteps()
-    {
-        int w = _width, h = _height;
-        do
-        {
-            w = (w + 1) / 2;
-            h = (h + 1) / 2;
-            var rt = new RenderTexture(w, h, 0, RenderTextureFormat.RFloat, RenderTextureReadWrite.Linear)
-            {
-                name = "FuckThisCulling",
-                enableRandomWrite = true,
-                filterMode = FilterMode.Point
-            };
-            _levels.Add(rt);
-            if (!rt.Create())
-                throw new InvalidOperationException("HiZ allocation failed");
-            yield return null;
-        } while (w > 1 || h > 1);
+        _pipeline.CreateTiming();
+        _pipeline.CreateCommands();
     }
     internal System.Collections.IEnumerator RefreshPreparedCameraSteps(Camera gameplay)
     {
@@ -361,41 +256,20 @@ internal sealed partial class VisibilityEngine : IDisposable
         {
             RestoreAll();
             DiscardPendingResults();
-            if (_slots.Any(slot => slot != null && slot.busy))
-                AsyncGPUReadback.WaitAllRequests();
-            if (_camera != null && _renderCommands != null)
-                _camera.RemoveCommandBuffer(CameraEvent.BeforeReflections, _renderCommands);
+            _pipeline.WaitBusyReadbacks();
+            _pipeline.DetachCameraCommands();
         }
         // Loading/handoff has never dispatched queries or attached camera commands.
         _camera = gameplay;
-        _width = gameplay.pixelWidth;
-        _height = gameplay.pixelHeight;
-        _mask = gameplay.cullingMask;
-        ResetActorMaskForCamera();
-        Boxes.RefreshDetailOutputSize(DetailDisplaySize());
-        foreach (var rt in _levels)
-        {
-            rt.Release();
-            UnityEngine.Object.Destroy(rt);
-        }
-        _levels.Clear();
-        _timing?.Dispose();
-        _timing = null;
-        _renderCommands?.Clear();
-        var work = PrepareCameraHierarchySteps();
+        _pipeline.SetLayout(gameplay.pixelWidth, gameplay.pixelHeight, gameplay.cullingMask);
+        _pipeline.ResetActorMaskForCamera();
+        Boxes.RefreshDetailOutputSize(_pipeline.DetailDisplaySize());
+        _pipeline.ResetHierarchy();
+        var work = _pipeline.PrepareCameraHierarchySteps();
         while (work.MoveNext())
             yield return null;
-        if (_levels.Count > 13)
-            throw new InvalidOperationException("Viewport exceeds hierarchy capacity");
-        if (_settings.GpuTimers.Value)
-            try
-            {
-                _timing = new GpuTiming(ModPaths.PluginDir, _levels[0]);
-            }
-            catch (Exception ex)
-            {
-                Log.WarningOnce("GpuTiming", "GPU timing unavailable: " + ex.Message);
-            }
+        _pipeline.CheckHierarchyCapacity();
+        _pipeline.CreateTiming();
         if (active)
         {
             _invalid = false;
@@ -412,7 +286,7 @@ internal sealed partial class VisibilityEngine : IDisposable
                 Lifecycle.MarkBoundsDirty(i);
                 yield return null;
             }
-            AttachCameraCommands();
+            _pipeline.AttachCameraCommands();
         }
     }
     internal System.Collections.IEnumerator AbsorbPreparedMutationsSteps(CoverageLifecycle hooks)
@@ -589,11 +463,11 @@ internal sealed partial class VisibilityEngine : IDisposable
     }
     private void Commit(CoverageLifecycle hooks)
     {
-        _depthMapping = _settings.FlipDepthY.Value;
+        _pipeline.DepthMapping = _settings.FlipDepthY.Value;
         _deltaCache.EnableActionFiltering();
         Consumer.MarkClassificationReady();
         _deltaCache.PrimeOutside();
-        Boxes.UploadAll(_bounds, _axesBounds);
+        _pipeline.UploadAll();
         if (hooks != null)
         {
             _coverageLifecycle = hooks;
@@ -601,38 +475,13 @@ internal sealed partial class VisibilityEngine : IDisposable
         }
         else if (_coverageLifecycle == null)
             _coverageLifecycle = new CoverageLifecycle(BeforeOwnerMutation, AfterOwnerMutation, Fail);
-        AttachCameraCommands();
+        _pipeline.AttachCameraCommands();
         Camera.onPreCull += PreCull;
         Camera.onPreRender += PreRender;
         Camera.onPostRender += PostRender;
         _preparing = false;
         AttachAuditPopulation(Metrics);
         Scheduler.StartWarmup(Time.realtimeSinceStartupAsDouble);
-    }
-    private void AttachCameraCommands()
-    {
-        var original = _camera.GetCommandBuffers(CameraEvent.BeforeReflections);
-        bool attached = false;
-        try
-        {
-            foreach (var cb in original)
-                _camera.RemoveCommandBuffer(CameraEvent.BeforeReflections, cb);
-            _camera.AddCommandBuffer(CameraEvent.BeforeReflections, _renderCommands);
-            foreach (var cb in original)
-                _camera.AddCommandBuffer(CameraEvent.BeforeReflections, cb);
-            attached = true;
-        }
-        finally
-        {
-            if (!attached && _camera != null)
-            {
-                _camera.RemoveCommandBuffer(CameraEvent.BeforeReflections, _renderCommands);
-                foreach (var cb in original)
-                    _camera.RemoveCommandBuffer(CameraEvent.BeforeReflections, cb);
-                foreach (var cb in original)
-                    _camera.AddCommandBuffer(CameraEvent.BeforeReflections, cb);
-            }
-        }
     }
     private void Walk(Transform t, bool blocked)
     {
@@ -650,15 +499,24 @@ internal sealed partial class VisibilityEngine : IDisposable
     private void DiscardPacketGeneration(bool resetClassification)
     {
         Consumer.ResetPacketState();
-        _generation++;
-        Scheduler.SetGeneration(_generation);
+        Guards.Advance();
         if (resetClassification)
             Confirmation.InvalidateClassification();
-        foreach (var slot in _slots)
-            if (slot != null)
-                slot.ready = false;
+        _pipeline.ClearRing();
         _retained = null;
-        _renderCommands?.Clear();
+        _pipeline.ClearCommands();
+    }
+    // The invalidation DecalPolicy runs once when the observed decal settings change (see DecalPolicy.SyncDecalPolicy).
+    private void RetireForDecalPolicy()
+    {
+        // Keep actual ownership until a fresh classification reveals it. Retire old
+        // packets/proof once, rather than restoring geometry or rebuilding preparation.
+        DiscardPacketGeneration(true);
+        Scheduler.ClearPending();
+        _deltaCache?.ResetTinyHoleHistory(false);
+        TinyHoleStability.InvalidateView();
+        Consumer.HoldUntilFreshResult();
+        Rejection = "decal visible-share policy changed; awaiting fresh result";
     }
     internal string ToggleFreeze()
     {
@@ -695,22 +553,22 @@ internal sealed partial class VisibilityEngine : IDisposable
         }
         Consumer.ClearApplied();
         _behindHandBack ??= BehindHandBack;
-        _core.FinishRestoreAll(_deltaCache, _generation, _behindHandBack);
+        _core.FinishRestoreAll(_deltaCache, Guards.Generation, _behindHandBack);
     }
-    private string Stale(Slot slot, Camera current)
+    private string Stale(QuerySlot slot, Camera current)
     {
         var sample = SampleOf(slot);
-        return Consumer.Stale(in sample, current, _generation, _width, _height, _mask);
+        return Consumer.Stale(in sample, current, Guards.Generation, _pipeline.Width, _pipeline.Height, _pipeline.Mask);
     }
-    private Slot _retained;
-    // The packet slot is engine-owned until the query pipeline is extracted: the consumer gets a copy of the values it reads.
-    private RetainedSample SampleOf(Slot slot) =>
-        new RetainedSample(slot.token, slot.frame, slot.generation, slot.position, slot.rotation, slot.projection, slot.queryProjection, slot.invalidatedEntries, _words, _compactWords);
-    private ConsumeContext Context() => new ConsumeContext(EffectiveDebugVisible, _opticLive, Frozen, _disposed, _invalid, _host.Mode, _generation);
+    private QuerySlot _retained;
+    // The consumer gets a copy of the values it reads, never the pipeline's ring slot.
+    private RetainedSample SampleOf(QuerySlot slot) =>
+        new RetainedSample(slot.token, slot.frame, slot.generation, slot.position, slot.rotation, slot.projection, slot.queryProjection, Guards.Invalidated(slot.index), _pipeline.Words, _pipeline.CompactWords);
+    private ConsumeContext Context() => new ConsumeContext(EffectiveDebugVisible, _optic.Live, Frozen, _disposed, _invalid, _host.Mode, Guards.Generation);
     private Action<int> _traceLane;
     private void TraceRetainedLane(int index)
     {
-        if (TryPacketRaw(_retained, index, out int raw))
+        if (QuerySlot.TryPacketRaw(_retained, index, out int raw))
             TraceClassification(index, (byte)raw);
     }
     private static double MillisecondsSince(long start) => (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
@@ -741,18 +599,18 @@ internal sealed partial class VisibilityEngine : IDisposable
             _pc.Lights.CheckLightCamera(_camera);
             _pc.Lights.UpdateLightEligibility(now);
         }
-        if (_disposed || _settings.FlipDepthY.Value == _depthMapping)
+        if (_disposed || _settings.FlipDepthY.Value == _pipeline.DepthMapping)
             return;
         if (_host.EngineLive && DiagnosticAvailable)
-            ReportDiagnostic("SyncDepthMapping restore: flipY=" + _depthMapping + "->" + _settings.FlipDepthY.Value + " owned=" + Ledger.OwnedCount);
-        _depthMapping = _settings.FlipDepthY.Value;
+            ReportDiagnostic("SyncDepthMapping restore: flipY=" + _pipeline.DepthMapping + "->" + _settings.FlipDepthY.Value + " owned=" + Ledger.OwnedCount);
+        _pipeline.DepthMapping = _settings.FlipDepthY.Value;
         RestoreAll();
         DiscardPendingResults();
         Rejection = "depth Y mapping changed; awaiting fresh result";
     }
     private void OtherCamera(Camera c)
     {
-        if (PrepareOpticCamera(c))
+        if (_pipeline.PrepareOpticCamera(c))
             return;
         var metrics = Metrics;
         long inclusiveStart = metrics?.Begin() ?? 0;
@@ -764,7 +622,7 @@ internal sealed partial class VisibilityEngine : IDisposable
         if (!ReferenceEquals(_diagnosticRestoringCamera, c) && DiagnosticAvailable)
         {
             _diagnosticRestoringCamera = c;
-            ReportOtherCameraRestore(c, count);
+            _optic.ReportOtherCameraRestore(c, count);
         }
         try
         {
@@ -790,14 +648,14 @@ internal sealed partial class VisibilityEngine : IDisposable
                 ReportDiagnostic("Stale restore: reason=" + reason + " SourceTranslation=" + SourceTranslation + " SourceRotation=" + SourceRotation + " SourceProjectionDelta=" + SourceProjectionDelta +
                     " pixels current=" + _camera.pixelWidth + "x" + _camera.pixelHeight + " slot=" + _retained.diagnosticWidth + "x" + _retained.diagnosticHeight +
                     " mask current=0x" + _camera.cullingMask.ToString("X8") + " slot=0x" + _retained.diagnosticMask.ToString("X8") +
-                    " generation=" + _generation + "/" + _retained.generation + " owned=" + Ledger.OwnedCount);
+                    " generation=" + Guards.Generation + "/" + _retained.generation + " owned=" + Ledger.OwnedCount);
         }
         var consumer = Consumer;
         var ctx = Context();
-        bool opticHold = OpticHoldActive && !_retained.opticMerged;
+        bool opticHold = _optic.OpticHoldActive && !_retained.opticMerged;
         if (consumer.BeginRetained(reason, _retained.token, opticHold, in ctx, ref Rejection) != ResultConsumer.Outcome.Decode)
             return;
-        ValidateCoverageResult(_retained);
+        Guards.Validate(_retained.index, _retained.data);
         TraceFrameBegin(_retained);
         var sample = SampleOf(_retained);
         consumer.DecodeRetained(_retained.data, in sample, in ctx, _trace == null ? null : _traceLane ??= TraceRetainedLane);
@@ -849,7 +707,7 @@ internal sealed partial class VisibilityEngine : IDisposable
             OtherCamera(c);
             return;
         }
-        ObserveOpticLive();
+        _optic.ObserveOpticLive();
         Consumer.BeginGameplayCallback();
         try
         {
@@ -865,39 +723,14 @@ internal sealed partial class VisibilityEngine : IDisposable
                 return;
             }
             _diagnosticInactive = false;
-            SyncDecalPolicy();
+            _pipeline.SyncDecalPolicy();
             Consumer.SyncBehindSetting(EffectiveDebugVisible);
             // SSAA changes the shared native cycle for TAA/DLSS/FSR and render scale.
             // A new jitter position set restarts proof; a repeat-count change does not.
             // While the optic (own TAA, shared statics) is live the FPS policy is held.
-            if (!_opticLive && !RefreshConfirmationPolicy(JitterConfirmation.NativePhases(), JitterConfirmation.NativeCycleFrames(), JitterConfirmation.RequiredFor(_settings)))
+            if (!_optic.Live && !RefreshConfirmationPolicy(JitterConfirmation.NativePhases(), JitterConfirmation.NativeCycleFrames(), JitterConfirmation.RequiredFor(_settings)))
                 return;
-            Slot newest = null;
-            int floor = Math.Max(Consumer.LastConsumedToken, _retained == null ? -1 : _retained.token);
-            foreach (var s in _slots)
-                if (s != _retained && s.ready)
-                {
-                    if (s.generation != _generation || s.token <= floor)
-                    {
-                        metrics?.Add(RuntimeMetrics.Counter.ReadyRejected);
-                        s.ready = false;
-                        continue;
-                    }
-                    if (newest == null || s.token > newest.token)
-                        newest = s;
-                }
-            if (newest != null)
-            {
-                if (_retained != null)
-                    _retained.ready = false;
-                _retained = newest;
-                foreach (var s in _slots)
-                    if (s != _retained && s.ready)
-                    {
-                        metrics?.Add(RuntimeMetrics.Counter.ReadySuperseded);
-                        s.ready = false;
-                    }
-            }
+            _retained = _pipeline.TakeNewest(_retained, Consumer.LastConsumedToken, metrics);
             if (_retained == null)
             {
                 metrics?.Add(RuntimeMetrics.Counter.ConsumeAwaitingResult);
@@ -934,81 +767,14 @@ internal sealed partial class VisibilityEngine : IDisposable
             Consumer.RecordTransitions(beforeHides, beforeRestores);
         }
     }
-    private void Read(Slot slot, AsyncGPUReadbackRequest request)
-    {
-        var start = Stopwatch.GetTimestamp();
-        var metrics = Metrics;
-        bool metricMain = metrics?.CallbackThread() ?? false;
-        metrics?.Add(RuntimeMetrics.Counter.Completions);
-        try
-        {
-            if (_disposed || Frozen || slot.generation != _generation)
-            {
-                metrics?.Add(RuntimeMetrics.Counter.CompletionIgnored);
-                return;
-            }
-            if (request.hasError)
-            {
-                metrics?.Add(RuntimeMetrics.Counter.CompletionErrors);
-                ReadbackErrors++;
-                Rejection = "GPU readback";
-                _invalid = true;
-                ReleaseOpticResources();
-                RestoreAll();
-                return;
-            }
-            var data = request.GetData<uint>();
-            int count = _words;
-            if (data.Length != count || data[0] != _width || data[1] != _height || data[2] != 0 || data[3] != slot.token)
-            {
-                metrics?.Add(RuntimeMetrics.Counter.CompletionErrors);
-                ReadbackErrors++;
-                Rejection = "GPU source metadata";
-                _invalid = true;
-                ReleaseOpticResources();
-                RestoreAll();
-                return;
-            }
-            long copyStart = metrics?.Begin() ?? 0;
-            data.CopyTo(slot.data);
-            if (metrics != null)
-            {
-                metrics.Elapsed(RuntimeMetrics.Counter.CopyMs, copyStart);
-                metrics.Add(RuntimeMetrics.Counter.CopyCalls);
-                metrics.Add(RuntimeMetrics.Counter.CopyBytes, data.Length * 4L);
-                if (metricMain)
-                {
-                    slot.metricReadSession = metrics.Id;
-                    slot.metricReadFrame = Time.frameCount;
-                    metrics.Add(RuntimeMetrics.Counter.CompletionSourceAgeFrames, slot.metricReadFrame - slot.frame);
-                    metrics.Add(RuntimeMetrics.Counter.CompletionAgeSamples);
-                }
-                else
-                    metrics.Add(RuntimeMetrics.Counter.CompletionAgeUnknown);
-            }
-            slot.ready = true;
-        }
-        catch (Exception ex)
-        {
-            Fail(ex);
-        }
-        finally
-        {
-            slot.busy = false;
-            CallbackMs = (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
-            OverlayCallbackMs += CallbackMs;
-            metrics?.Duration(RuntimeMetrics.Counter.CallbackMs, CallbackMs);
-            metrics?.Add(RuntimeMetrics.Counter.CallbackCalls);
-        }
-    }
     private void PreRender(Camera c)
     {
         var metrics = Metrics;
-        if (c != null && c == _opticCamera)
+        if (c != null && c == _optic.OpticCamera)
         {
             try
             {
-                CaptureOpticView();
+                _pipeline.CaptureOpticView();
             }
             catch (Exception ex)
             {
@@ -1046,70 +812,23 @@ internal sealed partial class VisibilityEngine : IDisposable
             metrics?.Add(RuntimeMetrics.Counter.PrepareModeInactive);
             return;
         }
-        if (_lastQuery == Time.frameCount)
+        if (_pipeline.QueriedThisFrame)
         {
             metrics?.Add(RuntimeMetrics.Counter.PrepareDuplicateFrame);
             return;
         }
         _watch.Restart();
-        Slot slot = null;
         metrics?.CameraVisit(c, 2, Ledger.OwnedCount);
         try
         {
-            var coverage = Boxes.Coverage;
-            if (c.pixelWidth != _width || c.pixelHeight != _height || c.cullingMask != _mask || coverage.DetailMode > 0 && DetailDisplaySize() != coverage.DetailOutputSize)
-            {
-                if (DiagnosticAvailable)
-                {
-                    var display = coverage.DetailMode > 0 ? DetailDisplaySize() : coverage.DetailOutputSize;
-                    ReportDiagnostic("PreRender camera layout restore:" +
-                        (c.pixelWidth != _width ? " pixelWidth=" + _width + "->" + c.pixelWidth : "") +
-                        (c.pixelHeight != _height ? " pixelHeight=" + _height + "->" + c.pixelHeight : "") +
-                        (c.cullingMask != _mask ? " cullingMask=0x" + _mask.ToString("X8") + "->0x" + c.cullingMask.ToString("X8") : "") +
-                        (coverage.DetailMode > 0 && display != coverage.DetailOutputSize ? " DetailDisplaySize=" + coverage.DetailOutputSize + "->" + display : "") + " owned=" + Ledger.OwnedCount);
-                }
-                _invalid = true;
-                Rejection = "camera layout";
-                ReleaseOpticResources();
-                RestoreAll();
+            if (!_pipeline.BeginSubmit(c))
                 return;
-            }
-            SyncDecalPolicy();
-            _lastQuery = Time.frameCount;
             Audit.Audit();
-            FlushBounds();
-            _timing?.Drain();
-            foreach (var s in _slots)
-                if (!s.busy && !s.ready)
-                {
-                    slot = s;
-                    break;
-                }
-            if (slot == null)
-            {
-                BusyDrops++;
-                _renderCommands?.Clear();
-                return;
-            }
-            PrepareQuerySlot(slot);
-            slot.diagnosticWidth = _width;
-            slot.diagnosticHeight = _height;
-            slot.diagnosticMask = _mask;
-            Record(slot);
-            slot.busy = true;
-            Submitted++;
-            metrics?.Add(RuntimeMetrics.Counter.Submissions);
-            _lastSubmissionFrame = Time.frameCount;
-            Metrics?.Add(RuntimeMetrics.Counter.FullQuerySubmissions);
+            _pipeline.CompleteSubmit();
         }
         catch (Exception ex)
         {
-            _renderCommands?.Clear();
-            if (slot != null)
-            {
-                slot.busy = false;
-                slot.ready = false;
-            }
+            _pipeline.ClearCommands();
             Fail(ex);
         }
         finally
@@ -1120,116 +839,35 @@ internal sealed partial class VisibilityEngine : IDisposable
             metrics?.Add(RuntimeMetrics.Counter.PrepareCalls);
         }
     }
-    private void Record(Slot slot)
-    {
-        RecordQueryCommands(slot, new RenderTargetIdentifier(BuiltinRenderTextureType.ResolvedDepth));
-    }
-    private void RecordQueryCommands(Slot slot, RenderTargetIdentifier sourceDepth)
-    {
-        var cb = _renderCommands;
-        cb.Clear();
-        if (_timing != null)
-        {
-            Marshal.WriteInt32(slot.packet, slot.token);
-            cb.IssuePluginEventAndData(_timing.Callback, 0, slot.packet);
-        }
-        cb.SetComputeIntParam(_shader, ReversedId, SystemInfo.usesReversedZBuffer ? 1 : 0);
-        cb.SetComputeIntParam(_shader, SourceTokenId, slot.token);
-        // One bind covers the level-0 copy and the query kernel's FullDepth reads.
-        BindNearIgnore(cb, slot, false);
-        int level0Kernel = _copyKernel;
-        int kernel = _queryKernel;
-        // The mask is drawn before the level-0 copy and read by it and by the query's full-depth refinements.
-        BindActorMask(cb, level0Kernel, kernel);
-        Metrics?.Add(RuntimeMetrics.Counter.SnapshotBuilds);
-        cb.BeginSample("FuckThisCulling.HiZ");
-        for (int i = 0; i < _levels.Count; i++)
-        {
-            int k = i == 0 ? level0Kernel : _reduceKernel;
-            var dst = _levels[i];
-            _sourceSize[0] = i == 0 ? _width : _levels[i - 1].width;
-            _sourceSize[1] = i == 0 ? _height : _levels[i - 1].height;
-            _destSize[0] = dst.width;
-            _destSize[1] = dst.height;
-            cb.SetComputeIntParams(_shader, SourceSizeId, _sourceSize);
-            cb.SetComputeIntParams(_shader, DestinationSizeId, _destSize);
-            cb.SetComputeIntParam(_shader, RecordSourceId, i == 0 ? 1 : 0);
-            cb.SetComputeBufferParam(_shader, k, DepthInfoId, _info);
-            cb.SetComputeTextureParam(_shader, k, SourceId, i == 0 ? sourceDepth : new RenderTargetIdentifier(_levels[i - 1]));
-            cb.SetComputeTextureParam(_shader, k, DestinationId, dst);
-            cb.DispatchCompute(_shader, k, (dst.width + 7) / 8, (dst.height + 7) / 8, 1);
-        }
-        cb.EndSample("FuckThisCulling.HiZ");
-        if (_timing != null)
-            cb.IssuePluginEventAndData(_timing.Callback, 1, slot.packet);
-        cb.BeginSample("FuckThisCulling.Query");
-        _fullSize[0] = _width;
-        _fullSize[1] = _height;
-        cb.SetComputeIntParams(_shader, FullSizeId, _fullSize);
-        cb.SetComputeIntParam(_shader, BoxCountId, slot.sourceBoxCount);
-        cb.SetComputeIntParam(_shader, LevelCountId, _levels.Count);
-        cb.SetComputeIntParam(_shader, TopOriginId, slot.flipY ? 1 : 0);
-        cb.SetComputeMatrixParam(_shader, VpId, slot.sourceQueryVP);
-        cb.SetComputeVectorParam(_shader, CameraPositionId, slot.position);
-        cb.SetComputeFloatParam(_shader, NearPlaneId, slot.sourceNear);
-        cb.SetComputeFloatParam(_shader, DepthBiasId, slot.sourceBias);
-        var coverage = Boxes.Coverage;
-        cb.SetComputeFloatParam(_shader, DepthBiasMaxMetresId, coverage.DepthBiasMaxMetres);
-        cb.SetComputeVectorParam(_shader, DepthProjectionId, slot.sourceDepthProjection);
-        cb.SetComputeMatrixParam(_shader, RasterVpId, slot.sourceRasterVP);
-        cb.SetComputeIntParam(_shader, DetailModeId, coverage.DetailMode);
-        cb.SetComputeVectorParam(_shader, DetailOutputSizeId, new Vector4(coverage.DetailOutputSize.x, coverage.DetailOutputSize.y, 0, 0));
-        cb.SetComputeFloatParam(_shader, DetailMinDistanceId, coverage.DetailDistance);
-        cb.SetComputeFloatParam(_shader, DetailMaxDiameterId, coverage.DetailDiameter);
-        cb.SetComputeFloatParam(_shader, DetailMaxVisibleAreaId, coverage.DetailVisibleArea);
-        cb.SetComputeFloatParam(_shader, DetailBoundsScaleId, coverage.BoxScale);
-        cb.SetComputeFloatParam(_shader, DetailBoundsPaddingId, coverage.BoxPadding);
-        cb.SetComputeFloatParam(_shader, DetailStaticBoundsPaddingId, coverage.StaticBoxPadding);
-        BindDecalPolicy(cb, false);
-        BindNearZone(cb, slot, false);
-        BindBehind(cb, slot, false);
-        cb.SetComputeTextureParam(_shader, kernel, FullDepthId, sourceDepth);
-        cb.SetComputeFloatParam(_shader, SmallCullDistanceId, coverage.SmallDistanceEnabled ? coverage.SmallDistance : 0);
-        cb.SetComputeBufferParam(_shader, kernel, BoxesId, _bounds);
-        cb.SetComputeBufferParam(_shader, kernel, DepthInfoId, _info);
-        cb.SetComputeBufferParam(_shader, kernel, CompactId, slot.buffer);
-        BindBoxAxes(cb, kernel);
-        for (int i = 0; i < 13; i++)
-            cb.SetComputeTextureParam(_shader, kernel, HizIds[i], _levels[Math.Min(i, _levels.Count - 1)]);
-        FlushHeldMask(cb);
-        HeldMask.Bind(cb, _shader, kernel);
-        // TestCompact runs one box per thread (four adjacent threads build one packed word); MergeOptic keeps one thread per packed word.
-        int packedWords = (slot.sourceBoxCount + 3) / 4;
-        cb.DispatchCompute(_shader, kernel, (packedWords * 4 + 63) / 64, 1, 1);
-        int groups = (packedWords + 63) / 64;
-        RecordOpticMerge(slot, groups);
-        cb.SetComputeIntParam(_shader, PackedWordCountId, _compactWords - 4);
-        cb.SetComputeIntParam(_shader, DirtyMaskOffsetId, _compactWords);
-        cb.SetComputeBufferParam(_shader, _changeKernel, CompactId, slot.buffer);
-        cb.SetComputeBufferParam(_shader, _changeKernel, PreviousVisibilityId, _previousVisibility);
-        cb.DispatchCompute(_shader, _changeKernel, _dirtyMaskWords, 1, 1);
-        cb.EndSample("FuckThisCulling.Query");
-        if (_timing != null)
-            cb.IssuePluginEventAndData(_timing.Callback, 2, slot.packet);
-        cb.RequestAsyncReadback(slot.buffer, _words * 4, 0, slot.callback);
-    }
     private void PostRender(Camera c)
     {
         if (!_disposed && !_invalid && c == _camera && !Frozen)
         {
             Metrics?.CameraVisit(c, 3, Ledger.OwnedCount);
-            _renderCommands?.Clear();
+            _pipeline.ClearCommands();
         }
     }
     private void Fail(Exception ex)
     {
         _invalid = true;
         Rejection = "failure";
-        ReleaseOpticResources();
+        _optic.ReleaseOpticResources();
         RestoreAll();
         Log.Error("HiZ failed open: " + ex);
         _host.ReportFailure("HiZ failed open: " + ex.Message);
     }
+    // The failed-open marker the query pipeline's layout check and readback errors set; Fail adds the restore and the report.
+    private void Reject(string reason)
+    {
+        _invalid = true;
+        Rejection = reason;
+    }
+    private void RecordCallback(double milliseconds)
+    {
+        CallbackMs = milliseconds;
+        OverlayCallbackMs += CallbackMs;
+    }
+    private void ReportOwnedDiagnostic(string message) => ReportDiagnostic(message + " owned=" + Ledger.OwnedCount);
     public void Dispose()
     {
         EndAuditPopulation("engine-disposed");
@@ -1247,48 +885,13 @@ internal sealed partial class VisibilityEngine : IDisposable
             Camera.onPreCull -= PreCull;
             Camera.onPreRender -= PreRender;
             Camera.onPostRender -= PostRender;
-            if (_renderCommands != null && _camera != null)
-                _camera.RemoveCommandBuffer(CameraEvent.BeforeReflections, _renderCommands);
+            _pipeline.DetachCameraCommands();
         }
-        _renderCommands?.Clear();
-        if (_opticCommands != null && _opticCamera != null)
-            _opticCamera.RemoveCommandBuffer(CameraEvent.BeforeReflections, _opticCommands);
+        _pipeline.ClearCommands();
+        _optic.DetachOpticCommands();
         // Only mode/scene teardown blocks; no steady-state waits or readbacks of images.
-        if (_slots.Any(s => s != null && s.busy))
-            AsyncGPUReadback.WaitAllRequests();
-        ReleaseOpticResources();
-        _opticCamera = null;
-        _opticManager = null;
-        _renderCommands?.Release();
-        _renderCommands = null;
-        _timing?.Dispose();
-        _timing = null;
-        foreach (var slot in _slots)
-            if (slot != null)
-            {
-                slot.buffer?.Release();
-                slot.buffer = null;
-                if (slot.packet != IntPtr.Zero)
-                {
-                    Marshal.FreeHGlobal(slot.packet);
-                    slot.packet = IntPtr.Zero;
-                }
-            }
-        _bounds?.Release();
-        _bounds = null;
-        _info?.Release();
-        _info = null;
-        _axesBounds?.Release();
-        _axesBounds = null;
-        HeldMask.Release();
-        _previousVisibility?.Release();
-        _previousVisibility = null;
-        ReleaseActorMask();
-        foreach (var rt in _levels)
-        {
-            rt.Release();
-            UnityEngine.Object.Destroy(rt);
-        }
-        _levels.Clear();
+        _pipeline.WaitBusyReadbacks();
+        _optic.Dispose();
+        _pipeline.Release();
     }
 }

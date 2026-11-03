@@ -5,7 +5,7 @@ const string root="@@REPO@@";
 const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
 @@FIXTURE_KIT@@
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
-var a=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));var et=a.GetType("FuckThisCulling.Engine.VisibilityEngine",true);var slotType=et.GetNestedType("Slot",BindingFlags.NonPublic);var modPaths=a.GetType("FuckThisCulling.ModPaths",true);
+var a=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));var modPaths=a.GetType("FuckThisCulling.ModPaths",true);
 int checks=0;void Check(bool okay,string why){checks++;if(!okay)throw new Exception("Classification actions fixture: "+why);}
 var objects=new List<GameObject>();
 GameObject Cube(string name){var go=GameObject.CreatePrimitive(PrimitiveType.Cube);go.name=name;objects.Add(go);return go;}
@@ -32,7 +32,7 @@ KitCall(KitConsumer(engine),"EnsureClassificationCache");var cache=KitGet(engine
 int token=0;
 void Packet(byte state,bool retained=false)
 {
-    if(!retained){var s=KitNew(engine,"Slot");KitSet(s,"token",++token);KitSet(s,"data",new uint[]{0,0,0,0,state,0});KitSet(s,"queryProjection",Matrix4x4.identity);KitCall(engine,"SnapshotCoverage",s);KitSet(engine,"_retained",s);}
+    if(!retained){var s=KitNewQuerySlot(engine);KitSet(s,"token",++token);KitSet(s,"data",new uint[]{0,0,0,0,state,0});KitSet(s,"queryProjection",Matrix4x4.identity);KitSnapshotCoverage(engine,s);KitSet(engine,"_retained",s);}
     KitNewFrame(engine);KitCall(engine,"ConsumeRetained","");
 }
 void Phases()
@@ -74,14 +74,14 @@ try
             bool AllSeededOwned(bool expected)=>Enumerable.Range(0,seededCount).All(lane=>KitOwned(resetEngine,lane)==expected);
             Check(AllSeededOwned(true)&&seededRenderers.All(Hidden),"production startup seeding owns actual hidden flags, shadows="+keepShadows);
             for(int index=0;index<seededCount;index++)Held(resetEngine,index,true,"startup seeded lane "+index+" shadows="+keepShadows);
-            KitSet(resetEngine,"_compactWords",6);long cutoverWrites=(long)KitGet(resetEngine,"StateWrites");
+            KitSet(KitPipeline(resetEngine),"_compactWords",6);long cutoverWrites=(long)KitGet(resetEngine,"StateWrites");
             // Packet-generation discard (decal policy edit, camera/ownership rebuild): the same production trigger the removed cadence cutover used.
             KitCall(resetEngine,"DiscardPacketGeneration",true);
             Check((bool)KitGet(KitConfirmation(resetEngine),"_classificationInvalid")&&AllSeededOwned(true)&&(long)KitGet(resetEngine,"StateWrites")==cutoverWrites,"packet-generation discard invalidates classification without restoring startup ownership");
             void ResetPacket(byte raw)
             {
-                var resetSlot=KitNew(resetEngine,"Slot");KitSet(resetSlot,"token",++token);KitSet(resetSlot,"data",new uint[]{0,0,0,0,(uint)raw*0x01010101u,raw});KitSet(resetSlot,"queryProjection",Matrix4x4.identity);
-                KitCall(resetEngine,"SnapshotCoverage",resetSlot);KitSet(resetEngine,"_retained",resetSlot);KitNewFrame(resetEngine);KitCall(resetEngine,"ConsumeRetained","");
+                var resetSlot=KitNewQuerySlot(resetEngine);KitSet(resetSlot,"token",++token);KitSet(resetSlot,"data",new uint[]{0,0,0,0,(uint)raw*0x01010101u,raw});KitSet(resetSlot,"queryProjection",Matrix4x4.identity);
+                KitSnapshotCoverage(resetEngine,resetSlot);KitSet(resetEngine,"_retained",resetSlot);KitNewFrame(resetEngine);KitCall(resetEngine,"ConsumeRetained","");
             }
             ResetPacket(firstState);
             Check((long)KitGet(resetEngine,"ClassificationResets")==1&&!(bool)KitGet(KitConfirmation(resetEngine),"_classificationInvalid")&&(int)resetCache.GetType().GetProperty("LastForcedWords",flags).GetValue(resetCache,null)==0,"first packet uses production ConsumeData classification reset, not forced lane repair");
@@ -123,7 +123,7 @@ try
     Check(!r.forceRenderingOff&&(double)KitGet(engine,"RestoreMs")>0,"debug restoration is recorded as restore time");Phases();KitSet(KitHostOf(engine),"DebugVisible",false);
     Packet(1);KitCall(KitConsumer(engine),"ClearPhases");Packet(1,true);
     Check((double)KitGet(engine,"PackedScanMs")==0&&(double)KitGet(engine,"ClassificationMs")==0,"retained-token application reports no fictitious scan or classification phase");Phases();
-    var slot=KitGet(engine,"_retained");KitSet(slot,"token",++token);KitCall(engine,"SnapshotCoverage",slot);KitSet(KitConsumer(engine),"_expiryFrame",-1);KitCall(engine,"ConsumeRetained","age");
+    var slot=KitGet(engine,"_retained");KitSet(slot,"token",++token);KitSnapshotCoverage(engine,slot);KitSet(KitConsumer(engine),"_expiryFrame",-1);KitCall(engine,"ConsumeRetained","age");
     Check((double)KitGet(engine,"RestoreMs")>0&&!KitOwned(engine,0),"expiry restoration survives phase reset and is attributed to restore");Phases();
     Packet(1);KitCall(engine,"ConsumeRetained","generation");Check((double)KitGet(engine,"RestoreMs")>0,"structural fault restoration is timed");Phases();
     string result="CLASSIFICATION_ACTIONS_CPU_PASS checks="+checks+"; startup N1-to-N3 classification reset: first visible/uncertain reveal, first outside/occluded ownership, following visible reveal, repeated-visible no writes, full word/partial tail and native flag/shadow restoration; held-mask desired proof/owned hold/visible clear and dirty-word bounds (GPU upload/reset not exercised); startup reapply, owned frustum-only changes, forced outside metadata, outside new-hide refusal, fresh proof, visible/uncertain actions and phase attribution including debug/expiry/fault/cached token. Native renderer flags tested; CPU full-scan only, no frame/GPU claim.";

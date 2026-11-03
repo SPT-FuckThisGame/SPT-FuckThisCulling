@@ -16,7 +16,7 @@ var data=new uint[4+n/4];for(int i=4;i<data.Length;i++)data[i]=0x01010101u;
 int token=0;
 void Consume(bool fresh=true,bool frame=true)
 {
-    var slot=KitNew(engine,"Slot");KitSet(slot,"token",fresh?++token:token);KitSet(slot,"queryProjection",Matrix4x4.identity);KitSet(engine,"_retained",slot);if(frame)KitNewFrame(engine);KitConsume(engine,data,false);
+    var slot=KitNewQuerySlot(engine);KitSet(slot,"token",fresh?++token:token);KitSet(slot,"queryProjection",Matrix4x4.identity);KitSet(engine,"_retained",slot);if(frame)KitNewFrame(engine);KitConsume(engine,data,false);
 }
 try
 {

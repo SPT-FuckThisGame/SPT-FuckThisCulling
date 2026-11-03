@@ -67,7 +67,7 @@ try
     var cameraObject=new GameObject("HiZ detail display pixel fixture");objects.Add(cameraObject);var camera=cameraObject.AddComponent<Camera>();camera.enabled=false;KitSet(engine,"_camera",camera);
     int width=Screen.width,height=Screen.height;if(width<=0||height<=0)throw new Exception("A display size is required for scaling fixture");
     full=new RenderTexture(width,height,0);scaled=new RenderTexture(Math.Max(1,width*2/3),Math.Max(1,height*2/3),0);
-    camera.targetTexture=full;var native=(Vector2)KitCall(engine,"DetailDisplaySize");camera.targetTexture=scaled;var dlss=(Vector2)KitCall(engine,"DetailDisplaySize");
+    camera.targetTexture=full;var native=(Vector2)KitCall(KitDetailPixels(engine),"DetailDisplaySize");camera.targetTexture=scaled;var dlss=(Vector2)KitCall(KitDetailPixels(engine),"DetailDisplaySize");
     Check(native==new Vector2(width,height)&&dlss==native,"display-pixel threshold identical for native/TAA and two-thirds internal/DLSS source sizes");
     camera.targetTexture=null;
     string result="DETAIL_POLICY_CPU_PASS checks="+checks+"; inherited/static padding tag and extent compatibility, cached padding reconstruction and display-pixel scaling. No GPU, native client visibility or performance acceptance.";

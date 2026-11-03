@@ -52,7 +52,7 @@ internal sealed partial class VisibilityEngine
         };
         return "Churn trace armed for " + _trace.target + " consumed queries";
     }
-    private void TraceFrameBegin(Slot slot)
+    private void TraceFrameBegin(QuerySlot slot)
     {
         var t = _trace;
         if (t == null || t.Complete)
@@ -105,7 +105,7 @@ internal sealed partial class VisibilityEngine
                 rendererId = rendererId,
                 incarnation = incarnation,
                 version = Registry.Version(index),
-                testedVersion = Registry.IsDynamic(index) && _retained.entryVersions != null && (!_retained.coverageRecorded || _retained.versionSnapshotValid) ? _retained.entryVersions[index] : 0
+                testedVersion = Registry.IsDynamic(index) && Guards.Versions(_retained.index) != null && (!Guards.IsRecorded(_retained.index) || Guards.VersionsValid(_retained.index)) ? Guards.Versions(_retained.index)[index] : 0
             };
         else
             t.dropped++;

@@ -10,10 +10,10 @@ int checks=0;void Check(bool okay,string message){checks++;if(!okay)throw new Ex
 var settings=KitSettings(assembly,("KeepShadows",true),("DisableHiddenLodGroups",false));
 var host=KitHost(assembly,null,0);var engine=KitEngine(assembly,3,settings,host,null);
 // The kit initializes the full registry; restore the minimal uninitialized state this fixture always ran with.
-KitSet(engine,"_pc",null);KitSet(KitConsumer(engine),"_gate",null);KitSet(engine,"_mask",0);KitSet(KitRegistry(engine),"_open",false);
-var slots=(Array)KitGet(engine,"_slots");
-var source=KitNew(engine,"Slot");KitSet(source,"frame",Time.frameCount);KitSet(source,"token",123);KitSet(source,"generation",1);KitSet(source,"ready",true);slots.SetValue(source,0);
-var pending=KitNew(engine,"Slot");KitSet(pending,"generation",1);KitSet(pending,"busy",true);slots.SetValue(pending,1);
+KitSet(engine,"_pc",null);KitSet(KitConsumer(engine),"_gate",null);KitSet(KitPipeline(engine),"_mask",0);KitSet(KitRegistry(engine),"_open",false);
+var slots=(Array)KitGet(KitPipeline(engine),"_slots");
+var source=KitNewQuerySlot(engine);KitSet(source,"frame",Time.frameCount);KitSet(source,"token",123);KitSet(source,"generation",1);KitSet(source,"ready",true);slots.SetValue(source,0);
+var pending=KitNewQuerySlot(engine);KitSet(pending,"generation",1);KitSet(pending,"busy",true);slots.SetValue(pending,1);
 var go=new GameObject("FuckThisCulling freeze fixture renderer");var renderer=go.AddComponent<MeshRenderer>();renderer.shadowCastingMode=UnityEngine.Rendering.ShadowCastingMode.On;
 KitInjectEntry(engine,renderer,1);
 var cameraObject=new GameObject("FuckThisCulling freeze fixture camera");var camera=cameraObject.AddComponent<Camera>();camera.enabled=false;KitSet(engine,"_camera",camera);
@@ -28,14 +28,14 @@ try
     Check(!(bool)KitGet(source,"ready")&&KitGet(engine,"_retained")==null,"ready results discarded");Check((bool)KitGet(pending,"busy"),"pending slot retained");
     camera.transform.position=new Vector3(100,0,0);camera.transform.rotation=Quaternion.Euler(0,180,0);
     KitCall(engine,"PreCull",camera);KitCall(engine,"PreCull",other);KitCall(engine,"PreRender",camera);KitCall(engine,"PostRender",camera);
-    Check(KitStat(engine,"Submitted")==0&&KitStat(engine,"Accepted")==0&&KitStat(engine,"Rejected")==0,"no queries, consume or stale checks");
+    Check(KitStat(KitPipeline(engine),"Submitted")==0&&KitStat(engine,"Accepted")==0&&KitStat(engine,"Rejected")==0,"no queries, consume or stale checks");
     Check(KitStat(engine,"OtherRestorations")==0&&KitOwned(engine,0),"no thaw for another camera");Check(KitStat(engine,"StateWrites")==writes,"pose changes preserve flags");
     Check(KitTimingMs(engine,"HiZMs")==0,"frozen GPU work inactive");
-    KitCall(engine,"Read",pending,new UnityEngine.Rendering.AsyncGPUReadbackRequest());
-    Check(!(bool)KitGet(pending,"busy")&&!(bool)KitGet(pending,"ready"),"late callback retired without publication");Check(KitStat(engine,"ReadbackErrors")==0,"discarded callback is not inspected");
+    KitReadback(engine,pending,new UnityEngine.Rendering.AsyncGPUReadbackRequest());
+    Check(!(bool)KitGet(pending,"busy")&&!(bool)KitGet(pending,"ready"),"late callback retired without publication");Check(KitStat(KitPipeline(engine),"ReadbackErrors")==0,"discarded callback is not inspected");
     KitCall(engine,"ToggleFreeze");Check(!Frozen(engine)&&KitOwned(engine,0),"resume retains visibility until a fresh result");Check(renderer.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly,"resume does not rewrite held shadow mode");
     Check(KitGet(engine,"_retained")==null&&(int)KitGet(KitConsumer(engine),"_lastConsumed")==-1,"fresh result required");
-    KitSet(pending,"busy",true);KitCall(engine,"Read",pending,new UnityEngine.Rendering.AsyncGPUReadbackRequest());Check(!(bool)KitGet(pending,"ready")&&KitStat(engine,"ReadbackErrors")==0,"pre-freeze callback ignored after resume");
+    KitSet(pending,"busy",true);KitReadback(engine,pending,new UnityEngine.Rendering.AsyncGPUReadbackRequest());Check(!(bool)KitGet(pending,"ready")&&KitStat(KitPipeline(engine),"ReadbackErrors")==0,"pre-freeze callback ignored after resume");
     Apply();KitCall(engine,"ToggleFreeze");KitRestoreAll(engine);Check(!Frozen(engine)&&!KitOwned(engine,0),"full restore exits freeze");
     Apply();KitCall(engine,"ToggleFreeze");KitDispose(engine);Check(!Frozen(engine)&&!KitOwned(engine,0),"teardown exits freeze");Check(renderer.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.On&&!renderer.forceRenderingOff,"teardown preserves flags");
     var result="FREEZE_FIXTURE_PASS checks="+checks+"; held flags across motion/cameras, no reevaluation, late callback retirement, fresh resume and full teardown restoration. CPU-only; live hotkey untested.";

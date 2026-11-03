@@ -4,14 +4,14 @@ const string root="@@REPO@@";
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
 var engineType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
-var slotType=engineType.GetNestedType("Slot",BindingFlags.NonPublic);
+var slotType=KitQuerySlotType(assembly);
 int checks=0;void Check(bool value,string message){checks++;if(!value)throw new Exception("Offscreen behind fixture: "+message);}
 // Entries not overridden take their real defaults; this fixture formerly left them null, so pin the ones the CPU paths read through a null fallback.
 var settings=KitSettings(assembly,("KeepShadows",true),("StableQueries",1),("CoverJitterCycle",false),("HideBudget",8),("MaxExternalStatusChecksPerFrame",2),("MaxAge",6),("StartupHideWarmupSeconds",0f),("StartupMaxNewHidesPerFrame",3),("OffscreenBehindHides",false),("OffscreenBehindHidesPerFrame",2),("DisableHiddenLodGroups",false),("DecalVisibleSharePercent",0f),("PreservedShadowMinDiameter",0f));
 var host=KitHost(assembly,null,0);var engine=KitEngine(assembly,4,settings,host,null);
 var behindSetting=KitGet(settings,"OffscreenBehindHides");var perFrame=KitGet(settings,"OffscreenBehindHidesPerFrame");
 // The kit initializes the full registry; restore the minimal uninitialized state this fixture always ran with.
-KitSet(engine,"_pc",null);KitSet(KitConsumer(engine),"_gate",null);KitSet(engine,"_mask",0);KitSet(KitRegistry(engine),"_open",false);KitSet(KitConfirmation(engine),"_admissionToken",-1);KitSet(engine,"_slots",Array.CreateInstance(slotType,0));
+KitSet(engine,"_pc",null);KitSet(KitConsumer(engine),"_gate",null);KitSet(KitPipeline(engine),"_mask",0);KitSet(KitRegistry(engine),"_open",false);KitSet(KitConfirmation(engine),"_admissionToken",-1);KitSet(KitPipeline(engine),"_slots",Array.CreateInstance(slotType,0));
 var cache=KitGet(engine,"_deltaCache");
 var objects=new List<GameObject>();var renderers=new List<MeshRenderer>();var data=new uint[5];
 bool Owned(int index)=>KitOwned(engine,index);
@@ -26,7 +26,7 @@ uint Far(int reason)=>(uint)(3|(reason<<2));
 const uint Margin=3|(12<<2),Hold=3|(56<<2);
 uint Word(params uint[] lanes){uint word=0;for(int i=0;i<lanes.Length;i++)word|=(lanes[i]&255u)<<(i*8);return word;}
 void Consume(uint packed){NewFrame();data[4]=packed;KitConsume(engine,data,false);}
-void Reset(){KitRestoreAll(engine);KitCall(KitConfirmation(engine),"ResetClassification");KitSet(engine,"_retained",null);KitSet(KitConsumer(engine),"_holdNewOcclusion",false);KitSet(engine,"_opticLive",false);NewFrame();foreach(var renderer in renderers)renderer.enabled=true;}
+void Reset(){KitRestoreAll(engine);KitCall(KitConfirmation(engine),"ResetClassification");KitSet(engine,"_retained",null);KitSet(KitConsumer(engine),"_holdNewOcclusion",false);KitSet(KitOptic(engine),"_opticLive",false);NewFrame();foreach(var renderer in renderers)renderer.enabled=true;}
 try
 {
     for(int i=0;i<4;i++)
@@ -79,9 +79,9 @@ try
     KitSet(perFrame,"_typedValue",8);Reset();
     KitSet(KitConsumer(engine),"_holdNewOcclusion",true);Consume(Word(Far(48),Far(49),Far(50),Far(51)));
     Check(QueuedCount()==4&&HiddenCount()==0,"hold-new-occlusion queues but never applies");
-    KitSet(KitConsumer(engine),"_holdNewOcclusion",false);KitSet(engine,"_opticLive",true);Consume(Word(Far(48),Far(49),Far(50),Far(51)));
+    KitSet(KitConsumer(engine),"_holdNewOcclusion",false);KitSet(KitOptic(engine),"_opticLive",true);Consume(Word(Far(48),Far(49),Far(50),Far(51)));
     Check(QueuedCount()==4&&HiddenCount()==0,"live optic never applies new behind hides");
-    KitSet(engine,"_opticLive",false);Consume(Word(Far(48),Far(49),Far(50),Far(51)));
+    KitSet(KitOptic(engine),"_opticLive",false);Consume(Word(Far(48),Far(49),Far(50),Far(51)));
     Check(QueuedCount()==0&&HiddenCount()==4,"releasing the holds applies the queue");
 
     // Externally disabled renderers are not touched (ordinary Hide refusal); owned entries are never queued.

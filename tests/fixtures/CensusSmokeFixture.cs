@@ -10,7 +10,7 @@ var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.
 var settingsType=assembly.GetType("FuckThisCulling.PluginSettings",true);var hostType=assembly.GetType("FuckThisCulling.Engine.IEngineHost",true);
 var engineType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
 var gateType=assembly.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate",true);
-var slotType=engineType.GetNestedType("Slot",BindingFlags.NonPublic);
+var slotType=KitQuerySlotType(assembly);
 int checks=0;
 void Check(bool okay,string why){checks++;if(!okay)throw new Exception("Census smoke fixture: "+why);}
 // A registered slot built from the renderer's real facts (owners, kind, parent, bounds), indexed by renderer: what the census scratch entry used to provide, now through the registry.
@@ -230,14 +230,14 @@ try
     var handoffOutcomes=(System.Collections.IDictionary)KitGet(gate,"_handoffOutcomes");
     handoffOutcomes.Add(renderers[0],"claimed");
     {var table=KitCandidates(engine);while(KitConfirmationClock(engine)<5)KitCall(table,"AdvanceConfirmationClock");KitCall(table,"EnqueueWaiting",0,(int)(12-KitConfirmationClock(engine)));KitCall(table,"SetCensusProofStartFrame",0,Time.frameCount);}
-    var query=KitNew(engine,"Slot");const int token=73;
+    var query=KitNewQuerySlot(engine);const int token=73;
     KitSet(query,"token",token);KitSet(query,"frame",Time.frameCount);KitSet(query,"position",camera.transform.position);KitSet(query,"rotation",camera.transform.rotation);
-    KitSet(query,"queryProjection",camera.projectionMatrix);KitSet(query,"entryVersions",Enumerable.Repeat(1,EntryCount()).ToArray());
-    KitSet(query,"coverageRecorded",true);
+    KitSet(query,"queryProjection",camera.projectionMatrix);KitSetPacketVersions(engine,query,Enumerable.Repeat(1,EntryCount()).ToArray());
+    KitSetPacketCoverageRecorded(engine,query,true);
     // Synthetic packed lanes, not GPU evidence. The actual matrix helper captures the real camera projection.
     var packet=new uint[4+(EntryCount()+3)/4];packet[4]=0x03020100u;packet[5]=0x00030201u;KitSet(query,"data",packet);
     KitCall(engine,"CensusQueryMatrix",query,camera.worldToCameraMatrix);
-    var slots=Array.CreateInstance(slotType,3);slots.SetValue(query,0);KitSet(engine,"_slots",slots);KitSet(engine,"_retained",query);
+    var slots=Array.CreateInstance(slotType,3);slots.SetValue(query,0);KitSet(KitPipeline(engine),"_slots",slots);KitSet(engine,"_retained",query);
     KitSet(KitConfirmation(engine),"_admissionToken",token);KitSet(engine,"<Frozen>k__BackingField",true);KitSet(engine,"<FrozenToken>k__BackingField",token);KitSet(engine,"<FrozenFrame>k__BackingField",Time.frameCount);
     // Snapshot every existing scene renderer as well as all ten fixture renderers.
     var before=Resources.FindObjectsOfTypeAll<Renderer>().Where(r=>r!=null&&r.gameObject.scene.IsValid()&&r.gameObject.scene.isLoaded)

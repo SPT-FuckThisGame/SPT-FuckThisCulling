@@ -123,7 +123,7 @@ void BaseAgeLodGroups(object engine)
 }
 // END FROZEN: aac2d6a baseline
 // ---------------------------------------------------------------------------------------------------------------------------------------
-void CurrentStore(object engine,object packet,int index)=>((Array)KitGet(engine,"_slots")).SetValue(packet,index);
+void CurrentStore(object engine,object packet,int index)=>((Array)KitGet(KitPipeline(engine),"_slots")).SetValue(packet,index);
 // Current-world counterparts of BaseRegisterStatic/BaseAgeLodGroups through the generic primitives (no kit accessor exists for either). The pre-ready append is the
 // registry being closed (RendererRegistry.IsOpen false): AddCandidate stages the record; IndexStaged is the renderer-index step StartupPreparation performs.
 int CurrentRegisterStatic(object engine,MeshRenderer renderer)
@@ -154,7 +154,7 @@ long CurrentStat(object engine,string name)=>name=="DisabledLodApplies"?Convert.
 void CurrentLayout(object engine,int capacity)
 {
     int compact=4+(capacity+3)/4,dirty=((compact-4)+31)/32;
-    KitSet(engine,"_compactWords",compact);KitSet(engine,"_dirtyMaskWords",dirty);KitSet(engine,"_words",compact+1+dirty);KitSet(KitConsumer(engine),"_lastDecodedToken",-1);
+    KitSet(KitPipeline(engine),"_compactWords",compact);KitSet(KitPipeline(engine),"_dirtyMaskWords",dirty);KitSet(KitPipeline(engine),"_words",compact+1+dirty);KitSet(KitConsumer(engine),"_lastDecodedToken",-1);
 }
 string Sha(byte[] bytes){using(var hash=System.Security.Cryptography.SHA256.Create())return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();}
 // The ConfigFile behind a current-world settings object: every entry knows its file (the file also holds entries PluginSettings keeps as locals).

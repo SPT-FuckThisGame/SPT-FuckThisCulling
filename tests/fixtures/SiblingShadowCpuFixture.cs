@@ -25,7 +25,7 @@ object Engine(bool preserve,float threshold,int mask=-1)
 {
     // The kit binds real settings; DisableHiddenLodGroups is pinned off because this fixture formerly left it unbound (engine fallback false).
     var settings=KitSettings(assembly,("KeepShadows",preserve),("PreservedShadowMinDiameter",threshold),("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("BoundsScale",1.05f),("BoundsPadding",.75f),("DisableHiddenLodGroups",false));
-    var engine=KitEngine(assembly,64,settings,KitHost(assembly,null,"D"),null);engines.Add(engine);KitSet(engine,"_mask",mask);return engine;
+    var engine=KitEngine(assembly,64,settings,KitHost(assembly,null,"D"),null);engines.Add(engine);KitSet(KitPipeline(engine),"_mask",mask);return engine;
 }
 void Walk(object engine,GameObject node)=>KitCall(engine,"Walk",node.transform,false);
 int Index(object engine,MeshRenderer r)

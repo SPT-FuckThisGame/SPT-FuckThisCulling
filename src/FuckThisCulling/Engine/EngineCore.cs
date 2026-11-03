@@ -9,6 +9,8 @@ internal sealed class EngineCore
 {
     internal RendererRegistry Registry { get; }
     internal QueryBoxes Boxes { get; }
+    /// <summary>The packet-validity guards of the GPU query ring and the packet generation. Built here so the lifecycle and the scheduler can reach them without the query pipeline.</summary>
+    internal PacketGuards Guards { get; }
     internal CandidateTable Candidates { get; }
     internal HideQueue HideQueue { get; }
     /// <summary>The engine's owned hides and native baselines. Reads only; the mutation capability belongs to <see cref="Suppression"/>.</summary>
@@ -52,11 +54,12 @@ internal sealed class EngineCore
     /// <param name="gate">The Perfect Culling gate; the disabled-LOD controller, the follow lanes and the suppression read its queries. May be null where no gate exists.</param>
     /// <param name="disableLods">The captured <c>DisableHiddenLodGroups</c> setting; fixed for the lifetime of the controller.</param>
     /// <param name="restoreAll">The engine's full restore, handed to <see cref="Consumer"/>; it spans the freeze and the packet generation, which the engine root owns.</param>
-    /// <param name="seams">The engine-root state and operations the slot lifecycle reads (the preparation flag, the camera mask, the subtree walk, the packet invalidation).</param>
+    /// <param name="seams">The engine-root state and operations the slot lifecycle reads (the preparation flag, the camera mask, the subtree walk).</param>
     internal EngineCore(PluginSettings settings, PcGeometryGate gate, bool disableLods, Action restoreAll, SlotLifecycle.EngineSeams seams)
     {
         Registry = new RendererRegistry();
         Boxes = new QueryBoxes(settings);
+        Guards = new PacketGuards(Registry, Boxes);
         Candidates = new CandidateTable();
         HideQueue = new HideQueue();
         Ledger = SuppressionLedger.Create(0, out var ledgerWriter);
@@ -67,13 +70,13 @@ internal sealed class EngineCore
         Shadows = new ShadowProxyController(settings, Registry, Ledger, DisabledLods, gate);
         GateHoldTracker = new GateHoldTracker(GateHolds, gateHoldWriter, Ledger, Registry, HeldMask, DisabledLods, gate);
         Suppression = new RendererSuppression(settings, gate, Registry, Boxes, Candidates, HideQueue, Ledger, ledgerWriter, HeldMask, AuditLanes, DisabledLods, Shadows, GateHoldTracker);
-        Scheduler = new HideScheduler(settings, Registry, Boxes, Candidates, HideQueue, Ledger, AuditLanes, Suppression);
+        Scheduler = new HideScheduler(settings, Registry, Boxes, Candidates, HideQueue, Ledger, AuditLanes, Suppression, Guards);
         TinyHoleStability = new TinyHoleStability(Boxes, settings);
         PcFollow = new PcFollowLanes(gate, Registry, PcFollowLanes.DefaultPerConsume);
         Behind = new BehindHides(settings, Registry, Boxes, Ledger, gate);
         Confirmation = new ConfirmationPolicy(Candidates, Scheduler, HeldMask, AuditLanes, Behind);
         Lifecycle = new SlotLifecycle(settings, gate, Registry, Boxes, Candidates, HideQueue, Ledger, HeldMask, AuditLanes, DisabledLods, Shadows, GateHoldTracker, PcFollow, Suppression,
-            Behind, Scheduler, Confirmation, seams);
+            Behind, Scheduler, Confirmation, Guards, seams);
         Audit = new CoverageAudit(settings, Registry, Boxes, Candidates, HideQueue, Ledger, AuditLanes, Lifecycle);
         Consumer = new ResultConsumer(settings, gate, Registry, Boxes, Candidates, HideQueue, Ledger, AuditLanes, TinyHoleStability, DisabledLods, GateHoldTracker, Shadows,
             PcFollow, Suppression, Behind, Scheduler, Confirmation, Lifecycle, restoreAll);

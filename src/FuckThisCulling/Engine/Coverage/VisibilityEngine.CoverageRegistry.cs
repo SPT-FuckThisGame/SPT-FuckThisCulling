@@ -1,7 +1,6 @@
 using System;
 using System.Diagnostics;
 using EFT.Interactive;
-using FuckThisCulling.Diagnostics;
 using FuckThisCulling.PerfectCulling;
 using UnityEngine;
 
@@ -13,6 +12,7 @@ internal sealed partial class VisibilityEngine
     private readonly EngineCore _core;
     private RendererRegistry Registry => _core.Registry;
     private QueryBoxes Boxes => _core.Boxes;
+    private PacketGuards Guards => _core.Guards;
     private CandidateTable Candidates => _core.Candidates;
     private HideQueue HideQueue => _core.HideQueue;
     private SuppressionLedger Ledger => _core.Ledger;
@@ -63,7 +63,7 @@ internal sealed partial class VisibilityEngine
 
     private System.Collections.IEnumerator InitializeCoverageSteps(bool prepared)
     {
-        Boxes.Capture(QueryBoxes.CoverageCapture.Capture(_settings, _host.Mode, _preparing, DetailDisplaySize()));
+        Boxes.Capture(QueryBoxes.CoverageCapture.Capture(_settings, _host.Mode, _preparing, _pipeline.DetailDisplaySize()));
         Lifecycle.CaptureNativeGlass();
         if (!prepared && (_preparing || _host.Mode == TestMode.D) && _settings.CullLoot.Value)
             foreach (var loot in Resources.FindObjectsOfTypeAll<LootItem>())
@@ -97,17 +97,6 @@ internal sealed partial class VisibilityEngine
         Registry.Open();
         if (!_preparing && _host.Mode == TestMode.D)
             _coverageLifecycle = new CoverageLifecycle(BeforeOwnerMutation, AfterOwnerMutation, Fail);
-    }
-
-    private void FlushBounds()
-    {
-        var stats = Boxes.Flush(_bounds, _axesBounds);
-        if (stats.Entries == 0)
-            return;
-        var metrics = Metrics;
-        metrics?.Add(RuntimeMetrics.Counter.DirtyBoundsEntries, stats.Entries);
-        metrics?.Add(RuntimeMetrics.Counter.BoundsUploadRanges, stats.Ranges);
-        metrics?.Add(RuntimeMetrics.Counter.BoundsUploadElements, stats.Elements);
     }
 
     private void BeforeOwnerMutation(Component owner, bool retire)
@@ -155,62 +144,6 @@ internal sealed partial class VisibilityEngine
         finally
         {
             Lifecycle.RecordCoverageTime(start);
-        }
-    }
-
-    private void ValidateCoverageResult(Slot slot)
-    {
-        if (slot.coverageRecorded)
-        {
-            // Mutations mark all captured packets synchronously, including
-            // busy readbacks and retained data. No full dynamic sweep.
-            foreach (int index in slot.invalidatedEntries)
-                GuardCoverageLane(slot, index);
-            return;
-        }
-        // Legacy isolated fixtures construct versioned packets directly.
-        for (int position = 0; position < Registry.DynamicCount; position++)
-        {
-            int index = Registry.DynamicSlot(position);
-            if (slot.entryVersions != null && slot.entryVersions[index] == Registry.Version(index))
-                continue;
-            GuardCoverageLane(slot, index);
-        }
-    }
-
-    private void GuardCoverageLane(Slot slot, int index)
-    {
-        int word = 4 + index / 4;
-        int shift = (index & 3) * 8;
-        if (word >= slot.data.Length)
-            return;
-        slot.data[word] = (slot.data[word] & ~(255u << shift)) | ((22u << 2 | 2u) << shift);
-    }
-
-    private void InvalidateCoveragePackets(int index)
-    {
-        if (_slots == null)
-            return;
-        foreach (var slot in _slots)
-            if (slot != null && slot.coverageRecorded)
-                slot.invalidatedEntries.Add(index);
-    }
-
-    private void SnapshotCoverage(Slot slot)
-    {
-        slot.invalidatedEntries.Clear();
-        slot.coverageRecorded = true;
-        // Version snapshots are diagnostic-only. Normal gameplay neither
-        // walks dynamicEntries here nor allocates a version array.
-        slot.versionSnapshotValid = _trace != null;
-        if (!slot.versionSnapshotValid)
-            return;
-        if (slot.entryVersions == null)
-            slot.entryVersions = new int[Boxes.Capacity];
-        for (int position = 0; position < Registry.DynamicCount; position++)
-        {
-            int index = Registry.DynamicSlot(position);
-            slot.entryVersions[index] = Registry.Version(index);
         }
     }
 }

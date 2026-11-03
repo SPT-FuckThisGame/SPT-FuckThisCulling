@@ -21,7 +21,7 @@ for(int i=0;i<8;i++){var go=Cube("HiZ incremental motion cube "+i);var r=go.GetC
 int token=0;
 object Packet(uint packed0,uint packed1)
 {
-    var s=KitNew(engine,"Slot");KitSet(s,"token",++token);var data=new uint[8];data[4]=packed0;data[5]=packed1;KitSet(s,"data",data);KitSet(s,"queryProjection",Matrix4x4.identity);KitCall(engine,"SnapshotCoverage",s);KitSet(engine,"_retained",s);KitNewFrame(engine);return s;
+    var s=KitNewQuerySlot(engine);KitSet(s,"token",++token);var data=new uint[8];data[4]=packed0;data[5]=packed1;KitSet(s,"data",data);KitSet(s,"queryProjection",Matrix4x4.identity);KitSnapshotCoverage(engine,s);KitSet(engine,"_retained",s);KitNewFrame(engine);return s;
 }
 void Consume(uint a0=0x01010101u,uint a1=0x01010101u,string reason="")
 {Packet(a0,a1);KitCall(engine,"ConsumeRetained",reason);}

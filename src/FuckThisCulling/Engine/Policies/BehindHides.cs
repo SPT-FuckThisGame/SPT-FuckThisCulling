@@ -44,10 +44,6 @@ internal sealed class BehindHides
     // A visit is charged for every popped slot, valid or not; it bounds the pump when the head of the queue keeps failing validation.
     private const int VisitsPerHide = 4;
 
-    private static readonly int EnabledId = Shader.PropertyToID("BehindEnabled");
-    private static readonly int ConeId = Shader.PropertyToID("BehindCone");
-    private static readonly int ParamsId = Shader.PropertyToID("BehindParams");
-
     #endregion
 
     #region Construction
@@ -237,9 +233,9 @@ internal sealed class BehindHides
 
     private static void Write(CommandBuffer cb, ComputeShader shader, bool on, Vector4 cone, float scale, float minimum)
     {
-        cb.SetComputeIntParam(shader, EnabledId, on ? 1 : 0);
-        cb.SetComputeVectorParam(shader, ConeId, cone);
-        cb.SetComputeVectorParam(shader, ParamsId, new Vector4(scale, minimum, 0, 0));
+        cb.SetComputeIntParam(shader, ShaderIds.BehindEnabledId, on ? 1 : 0);
+        cb.SetComputeVectorParam(shader, ShaderIds.BehindConeId, cone);
+        cb.SetComputeVectorParam(shader, ShaderIds.BehindParamsId, new Vector4(scale, minimum, 0, 0));
     }
 
     #endregion

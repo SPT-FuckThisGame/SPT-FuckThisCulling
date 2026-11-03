@@ -560,8 +560,10 @@ try{
     readAge=FieldReader<int>(engineType.GetField("ResultAge",flags),expectedEngine);readRejection=FieldReader<string>(engineType.GetField("Rejection",flags),expectedEngine);
     readHides=CounterReader(engineType,"HideTransitions",expectedEngine);readRestores=CounterReader(engineType,"RestoreTransitions",expectedEngine);
     // Accepted/Rejected are engine fields on aac2d6a and forwarders to the ResultConsumer on later builds; CounterReader binds either.
-    readSubmitted=FieldReader<long>(engineType.GetField("Submitted",flags),expectedEngine);readAccepted=CounterReader(engineType,"Accepted",expectedEngine);readRejected=CounterReader(engineType,"Rejected",expectedEngine);
-    opticLiveNow=FieldReader<bool>(engineType.GetField("_opticLive",flags),expectedEngine);readOpticCamera=FieldReader<Camera>(engineType.GetField("_opticCamera",flags),expectedEngine);
+    // Submitted lives on the query pipeline and the optic state on the optic view on later builds; KitPart returns the engine itself on the aac2d6a layout. Resolved once per engine instance, readers compiled once.
+    var pipelinePart=KitPipeline(expectedEngine);var opticPart=KitOptic(expectedEngine);
+    readSubmitted=FieldReader<long>(pipelinePart.GetType().GetField("Submitted",flags),pipelinePart);readAccepted=CounterReader(engineType,"Accepted",expectedEngine);readRejected=CounterReader(engineType,"Rejected",expectedEngine);
+    opticLiveNow=FieldReader<bool>(opticPart.GetType().GetField("_opticLive",flags),opticPart);readOpticCamera=FieldReader<Camera>(opticPart.GetType().GetField("_opticCamera",flags),opticPart);
     lastHides=readHides();lastRestores=readRestores();lastSubmitted=readSubmitted();lastAccepted=readAccepted();lastRejected=readRejected();
     Ensure(slotCountNow()+256);
     var guards=new List<Func<bool>>();

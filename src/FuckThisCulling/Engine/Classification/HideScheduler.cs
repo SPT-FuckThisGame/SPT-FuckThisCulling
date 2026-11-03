@@ -10,7 +10,7 @@ namespace FuckThisCulling.Engine;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Owns the per-frame budget counters, the retry cursor, the startup warm-up stamp and the enqueue-stamp generation. The queue and the retry set
+/// Owns the per-frame budget counters, the retry cursor and the startup warm-up stamp; the enqueue stamp's generation is read from <see cref="PacketGuards"/>. The queue and the retry set
 /// themselves live in <see cref="HideQueue"/>; the renderer writes go through <see cref="RendererSuppression"/>. It never references the slot
 /// lifecycle: the pump loop is split so the consumer can validate dynamic geometry between <see cref="TryDequeue"/> and <see cref="ApplyHide"/>
 /// (<c>while (TryDequeue(out slot, out valid)) { if (valid &amp;&amp; geometryStillValid(slot)) ApplyHide(slot); }</c>).
@@ -36,6 +36,7 @@ internal sealed class HideScheduler
     private readonly SuppressionLedger _ledger;
     private readonly AuditLanes _auditLanes;
     private readonly RendererSuppression _suppression;
+    private readonly PacketGuards _guards;
     // Created late by the staged engine, like the suppression's; null until AttachDeltaCache.
     private VisibilityDeltaCache _deltaCache;
 
@@ -48,7 +49,8 @@ internal sealed class HideScheduler
     /// <param name="ledger">The suppression ledger; read only.</param>
     /// <param name="auditLanes">The audit lanes, re-synced after every queue or retry membership change.</param>
     /// <param name="suppression">The one writer of renderer flags for Hi-Z hides.</param>
-    internal HideScheduler(PluginSettings settings, RendererRegistry registry, QueryBoxes boxes, CandidateTable candidates, HideQueue queue, SuppressionLedger ledger, AuditLanes auditLanes, RendererSuppression suppression)
+    /// <param name="guards">The packet guards whose generation queued slots are stamped with and compared against.</param>
+    internal HideScheduler(PluginSettings settings, RendererRegistry registry, QueryBoxes boxes, CandidateTable candidates, HideQueue queue, SuppressionLedger ledger, AuditLanes auditLanes, RendererSuppression suppression, PacketGuards guards)
     {
         _settings = settings;
         _registry = registry;
@@ -58,6 +60,7 @@ internal sealed class HideScheduler
         _ledger = ledger;
         _auditLanes = auditLanes;
         _suppression = suppression;
+        _guards = guards;
     }
 
     /// <summary>
@@ -80,8 +83,6 @@ internal sealed class HideScheduler
     // The effective budgets of the current pump, captured by BeginPump before the retry pass.
     private int _pumpHideBudget;
     private int _pumpVisitBudget;
-    // The packet generation queued slots are stamped with; the engine advances it with its own (SetGeneration).
-    private int _generation = 1;
     private double _hideWarmupStartedAt = double.NaN;
 
     /// <summary>The number of status checks the retry pass made on slots whose hide did not take, since the engine last reset the counter.</summary>
@@ -103,10 +104,6 @@ internal sealed class HideScheduler
         _hideAttempts = _queueVisits = _statusChecks = 0;
         return true;
     }
-
-    /// <summary>Advances the generation new enqueues are stamped with. The engine calls it with its packet generation right after changing it.</summary>
-    /// <param name="generation">The packet generation.</param>
-    internal void SetGeneration(int generation) => _generation = generation;
 
     #endregion
 
@@ -159,7 +156,7 @@ internal sealed class HideScheduler
             return;
         if (_deltaCache != null && _deltaCache.GetRawState(slot) == 3)
             return;
-        _queue.EnqueuePending(slot, _generation, _registry.Version(slot));
+        _queue.EnqueuePending(slot, _guards.Generation, _registry.Version(slot));
         var metrics = RuntimeMeasurement.Active;
         if (metrics != null)
         {
@@ -265,7 +262,7 @@ internal sealed class HideScheduler
             slot = -1;
             return false;
         }
-        valid = _queue.PendingGeneration(slot) == _generation && _queue.PendingVersion(slot) == _registry.Version(slot) && _candidates.IsDesired(slot) && _candidates.IsAdmitted(slot) && !_ledger.IsOwned(slot) && _boxes.Valid(slot) == 1;
+        valid = _queue.PendingGeneration(slot) == _guards.Generation && _queue.PendingVersion(slot) == _registry.Version(slot) && _candidates.IsDesired(slot) && _candidates.IsAdmitted(slot) && !_ledger.IsOwned(slot) && _boxes.Valid(slot) == 1;
         _queue.RecordQueueAge(slot, false);
         CancelHide(slot, true);
         _queueVisits++;

@@ -31,7 +31,7 @@ object Engine(object gate,bool shadows)
     var settings=KitSettings(a,("KeepShadows",shadows),("DisableHiddenLodGroups",false));
     var engine=KitEngine(a,3,settings,KitHost(a,null,0),gate);engines.Add(engine);
     // The kit initializes the full registry; restore the minimal uninitialized state this fixture always ran with.
-    KitSet(engine,"_slots",null);KitSet(engine,"_mask",0);KitSetGeneration(engine,0);KitSet(engine,"_core.Registry._open",false);return engine;
+    KitSet(KitPipeline(engine),"_slots",null);KitSet(KitPipeline(engine),"_mask",0);KitSetGeneration(engine,0);KitSet(engine,"_core.Registry._open",false);return engine;
 }
 int Entry(object engine,MeshRenderer r,bool valid=true)
 {

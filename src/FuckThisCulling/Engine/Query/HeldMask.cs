@@ -18,10 +18,6 @@ namespace FuckThisCulling.Engine;
 /// </remarks>
 internal sealed class HeldMask
 {
-    private static readonly int MaskId = Shader.PropertyToID("HeldMask");
-    private static readonly int MaskValidId = Shader.PropertyToID("HeldMaskValid");
-    private static readonly int GlimpseMaxAreaId = Shader.PropertyToID("HeldGlimpseMaxArea");
-
     private readonly SuppressionLedger _ledger;
     private readonly CandidateTable _candidates;
     private readonly GateHoldTable _gateHolds;
@@ -133,7 +129,7 @@ internal sealed class HeldMask
             _dirtyMin = int.MaxValue;
             _dirtyMax = -1;
         }
-        cb.SetComputeIntParam(shader, MaskValidId, valid);
+        cb.SetComputeIntParam(shader, ShaderIds.HeldMaskValidId, valid);
         SetGlimpseMaxArea(cb, shader, glimpseMaxArea);
     }
 
@@ -141,13 +137,13 @@ internal sealed class HeldMask
     /// <param name="cb">The command buffer the query dispatch is recorded on.</param>
     /// <param name="shader">The query compute shader.</param>
     /// <param name="area">The held-glimpse area limit, 0 to disable the policy.</param>
-    internal void SetGlimpseMaxArea(CommandBuffer cb, ComputeShader shader, float area) => cb.SetComputeFloatParam(shader, GlimpseMaxAreaId, area);
+    internal void SetGlimpseMaxArea(CommandBuffer cb, ComputeShader shader, float area) => cb.SetComputeFloatParam(shader, ShaderIds.HeldGlimpseMaxAreaId, area);
 
     /// <summary>Binds the mask buffer to a kernel. Call after <see cref="Flush"/>.</summary>
     /// <param name="cb">The command buffer the query dispatch is recorded on.</param>
     /// <param name="shader">The query compute shader.</param>
     /// <param name="kernel">The kernel that reads the mask.</param>
-    internal void Bind(CommandBuffer cb, ComputeShader shader, int kernel) => cb.SetComputeBufferParam(shader, kernel, MaskId, _buffer);
+    internal void Bind(CommandBuffer cb, ComputeShader shader, int kernel) => cb.SetComputeBufferParam(shader, kernel, ShaderIds.HeldMaskId, _buffer);
 
     #endregion
 }

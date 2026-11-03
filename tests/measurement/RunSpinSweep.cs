@@ -47,12 +47,20 @@ string Gpu(object timing){if(timing==null)return ",,";if(tHiz==null){var tt=timi
 var state=new Dictionary<string,object>{{"active",true},{"status","placing"},{"phase",""},{"frames",0},{"dir",dir},{"error",""}};
 AppDomain.CurrentDomain.SetData(key,state);
 // Cached reflection: resolved once per engine instance.
-object cachedEngine=null;Func<string,object> get=null;Func<int> eligibleTotal=null,hiddenTotal=null;
+object cachedEngine=null;Func<string,object> get=null,pipelineGet=null;Func<int> eligibleTotal=null,hiddenTotal=null;
+// Field/property reader over one owner object, cached per name.
+Func<string,object> Reader(object owner)
+{
+    var ot=owner.GetType();var cache=new Dictionary<string,Func<object>>();
+    return n=>{if(!cache.TryGetValue(n,out var f)){var fi=ot.GetField(n,F);var pi=fi==null?ot.GetProperty(n,F):null;f=fi!=null?(Func<object>)(()=>fi.GetValue(owner)):pi!=null?(()=>pi.GetValue(owner)):(Func<object>)(()=>null);cache[n]=f;}return f();};
+}
 void Bind(object e)
 {
-    cachedEngine=e;if(e==null){get=null;eligibleTotal=null;hiddenTotal=null;return;}
-    var et=e.GetType();var cache=new Dictionary<string,Func<object>>();
-    get=n=>{if(!cache.TryGetValue(n,out var f)){var fi=et.GetField(n,F);var pi=fi==null?et.GetProperty(n,F):null;f=fi!=null?(Func<object>)(()=>fi.GetValue(e)):pi!=null?(()=>pi.GetValue(e)):(Func<object>)(()=>null);cache[n]=f;}return f();};
+    cachedEngine=e;if(e==null){get=null;pipelineGet=null;eligibleTotal=null;hiddenTotal=null;return;}
+    var et=e.GetType();
+    get=Reader(e);
+    // The query pipeline owns _timing on later builds; KitPipeline returns the engine itself on the aac2d6a layout. Resolved once per engine instance.
+    pipelineGet=Reader(KitPipeline(e));
     // Eligible total: the aac2d6a engine keeps per-kind counters in "Eligible"; later builds keep them in the registry of the engine's EngineCore (_core.Registry.EligibleCount(kind)).
     eligibleTotal=null;
     if(get("Eligible") is int[])eligibleTotal=()=>{var legacyEligible=(int[])get("Eligible");return legacyEligible[0]+legacyEligible[1]+legacyEligible[2];};
@@ -158,7 +166,7 @@ tick=()=>
             .Append(yaw.ToString("F2",inv)).Append(',').Append((cam!=null?cam.eulerAngles.y:-1f).ToString("F2",inv)).Append(',').Append(p.x.ToString("F3",inv)).Append(',').Append(p.y.ToString("F3",inv)).Append(',').Append(p.z.ToString("F3",inv)).Append(',').Append(e!=null?1:0).Append(',')
             .Append(hidden).Append(',').Append(eligible).Append(',').Append(V(get?.Invoke("HideTransitions"))).Append(',').Append(V(get?.Invoke("RestoreTransitions"))).Append(',').Append(V(get?.Invoke("StateWrites"))).Append(',')
             .Append(V(get?.Invoke("LastNewHides"))).Append(',').Append(V(get?.Invoke("LastNewRestores"))).Append(',').Append(V(get?.Invoke("PendingHides"))).Append(',').Append(V(get?.Invoke("BehindHiddenCount"))).Append(',').Append(V(get?.Invoke("BehindQueuedCount"))).Append(',')
-            .Append(V(get?.Invoke("ResultAge"))).Append(',').Append(V(get?.Invoke("ConsumeMs"))).Append(',').Append(V(get?.Invoke("ChangedRenderers"))).Append(',').Append(V(get?.Invoke("ActionableRenderers"))).Append(',').Append(Gpu(get?.Invoke("_timing"))).AppendLine();
+            .Append(V(get?.Invoke("ResultAge"))).Append(',').Append(V(get?.Invoke("ConsumeMs"))).Append(',').Append(V(get?.Invoke("ChangedRenderers"))).Append(',').Append(V(get?.Invoke("ActionableRenderers"))).Append(',').Append(Gpu(pipelineGet?.Invoke("_timing"))).AppendLine();
         state["frames"]=(int)state["frames"]+1;
     }
     catch(Exception ex){state["error"]=ex.ToString();Finish("error");}

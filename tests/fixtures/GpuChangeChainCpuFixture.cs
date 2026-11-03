@@ -15,9 +15,9 @@ object Engine(int capacity)
     KitSet(modPaths,"_pluginDir","@@OUT@@/coverage-trace-fixture");
     return KitEngine(a,capacity,settings,KitHost(a,null,"D"),null);
 }
-var engine=Engine(8);KitSet(engine,"_compactWords",6);KitSet(engine,"_dirtyMaskWords",1);KitSet(engine,"_words",8);KitSet(KitConsumer(engine),"_lastDecodedToken",-1);
+var engine=Engine(8);KitSet(KitPipeline(engine),"_compactWords",6);KitSet(KitPipeline(engine),"_dirtyMaskWords",1);KitSet(KitPipeline(engine),"_words",8);KitSet(KitConsumer(engine),"_lastDecodedToken",-1);
 var go=Cube("HiZ GPU mask chain cube");var r=go.GetComponent<MeshRenderer>();KitAddCandidate(engine,r);
-var slots=(Array)KitGet(engine,"_slots");
+var slots=(Array)KitGet(KitPipeline(engine),"_slots");
 object Packet(int token,byte raw,int predecessor,uint mask)
 {
     var s=KitPacket(engine,new uint[]{0,0,0,(uint)token,raw,0,(uint)predecessor,mask},(uint)token);slots.SetValue(s,0);return s;

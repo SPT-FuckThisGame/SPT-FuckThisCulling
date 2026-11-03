@@ -76,8 +76,8 @@ object Admit(object engine,int index)
 {
     // Model a retained matching proof; registry invalidation must revoke both admission and its packet.
     var candidates=KitCandidates(engine);KitCall(candidates,"SetAdmitted",index,true);KitCall(candidates,"SetOccludedSamples",index,3);KitCall(candidates,"SetLastState",index,(byte)1);KitCall(KitConfirmation(engine),"AddDesired",index);
-    var slot=KitNew(engine,"Slot");KitSet(slot,"coverageRecorded",true);
-    var versions=new int[32];versions[index]=KitVersion(engine,index);KitSet(slot,"entryVersions",versions);((Array)KitGet(engine,"_slots")).SetValue(slot,0);return slot;
+    var slot=KitNewQuerySlot(engine);KitSetPacketCoverageRecorded(engine,slot,true);
+    var versions=new int[32];versions[index]=KitVersion(engine,index);KitSetPacketVersions(engine,slot,versions);((Array)KitGet(KitPipeline(engine),"_slots")).SetValue(slot,0);return slot;
 }
 try
 {
@@ -173,7 +173,7 @@ try
         KitRetire(engine,ai);
         Counts(group,1,0,preserve?0:1,"hidden retirement removes restored visibility and size");
         Check((bool)KitGet(oldView,"Retired")&&!KitOwned(engine,ai)&&(int)KitCall(KitShadows(engine),"GroupCount",ai)==0&&Drawn(a)&&a.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.TwoSided,"retirement releases native flags and detaches old entry");
-        Check(KitVersion(engine,ai)==version+1&&!KitAdmitted(engine,ai)&&!KitDesired(engine,ai)&&KitOccludedSamples(engine,ai)==0&&((HashSet<int>)KitGet(packet,"invalidatedEntries")).Contains(ai),"retirement revokes old admission and retained packet");
+        Check(KitVersion(engine,ai)==version+1&&!KitAdmitted(engine,ai)&&!KitDesired(engine,ai)&&KitOccludedSamples(engine,ai)==0&&KitPacketInvalidated(engine,packet).Contains(ai),"retirement revokes old admission and retained packet");
         Check(KitSlotOf(engine,a)<0&&ReferenceEquals(membership,((System.Collections.IDictionary)KitGet(KitShadows(engine),"_rendererGroups"))[a]),"retirement removes registry index but retains renderer-group mapping");
         Check(Off(lod)&&(bool)KitGet(source,"Suppressed")&&KitStat(KitShadows(engine),"ShadowLodsSuppressed")==1&&KitStat(KitShadows(engine),"ShadowLodWrites")==writes+2&&KitStat(engine,"RestoreTransitions")==restores+1,"retirement restores then detaches with no phantom visible detail");
         writes=KitStat(KitShadows(engine),"ShadowLodWrites");long allWrites=KitStat(engine,"StateWrites");KitRetire(engine,ai);
@@ -203,7 +203,7 @@ try
         var packet=Admit(engine,i);int version=KitVersion(engine,i);long writes=KitStat(KitShadows(engine),"ShadowLodWrites"),restores=KitStat(engine,"RestoreTransitions"),invalidations=KitStat(engine,"CoverageInvalidations"),coverageRestores=KitStat(engine,"CoverageRestorations");
         detail.transform.localScale=Vector3.one*(growing?1f:.25f);var resized=detail.bounds;KitCall(KitLifecycle(engine),"UpdateShadowBounds",i,resized,detail.localBounds,detail.isPartOfStaticBatch);
         Check(!KitOwned(engine,i)&&Drawn(detail)&&detail.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.TwoSided&&KitOwnedCount(engine)==0,"threshold crossing immediately releases native ownership");
-        Check(KitVersion(engine,i)==version+1&&!KitAdmitted(engine,i)&&!KitDesired(engine,i)&&KitOccludedSamples(engine,i)==0&&(byte)KitCall(KitCandidates(engine),"LastState",i)==255&&((HashSet<int>)KitGet(packet,"invalidatedEntries")).Contains(i),"threshold crossing revokes admission, confirmation and retained old-version proof");
+        Check(KitVersion(engine,i)==version+1&&!KitAdmitted(engine,i)&&!KitDesired(engine,i)&&KitOccludedSamples(engine,i)==0&&(byte)KitCall(KitCandidates(engine),"LastState",i)==255&&KitPacketInvalidated(engine,packet).Contains(i),"threshold crossing revokes admission, confirmation and retained old-version proof");
         Check(Raw(engine,i).Equals(resized)&&((bool[])KitGet(KitShadows(engine),"_slotPreserved"))[i]==growing,"threshold crossing stores current raw bounds and size policy");
         Counts(group,1,1,growing?1:0,"threshold crossing restored visible count");
         Check(Drawn(lod)&&!(bool)KitGet(source,"Suppressed")&&KitStat(KitShadows(engine),"ShadowLodsSuppressed")==0&&KitStat(KitShadows(engine),"ShadowLodWrites")==writes+(growing?1:0),"threshold crossing reveals only when needed without transient LOD writes");
@@ -223,7 +223,7 @@ try
         KitHide(engine,i);var packet=Admit(engine,i);int version=KitVersion(engine,i);long writes=KitStat(KitShadows(engine),"ShadowLodWrites"),allWrites=KitStat(engine,"StateWrites"),restores=KitStat(engine,"RestoreTransitions"),invalidations=KitStat(engine,"CoverageInvalidations");
         detail.transform.localScale=Vector3.one*.1f;var resized=detail.bounds;KitCall(KitLifecycle(engine),"UpdateShadowBounds",i,resized,detail.localBounds,detail.isPartOfStaticBatch);
         Hidden(engine,i,true,"zero threshold resized owner");Counts(group,1,0,1,"zero threshold retains hidden link and preserved size");
-        Check(Raw(engine,i).Equals(resized)&&KitVersion(engine,i)==version&&KitAdmitted(engine,i)&&KitDesired(engine,i)&&KitOccludedSamples(engine,i)==3&&!((HashSet<int>)KitGet(packet,"invalidatedEntries")).Contains(i),"zero threshold bounds-only update keeps shadow admission and version");
+        Check(Raw(engine,i).Equals(resized)&&KitVersion(engine,i)==version&&KitAdmitted(engine,i)&&KitDesired(engine,i)&&KitOccludedSamples(engine,i)==3&&!KitPacketInvalidated(engine,packet).Contains(i),"zero threshold bounds-only update keeps shadow admission and version");
         Check(Drawn(lod)&&!(bool)KitGet(source,"Suppressed")&&KitStat(KitShadows(engine),"ShadowLodsSuppressed")==0&&KitStat(KitShadows(engine),"ShadowLodWrites")==writes&&KitStat(engine,"StateWrites")==allWrites&&KitStat(engine,"RestoreTransitions")==restores&&KitStat(engine,"CoverageInvalidations")==invalidations,"zero threshold bounds update performs no restore or native write");
         KitCall(KitLifecycle(engine),"UpdateShadowBounds",i,resized,detail.localBounds,detail.isPartOfStaticBatch);Repeat(engine,i,true,"zero threshold duplicate hide");Counts(group,1,0,1,"zero threshold duplicate bounds");
         Check(KitVersion(engine,i)==version&&KitStat(engine,"RestoreTransitions")==restores&&KitStat(KitShadows(engine),"ShadowLodWrites")==writes&&KitStat(engine,"StateWrites")==allWrites,"zero threshold duplicate bounds remains owned without writes");

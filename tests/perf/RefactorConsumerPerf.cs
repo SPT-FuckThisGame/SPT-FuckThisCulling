@@ -103,9 +103,9 @@ Action<int> IntSetter(object owner,string field)
         if(slotIndex!=lane)throw new Exception("Refactor consumer perf: unexpected slot "+slotIndex+" for lane "+lane);
         setOwned.Invoke(writer,new object[]{slotIndex,true});addOwned.Invoke(writer,new object[]{slotIndex});incrementSuppressed.Invoke(writer,new object[]{lane%3});
     }
-    var slot=KitNew(engine,"Slot");KitSet(slot,"queryProjection",Matrix4x4.identity);KitSet(engine,"_retained",slot);
+    var slot=KitNewQuerySlot(engine);KitSet(slot,"queryProjection",Matrix4x4.identity);KitSet(engine,"_retained",slot);
     int compactWords=4+(lanes+3)/4,maskWords=(compactWords-4+31)/32;
-    KitSet(engine,"_compactWords",compactWords);KitSet(engine,"_dirtyMaskWords",maskWords);KitSet(engine,"_words",compactWords+1+maskWords);KitSet(KitConsumer(engine),"_lastDecodedToken",-1);KitSet(KitConfirmation(engine),"_admissionToken",-1);
+    KitSet(KitPipeline(engine),"_compactWords",compactWords);KitSet(KitPipeline(engine),"_dirtyMaskWords",maskWords);KitSet(KitPipeline(engine),"_words",compactWords+1+maskWords);KitSet(KitConsumer(engine),"_lastDecodedToken",-1);KitSet(KitConfirmation(engine),"_admissionToken",-1);
     // The consumer's ConsumeData, compiled once (no reflection or allocation per call): it copies the retained slot's sample and the engine-root context on every call, as the engine does.
     var consumeData=KitConsumeFns(engine).consume;
     var setToken=IntSetter(slot,"token");var setBudget=IntSetter(KitScheduler(engine),"_budgetFrame");var setLastDecoded=IntSetter(KitConsumer(engine),"_lastDecodedToken");

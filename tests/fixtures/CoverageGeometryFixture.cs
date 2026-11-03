@@ -22,8 +22,8 @@ int EntryCount()=>(int)KitGet(KitRegistry(engine),"Count");
 // Coverage policy of the slot's current registry facts (SlotLifecycle.CoverageEligible takes the facts, not the slot).
 bool CoverageEligible(int index)=>(bool)KitCall(KitLifecycle(engine),"CoverageEligible",KitCall(KitRegistry(engine),"CoverageFacts",index));
 int Add(GameObject go){var r=go.GetComponent<MeshRenderer>();Call(engine,"AddCandidate",r,go.GetComponent<MeshFilter>(),r.sharedMaterials);return KitSlotOf(engine,r);}
-object Slot(int index,int version){var s=KitNew(engine,"Slot");KitSet(s,"token",++token);var versions=new int[16];versions[index]=version;KitSet(s,"entryVersions",versions);var data=new uint[8];data[4+index/4]=1u<<((index&3)*8);KitSet(s,"data",data);return s;}
-void Consume(object slot){KitSet(engine,"_retained",slot);Call(engine,"ValidateCoverageResult",slot);KitConsume(engine,(uint[])KitGet(slot,"data"),false);}
+object Slot(int index,int version){var s=KitNewQuerySlot(engine);KitSet(s,"token",++token);var versions=new int[16];versions[index]=version;KitSetPacketVersions(engine,s,versions);var data=new uint[8];data[4+index/4]=1u<<((index&3)*8);KitSet(s,"data",data);return s;}
+void Consume(object slot){KitSet(engine,"_retained",slot);KitValidateCoverageResult(engine,slot);KitConsume(engine,(uint[])KitGet(slot,"data"),false);}
 // No engine method claims a renderer without proof traffic, so MarkOwned seeds the ledger through the engine's private writer, in the order the former entry writes ran.
 void MarkOwned(int index,MeshRenderer r)
 {

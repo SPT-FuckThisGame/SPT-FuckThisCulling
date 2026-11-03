@@ -28,15 +28,15 @@ try
     foreach(bool gpu in new[]{true})
     {
         var engine=Engine(260);var cfg=KitSettingsOf(engine);KitSet(KitGet(cfg,"StableQueries"),"_typedValue",3);KitSet(KitGet(cfg,"StabilizeTinyHoles"),"_typedValue",true);DetailMode(engine,2);
-        KitSet(engine,"_compactWords",69);KitSet(engine,"_dirtyMaskWords",3);KitSet(engine,"_words",73);KitSet(KitConsumer(engine),"_lastDecodedToken",-1);
+        KitSet(KitPipeline(engine),"_compactWords",69);KitSet(KitPipeline(engine),"_dirtyMaskWords",3);KitSet(KitPipeline(engine),"_words",73);KitSet(KitConsumer(engine),"_lastDecodedToken",-1);
         var go=Cube("HiZ tiny-hole memory cube "+gpu);var renderer=go.GetComponent<MeshRenderer>();KitAddCandidate(engine,renderer);
         int token=0;uint previousRaw=0;var cache=KitGet(engine,"_deltaCache");
         object Packet(byte raw,Vector3 position=default(Vector3),bool mask=true)
         {
-            var slot=KitNew(engine,"Slot");int prior=token;KitSet(slot,"token",++token);KitSet(slot,"generation",1);
+            var slot=KitNewQuerySlot(engine);int prior=token;KitSet(slot,"token",++token);KitSet(slot,"generation",1);
             var data=new uint[gpu?73:69];data[4]=raw;if(gpu){data[69]=(uint)prior;data[70]=mask?1u:0;}
             KitSet(slot,"data",data);KitSet(slot,"position",position);KitSet(slot,"rotation",Quaternion.identity);KitSet(slot,"queryProjection",Matrix4x4.identity);
-            KitCall(engine,"SnapshotCoverage",slot);((Array)KitGet(engine,"_slots")).SetValue(slot,0);previousRaw=raw;return slot;
+            KitSnapshotCoverage(engine,slot);((Array)KitGet(KitPipeline(engine),"_slots")).SetValue(slot,0);previousRaw=raw;return slot;
         }
         void Consume(object slot){KitSet(engine,"_retained",slot);KitSet(KitScheduler(engine),"_budgetFrame",-1);KitCall(engine,"ConsumeRetained","");}
         void Step(byte raw,Vector3 position=default(Vector3)){Consume(Packet(raw,position));}

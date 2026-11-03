@@ -17,10 +17,10 @@ object Engine(int capacity)
 }
 var engine=Engine(16);var cfg=KitSettingsOf(engine);KitSet(cfg,"StableQueries._typedValue",3);
 var go=Cube("HiZ motion packet cube");var r=go.GetComponent<MeshRenderer>();KitAddCandidate(engine,r);
-var slots=(Array)KitGet(engine,"_slots");
+var slots=(Array)KitGet(KitPipeline(engine),"_slots");
 object Packet(int token)
 {
-    var s=KitNew(engine,"Slot");KitSet(s,"token",token);KitSet(s,"data",new uint[8]);KitSet(s,"queryProjection",Matrix4x4.identity);KitCall(engine,"SnapshotCoverage",s);return s;
+    var s=KitNewQuerySlot(engine);KitSet(s,"token",token);KitSet(s,"data",new uint[8]);KitSet(s,"queryProjection",Matrix4x4.identity);KitSnapshotCoverage(engine,s);return s;
 }
 int token=0;
 void Consume(byte state)
@@ -45,28 +45,28 @@ try
     var busy=Packet(100);KitSet(busy,"busy",true);slots.SetValue(busy,0);
     var ready=Packet(101);KitSet(ready,"ready",true);slots.SetValue(ready,1);
     var retained=Packet(102);slots.SetValue(retained,2);KitSet(engine,"_retained",retained);
-    foreach(var s in new[]{busy,ready,retained})Check(KitGet(s,"entryVersions")==null,"ordinary snapshot allocates no version array");
+    foreach(var s in new[]{busy,ready,retained})Check(KitPacketVersions(engine,s)==null,"ordinary snapshot allocates no version array");
     KitCall(KitLifecycle(engine),"Invalidate",0);KitCall(KitLifecycle(engine),"Invalidate",0);
     foreach(var s in new[]{busy,ready,retained})
     {
-        var dirty=(HashSet<int>)KitGet(s,"invalidatedEntries");Check(dirty.Count==1&&dirty.Contains(0),"busy ready retained packets receive deduplicated mutation");
-        var data=(uint[])KitGet(s,"data");data[4]=1;KitCall(engine,"ValidateCoverageResult",s);
+        var dirty=(HashSet<int>)KitPacketInvalidated(engine,s);Check(dirty.Count==1&&dirty.Contains(0),"busy ready retained packets receive deduplicated mutation");
+        var data=(uint[])KitGet(s,"data");data[4]=1;KitValidateCoverageResult(engine,s);
         Check((data[4]&255)==(22u<<2|2u),"stale incarnation lane becomes reason-coded uncertainty");
     }
-    KitCall(engine,"SnapshotCoverage",busy);var bd=(uint[])KitGet(busy,"data");bd[4]=1;KitCall(engine,"ValidateCoverageResult",busy);
-    Check(((HashSet<int>)KitGet(busy,"invalidatedEntries")).Count==0&&bd[4]==1,"only reused packet clears old mutation; new result remains valid");
-    Check(((HashSet<int>)KitGet(ready,"invalidatedEntries")).Contains(0),"other old packet stays invalid");
+    KitSnapshotCoverage(engine,busy);var bd=(uint[])KitGet(busy,"data");bd[4]=1;KitValidateCoverageResult(engine,busy);
+    Check(((HashSet<int>)KitPacketInvalidated(engine,busy)).Count==0&&bd[4]==1,"only reused packet clears old mutation; new result remains valid");
+    Check(((HashSet<int>)KitPacketInvalidated(engine,ready)).Contains(0),"other old packet stays invalid");
     KitRetire(engine,0);var replacementObject=Cube("HiZ replacement packet cube");KitAddCandidate(engine,replacementObject.GetComponent<MeshRenderer>());
     Check(((Dictionary<MeshRenderer,int>)KitGet(KitRegistry(engine),"_rendererIndex"))[replacementObject.GetComponent<MeshRenderer>()]==0,"replacement uses retired slot");
-    Check(((HashSet<int>)KitGet(busy,"invalidatedEntries")).Contains(0),"replacement revokes captured packet for reused index");
+    Check(((HashSet<int>)KitPacketInvalidated(engine,busy)).Contains(0),"replacement revokes captured packet for reused index");
     var future=Cube("HiZ appended packet cube");KitAddCandidate(engine,future.GetComponent<MeshRenderer>());
     int futureIndex=((Dictionary<MeshRenderer,int>)KitGet(KitRegistry(engine),"_rendererIndex"))[future.GetComponent<MeshRenderer>()];
-    Check(futureIndex==1&&((HashSet<int>)KitGet(busy,"invalidatedEntries")).Contains(1),"late membership revokes lane even if outside old query count");
-    KitSet(busy,"entryVersions",new int[16]);KitSet(busy,"versionSnapshotValid",true);KitCall(engine,"SnapshotCoverage",busy);
-    Check(!(bool)KitGet(busy,"versionSnapshotValid"),"non-trace packet cannot report stale diagnostic version");
+    Check(futureIndex==1&&((HashSet<int>)KitPacketInvalidated(engine,busy)).Contains(1),"late membership revokes lane even if outside old query count");
+    KitSetPacketVersions(engine,busy,new int[16]);KitSetPacketVersionValid(engine,busy,true);KitSnapshotCoverage(engine,busy);
+    Check(!(bool)KitPacketVersionValid(engine,busy),"non-trace packet cannot report stale diagnostic version");
     var dyn=(List<int>)KitGet(KitRegistry(engine),"_dynamicSlots");dyn.Add(int.MaxValue);
     // A clean captured packet must not touch even one dynamic registry entry.
-    KitCall(engine,"SnapshotCoverage",busy);KitCall(engine,"ValidateCoverageResult",busy);dyn.Remove(int.MaxValue);
+    KitSnapshotCoverage(engine,busy);KitValidateCoverageResult(engine,busy);dyn.Remove(int.MaxValue);
     Check(true,"normal clean snapshot and validation perform no dynamic registry walk");
     string result="MOTION_PACKET_CPU_PASS checks="+checks+"; cut reconfirmation without full decode, offscreen ownership, immediate visible/uncertain restoration, sparse busy/ready/retained invalidation, late membership/reuse, zero dynamic sweep. No client FPS claim.";
     System.IO.File.WriteAllText("@@OUT@@/motion-packet-cpu.txt",result);return result;
