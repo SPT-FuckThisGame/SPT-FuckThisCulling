@@ -13,8 +13,9 @@ internal sealed partial class VisibilityEngine
 
     internal OverlayHistory.Input OverlayMetrics()
     {
-        int engineHidden = Suppressed[0] + Suppressed[1] + Suppressed[2];
-        int eligible = Eligible[0] + Eligible[1] + Eligible[2];
+        int engineHidden = SuppressedCount(0) + SuppressedCount(1) + SuppressedCount(2);
+        var registry = Registry;
+        int eligible = registry.EligibleCount(0) + registry.EligibleCount(1) + registry.EligibleCount(2);
         // Details the PC gate holds hidden are not drawn either. Clamped: a held detail can be an ineligible entry that is not in Eligible.
         int gateHidden = System.Math.Max(0, System.Math.Min(PcGateHidden, eligible - engineHidden));
         return new OverlayHistory.Input

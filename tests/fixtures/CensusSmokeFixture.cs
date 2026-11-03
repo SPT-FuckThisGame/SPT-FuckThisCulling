@@ -11,9 +11,19 @@ var settingsType=assembly.GetType("FuckThisCulling.PluginSettings",true);var hos
 var engineType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
 var gateType=assembly.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate",true);
 var slotType=engineType.GetNestedType("Slot",BindingFlags.NonPublic);
-var boxType=engineType.GetNestedType("Box",BindingFlags.NonPublic);
 int checks=0;
 void Check(bool okay,string why){checks++;if(!okay)throw new Exception("Census smoke fixture: "+why);}
+// A registered slot built from the renderer's real facts (owners, kind, parent, bounds), indexed by renderer: what the census scratch entry used to provide, now through the registry.
+var ownersType=assembly.GetType("FuckThisCulling.Engine.CoverageClassifier+Owners",true);var candidateType=assembly.GetType("FuckThisCulling.Engine.RendererRegistry+Candidate",true);
+int Register(object engine,MeshRenderer renderer)
+{
+    var owners=ownersType.GetMethod("Read",BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic).Invoke(null,new object[]{renderer});
+    var candidate=Activator.CreateInstance(candidateType,flags,null,new object[]{renderer,renderer.GetComponent<MeshFilter>(),renderer.sharedMaterials,owners},null);
+    var registry=KitRegistry(engine);int slot=(int)KitGet(registry,"Count");
+    KitCall(registry,"Place",slot,candidate);KitCall(registry,"Index",slot);return slot;
+}
+// QueryBoxes keeps its box policy in one immutable captured struct: patch one value in a copy and store it back.
+void Cover(object engine,string name,object value){var boxes=KitBoxes(engine);var coverage=KitGet(boxes,"_coverage");KitSet(coverage,name,value);KitSet(boxes,"_coverage",coverage);}
 List<string[]> Csv(string text)
 {
     var rows=new List<string[]>();var fields=new List<string>();var field=new System.Text.StringBuilder();bool quoted=false;
@@ -101,9 +111,9 @@ try
     // Entries not overridden take their real defaults; this fixture formerly left them null, so pin the ones whose absent-value fallback differs from the shipped default.
     var settings=KitSettings(assembly,("StableQueries",8),("CoverJitterCycle",false),("IncludePanes",true),("CullLoot",true),("CullMovables",true),("CullWindows",true),("KeepShadows",true),("PreservedShadowMinDiameter",2f),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f));
     var host=KitHost(assembly,null,"D");var engine=KitEngine(assembly,8,settings,host,null);var gate=KitGate(engine);
-    // The kit initializes the delta cache; this fixture ran without one, so the census reports tiny_hole_held as unavailable.
-    KitSet(engine,"_deltaCache",null);
-    KitSet(engine,"_boxScale",1.05f);KitSet(engine,"_boxPadding",.75f);KitSet(engine,"_staticBoxPadding",-1f);
+    // The kit initializes the delta cache; this fixture ran without one, so the census reports tiny_hole_held as unavailable. RendererSuppression mirrors ownership into the cache it is attached to.
+    KitSetDeltaCache(engine,null);
+    Cover(engine,"BoxScale",1.05f);Cover(engine,"BoxPadding",.75f);Cover(engine,"StaticBoxPadding",-1f);
     var cameraObject=new GameObject("HiZ census smoke disabled camera");objects.Add(cameraObject);
     var camera=cameraObject.AddComponent<Camera>();camera.enabled=false;camera.transform.position=new Vector3(30000,10000,-10);
     camera.nearClipPlane=.1f;camera.farClipPlane=100;KitSet(engine,"_camera",camera);
@@ -122,7 +132,7 @@ try
     KitSet(settings,"StableQueries._typedValue",8);KitSet(settings,"EnableHiZCulling._typedValue",true);
     KitSet(host,"Mode","D");
     Check((string)hashMethod.Invoke(null,new object[]{settings,camera})==dConfigHash,"restoring settings restores the shared configuration hash");
-    var entries=(System.Collections.IList)KitGet(engine,"_entries");var index=(System.Collections.IDictionary)KitGet(engine,"_rendererIndex");
+    int EntryCount()=>(int)KitGet(KitRegistry(engine),"Count");
     // Reuse a loaded map scene without saving, loading or modifying scene assets.
     // A plain Editor scene still exercises real group initialization via reflected membership.
     var mapScene=default(UnityEngine.SceneManagement.Scene);
@@ -154,8 +164,9 @@ try
         // Seven registered entries plus one genuinely unregistered renderer exercise both export paths.
         if(i<7)
         {
-            var entry=KitCall(engine,"CensusEntry",renderer);KitSet(entry,"parent",renderer.transform.parent);KitSet(entry,"rawBounds",renderer.bounds);
-            KitSet(entry,"owned",i==1);index.Add(renderer,entries.Count);entries.Add(entry);
+            int slot=Register(engine,renderer);
+            // Flag-only seed (no baseline or set membership), as the former entry write was; no engine method produces it, so go through RendererSuppression's private writer.
+            KitCall(KitLedgerWriter(engine),"SetOwned",slot,i==1);
         }
     }
     for(int i=0;i<siblingParents.Length;i++)
@@ -165,7 +176,7 @@ try
         go.transform.SetParent(siblingParents[i].transform,true);go.transform.position=new Vector3(30000+i*2,10002,0);
         var renderer=go.GetComponent<MeshRenderer>();renderers.Add(renderer);siblingProxies.Add(renderer);
         renderer.enabled=true;renderer.forceRenderingOff=false;renderer.shadowCastingMode=UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly;
-        Check(!index.Contains(renderer)&&!((System.Collections.IEnumerable)KitGet(gate,"Owned")).Cast<Renderer>().Contains(renderer)
+        Check(KitSlotOf(engine,renderer)<0&&!((System.Collections.IEnumerable)KitGet(gate,"Owned")).Cast<Renderer>().Contains(renderer)
             &&!((System.Collections.IEnumerable)KitGet(gate,"Proxies")).Cast<Renderer>().Contains(renderer)
             &&!((System.Collections.IEnumerable)KitGet(gate,"ShadowLods")).Cast<Renderer>().Contains(renderer),"standalone sibling proxy has no registered entry or PC ownership");
         if(collectedSiblings)KitCall(engine,"CollectSiblingShadowProxy",renderer);
@@ -174,19 +185,17 @@ try
     {
         // No loaded /Locations/ scene: seed exactly the production collector's state shape.
         // This fallback does not claim to cover the collector's scene eligibility predicate.
-        var field=engineType.GetField("_siblingShadowProxies",flags);
-        var membership=(System.Collections.IDictionary)Activator.CreateInstance(field.FieldType);
+        var membership=(System.Collections.IDictionary)KitGet(KitShadows(engine),"_siblingProxies");
         foreach(var renderer in siblingProxies)
         {
-            var state=KitNew(engine,"ShadowLodState");KitSet(state,"renderer",renderer);KitSet(state,"sibling",true);
+            var state=Activator.CreateInstance(assembly.GetType("FuckThisCulling.Engine.ShadowLodState",true),true);KitSet(state,"renderer",renderer);KitSet(state,"sibling",true);
             membership.Add(renderer,state);
         }
-        field.SetValue(engine,membership);
     }
-    var siblingMembership=(System.Collections.IDictionary)KitGet(engine,"_siblingShadowProxies");
+    var siblingMembership=(System.Collections.IDictionary)KitGet(KitShadows(engine),"_siblingProxies");
     Check(siblingMembership!=null&&siblingMembership.Count==2,"exactly two sibling proxies recognized by "+(collectedSiblings?"runtime collector":"reflected membership fallback"));
     KitCall(engine,"InitializeShadowLods");
-    Check(KitStat(engine,"SiblingShadowGroups")==2&&KitStat(engine,"SiblingShadowProxies")==2&&KitStat(engine,"SiblingShadowSuppressed")==1,"runtime initialization reports two sibling groups/proxies and one suppressed");
+    Check(KitStat(KitShadows(engine),"SiblingShadowGroups")==2&&KitStat(KitShadows(engine),"SiblingShadowProxies")==2&&KitStat(KitShadows(engine),"SiblingShadowSuppressed")==1,"runtime initialization reports two sibling groups/proxies and one suppressed");
     for(int i=0;i<siblingProxies.Count;i++)
     {
         var renderer=siblingProxies[i];var state=siblingMembership[renderer];
@@ -210,28 +219,26 @@ try
     var lodGroup=lodRoot.AddComponent<LODGroup>();
     lodGroup.SetLODs(new[]{new LOD(.9f,new Renderer[]{lodRenderers[0]}),new LOD(.0001f,new Renderer[]{lodRenderers[1]})});lodGroup.size=1;
     Check(QualitySettings.lodBias>0&&QualitySettings.lodBias<5&&QualitySettings.maximumLODLevel<=1,"Editor LOD quality settings keep the fixture's expected selection");
-    var boxes=Array.CreateInstance(boxType,entries.Count+1);
-    for(int i=0;i<entries.Count;i++)
+    for(int i=0;i<EntryCount();i++)
     {
-        var box=KitNew(engine,"Box");
+        var box=Activator.CreateInstance(KitBoxType(assembly));
         KitSet(box,"center",renderers[i].bounds.center);KitSet(box,"extent",new Vector3(2,3,4));KitSet(box,"valid",1u);KitSet(box,"tag",37u|(i==0?1024u:0u));
-        boxes.SetValue(box,i);
+        KitSetBox(engine,i,box);
     }
-    KitSet(engine,"_boxes",boxes);
     // Synthetic geometry-selection flags exercise census provenance, not GPU projection.
-    KitSet(engine,"_orientedBounds",true);KitSet(entries[0],"orientedBox",true);
+    Cover(engine,"OrientedBounds",true);((bool[])KitGet(KitBoxes(engine),"_oriented"))[0]=true;
     var handoffOutcomes=(System.Collections.IDictionary)KitGet(gate,"_handoffOutcomes");
     handoffOutcomes.Add(renderers[0],"claimed");
-    KitSet(engine,"_confirmationClock",5L);KitSet(entries[0],"waiting",true);KitSet(entries[0],"confirmationDeadline",12L);KitSet(entries[0],"censusProofStartFrame",Time.frameCount);
+    {var table=KitCandidates(engine);while(KitConfirmationClock(engine)<5)KitCall(table,"AdvanceConfirmationClock");KitCall(table,"EnqueueWaiting",0,(int)(12-KitConfirmationClock(engine)));KitCall(table,"SetCensusProofStartFrame",0,Time.frameCount);}
     var query=KitNew(engine,"Slot");const int token=73;
     KitSet(query,"token",token);KitSet(query,"frame",Time.frameCount);KitSet(query,"position",camera.transform.position);KitSet(query,"rotation",camera.transform.rotation);
-    KitSet(query,"queryProjection",camera.projectionMatrix);KitSet(query,"entryVersions",Enumerable.Repeat(1,entries.Count).ToArray());
+    KitSet(query,"queryProjection",camera.projectionMatrix);KitSet(query,"entryVersions",Enumerable.Repeat(1,EntryCount()).ToArray());
     KitSet(query,"coverageRecorded",true);
     // Synthetic packed lanes, not GPU evidence. The actual matrix helper captures the real camera projection.
-    var packet=new uint[4+(entries.Count+3)/4];packet[4]=0x03020100u;packet[5]=0x00030201u;KitSet(query,"data",packet);
+    var packet=new uint[4+(EntryCount()+3)/4];packet[4]=0x03020100u;packet[5]=0x00030201u;KitSet(query,"data",packet);
     KitCall(engine,"CensusQueryMatrix",query,camera.worldToCameraMatrix);
     var slots=Array.CreateInstance(slotType,3);slots.SetValue(query,0);KitSet(engine,"_slots",slots);KitSet(engine,"_retained",query);
-    KitSet(engine,"_admissionToken",token);KitSet(engine,"<Frozen>k__BackingField",true);KitSet(engine,"<FrozenToken>k__BackingField",token);KitSet(engine,"<FrozenFrame>k__BackingField",Time.frameCount);
+    KitSet(KitConfirmation(engine),"_admissionToken",token);KitSet(engine,"<Frozen>k__BackingField",true);KitSet(engine,"<FrozenToken>k__BackingField",token);KitSet(engine,"<FrozenFrame>k__BackingField",Time.frameCount);
     // Snapshot every existing scene renderer as well as all ten fixture renderers.
     var before=Resources.FindObjectsOfTypeAll<Renderer>().Where(r=>r!=null&&r.gameObject.scene.IsValid()&&r.gameObject.scene.isLoaded)
         .Select(r=>new{Renderer=r,Enabled=r.enabled,Forced=r.forceRenderingOff,Shadow=r.shadowCastingMode}).ToArray();
@@ -277,7 +284,7 @@ try
     MaterialLods(rows,lodRenderers,lodGroup,instancedMaterial,"D");
     ShaderSummary(captureDirectory,rows,"D",lodRenderers[1]);
     foreach(var row in rows.Skip(1))Check(Cell(rows,row,"mode")=="D","every D census row identifies D mode");
-    for(int i=0;i<entries.Count;i++)
+    for(int i=0;i<EntryCount();i++)
     {
         var row=RendererRow(rows,renderers[i]);
         Check(Cell(rows,row,"padded_extent_x")=="2"&&Cell(rows,row,"padded_extent_y")=="3"&&Cell(rows,row,"padded_extent_z")=="4","D census uses cached engine box extents, not recalculated renderer bounds");
@@ -298,7 +305,7 @@ try
     Check(summary.Contains("CULLING CENSUS:")&&summary.Contains("frozen=True queryToken="+token),"summary identifies retained frozen query");
     Check(summary.Contains("NOT GPU draw counts"),"summary retains renderer-state evidence limitation");
     var dMetadata=Metadata(summary,"D");
-    Check(dMetadata["oriented_boxes"]=="enabled:1,oriented:1,fallback:"+(entries.Count-1),"summary counts registered oriented/fallback boxes");
+    Check(dMetadata["oriented_boxes"]=="enabled:1,oriented:1,fallback:"+(EntryCount()-1),"summary counts registered oriented/fallback boxes");
     Check(dMetadata["decal_entries"]=="1","summary counts tagged registered entries, not assessed material metadata");
     var summaryLines=summary.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries);
     Check(summaryLines.Count(line=>line=="SiblingShadowGroups=2 SiblingShadowProxies=2 SiblingShadowSuppressed=1")==1,"summary reports exact initialized sibling counters");

@@ -29,11 +29,11 @@ object Engine(int capacity=32,int budget=128)
     var settings=KitSettings(image,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("KeepShadows",false),("CoverJitterCycle",false),("StableQueries",1),("BoundsScale",1.05f),("BoundsPadding",.75f),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("MaxUnownedDynamicRefreshesPerFrame",budget),("MaxDynamicAuditMilliseconds",1000f),("SlowUnsupportedRecovery",false),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("PreservedShadowMinDiameter",0f),("DecalVisibleSharePercent",0f),("StaticBoundsPadding",-1f));
     var e=KitEngine(image,capacity,settings,KitHost(image,null,"D"),null);engines.Add(e);return e;
 }
-uint Valid(object e,int index)=>(uint)KitGet(((Array)KitGet(e,"_boxes")).GetValue(index),"valid");
+uint Valid(object e,int index)=>(uint)KitGet(KitBox(e,index),"valid");
 void Tick(object e){KitSet(e,"_coverageFrame",-1);KitCall(e,"RefreshCoverage");Check(!(bool)KitGet(e,"_invalid"),"instrumentation must not fail culling");}
 void Packet(object e,int index)
 {
-    int capacity=((Array)KitGet(e,"_boxes")).Length;var data=new uint[4+(capacity+3)/4];data[4+index/4]=1u<<((index&3)*8);KitSet(e,"_budgetFrame",Time.frameCount);KitSet(e,"_hideAttempts",0);KitSet(e,"_confirmationAdmissions",0);KitConsume(e,data,false);
+    int capacity=(int)KitGet(KitBoxes(e),"Capacity");var data=new uint[4+(capacity+3)/4];data[4+index/4]=1u<<((index&3)*8);KitSet(KitScheduler(e),"_budgetFrame",Time.frameCount);KitSet(KitScheduler(e),"_hideAttempts",0);KitSet(KitConfirmation(e),"_confirmationAdmissions",0);KitConsume(e,data,false);
 }
 void Start(string name,object e)
 {
@@ -56,8 +56,8 @@ try
     {
         var e=Engine();var steady=Cube("steady,\"quoted\"\nrenderer");Driver(steady.gameObject);steady.gameObject.AddComponent<Animator>();steady.gameObject.AddComponent<Animation>();int si=KitRegister(e,steady);
         var unvisited=Cube("unvisited");Driver(unvisited.gameObject);KitRegister(e,unvisited);var inactive=Cube("inactive");Driver(inactive.gameObject);inactive.gameObject.SetActive(false);KitRegister(e,inactive);
-        var onlyDeferred=Cube("only deferred");Driver(onlyDeferred.gameObject);int di=KitRegister(e,onlyDeferred);KitSet(KitEntry(e,di),"coldAuditRemaining",(byte)3);
-        Start("population",e);KitSet(KitSettingsOf(e),"MaxUnownedDynamicRefreshesPerFrame._typedValue",1);for(int i=0;i<100;i++){KitSet(e,"_refreshCursor",0);Tick(e);}KitSet(e,"_refreshCursor",3);Tick(e);
+        var onlyDeferred=Cube("only deferred");Driver(onlyDeferred.gameObject);int di=KitRegister(e,onlyDeferred);KitSetColdRemaining(e,di,3);
+        Start("population",e);KitSet(KitSettingsOf(e),"MaxUnownedDynamicRefreshesPerFrame._typedValue",1);for(int i=0;i<100;i++){KitSet(KitAudit(e),"_refreshCursor",0);Tick(e);}KitSet(KitAudit(e),"_refreshCursor",3);Tick(e);
         var added=Cube("added after start");Driver(added.gameObject);KitRegister(e,added);Stop();var rows=Rows("population");Check(rows.Count==5,"one row per actual unique subject, not per visit");
         var s=rows.Single(r=>r["rendererPath"].Contains("quoted"));Check(L(s,"visits")==100&&L(s,"initialDriverFlags")==7&&s["initialReason"]=="UnknownDriver"&&L(s,"everPolicyEligible")==0,"many visits one unique driver combination, no recovery");Check(s["rendererPath"].Contains("\"quoted\"\n"),"CSV quoting survives comma quote newline");
         Check(rows.Single(r=>r["rendererPath"]=="unvisited")["neverObservedChange"]=="0","unvisited never classified unchanged");var deferred=rows.Single(r=>r["rendererPath"]=="only deferred");Check(L(deferred,"deferredVisits")==1&&L(deferred,"fullChecks")==0&&deferred["neverObservedChange"]=="0","deferral is not full eligibility observation");
@@ -71,15 +71,15 @@ try
     // Reparent to real known WindowBreaker: audit membership is removed before subsequent eligibility gain.
     {
         var e=Engine();var r=Cube("adopted");Driver(r.gameObject);int index=KitRegister(e,r);var owner=Node("known window");owner.SetActive(false);var window=owner.AddComponent<EFT.Interactive.WindowBreaker>();window.Renderer=r;owner.SetActive(true);
-        Start("adoption",e);Tick(e);r.transform.SetParent(owner.transform,true);Tick(e);Check((int)KitGet(KitEntry(e,index),"auditIndex")==-1&&Valid(e,index)==1,"real rebind removes audit before gain");Packet(e,index);Check(r.forceRenderingOff,"adopted owner actual suppression");Stop();var row=Rows("adoption").Single();Check(row["removed"]=="1"&&row["everPolicyEligible"]=="1"&&row["everQueryValid"]=="1"&&row["everSuppressedAfterRecovery"]=="1","observation persists after audit exit");KitRestoreAll(e);
+        Start("adoption",e);Tick(e);r.transform.SetParent(owner.transform,true);Tick(e);Check(!KitAudited(e,index)&&Valid(e,index)==1,"real rebind removes audit before gain");Packet(e,index);Check(r.forceRenderingOff,"adopted owner actual suppression");Stop();var row=Rows("adoption").Single();Check(row["removed"]=="1"&&row["everPolicyEligible"]=="1"&&row["everQueryValid"]=="1"&&row["everSuppressedAfterRecovery"]=="1","observation persists after audit exit");KitRestoreAll(e);
     }
     // Policy eligibility != query validity. Boundary snapshots do not turn native disabled into eligible recovery.
     {
         var e=Engine();var disabled=Cube("native disabled");disabled.enabled=false;KitRegister(e,disabled);var forced=Cube("forced off");forced.forceRenderingOff=true;KitRegister(e,forced);
-        var noMesh=Cube("no mesh");int ni=KitRegister(e,noMesh);noMesh.GetComponent<MeshFilter>().sharedMesh=null;KitCall(e,"RefreshDynamicEntry",ni);
+        var noMesh=Cube("no mesh");int ni=KitRegister(e,noMesh);noMesh.GetComponent<MeshFilter>().sharedMesh=null;KitCall(KitLifecycle(e),"RefreshDynamicEntryCore",ni,false,false);
         Start("query",e);Tick(e);Stop();var rows=Rows("query");Check(rows.All(r=>r["initialReason"]=="Eligible"&&r["everPolicyEligible"]=="0"),"already policy eligible never recovered");Check(rows.Single(r=>r["rendererPath"]=="native disabled")["initialQueryInvalidReason"]=="native-disabled","native disabled reason");Check(rows.Single(r=>r["rendererPath"]=="forced off")["initialQueryInvalidReason"]=="forced-off","forced off reason");Check(rows.Single(r=>r["rendererPath"]=="no mesh")["initialQueryInvalidReason"]=="no-mesh","no mesh reason");Check(rows.All(r=>r["everQueryValid"]=="0"),"no false query recovery");KitRestoreAll(e);
     }
-    // Retire/reuse uses a new Entry identity, even when slot and renderer ID are reused.
+    // Retire/reuse uses a new slot incarnation, even when slot and renderer ID are reused.
     {
         var e=Engine();var r=Cube("same renderer reused");Driver(r.gameObject);int index=KitRegister(e,r);Start("reuse",e);Tick(e);KitRetire(e,index);int replacement=KitRegister(e,r);Check(replacement==index,"fixture actually reuses slot");Tick(e);Stop();var rows=Rows("reuse");Check(rows.Count==2&&rows.Select(rw=>rw["uniqueSubjectId"]).Distinct().Count()==2&&rows.Select(rw=>rw["incarnation"]).Distinct().Count()==2,"incarnation identity survives renderer and slot reuse");Check(rows.Single(rw=>rw["retired"]=="1")["everQueryValid"]=="0","replacement cannot recover retired subject");KitRestoreAll(e);
     }
@@ -93,10 +93,10 @@ try
     {
         var e=Engine();var r=Cube("destroyed audit renderer");Driver(r.gameObject);KitRegister(e,r);Start("destroyed",e);Tick(e);Object.DestroyImmediate(r.gameObject);Tick(e);Stop();var row=Rows("destroyed").Single();Check(row["retired"]=="1"&&row["removed"]=="1"&&row["exitStatus"]=="retired"&&row["neverObservedChange"]=="0","actual native destruction retires/censors subject");KitRestoreAll(e);
     }
-    // InspectOwner deliberately retires the old Entry; replacement known-owner entries are not phantom audit subjects.
+    // InspectOwner deliberately retires the old incarnation; replacement known-owner slots are not phantom audit subjects.
     {
         var e=Engine();var r=Cube("inspected adoption");Driver(r.gameObject);KitRegister(e,r);var owner=Node("inspected native window");owner.SetActive(false);var window=owner.AddComponent<EFT.Interactive.WindowBreaker>();window.Renderer=r;owner.SetActive(true);
-        Start("inspected-owner",e);Tick(e);r.transform.SetParent(owner.transform,true);KitCall(e,"InspectOwner",window);Stop();var row=Rows("inspected-owner").Single();Check(row["retired"]=="1"&&row["everPolicyEligible"]=="0"&&row["everQueryValid"]=="0","new recognized-owner incarnation cannot recover retired audit subject");KitRestoreAll(e);
+        Start("inspected-owner",e);Tick(e);r.transform.SetParent(owner.transform,true);KitCall(KitLifecycle(e),"InspectOwner",window);Stop();var row=Rows("inspected-owner").Single();Check(row["retired"]=="1"&&row["everPolicyEligible"]=="0"&&row["everQueryValid"]=="0","new recognized-owner incarnation cannot recover retired audit subject");KitRestoreAll(e);
     }
     // Engine cutover / null mode / reenter and separate captures retain no mixed epochs or study references.
     {
@@ -112,7 +112,7 @@ try
     }
     // A one-off boundary failure is incomplete evidence, never a culling failure or a silently valid zero census.
     {
-        var e=Engine();var r=Cube("snapshot failure");Driver(r.gameObject);KitRegister(e,r);Start("incomplete",e);var population=(List<int>)KitGet(e,"_coverageAuditEntries");population.Add(int.MaxValue);Stop();population.RemoveAt(population.Count-1);Check(!(bool)KitGet(e,"_invalid"),"study failure does not call culling Fail");var summary=Csv(run+"/incomplete.csv.audit-summary.csv");Check(summary.All(row=>row["studyStatus"]=="incomplete"&&row["studyError"].Length>0),"boundary errors explicitly invalidate evidence");KitRestoreAll(e);
+        var e=Engine();var r=Cube("snapshot failure");Driver(r.gameObject);KitRegister(e,r);Start("incomplete",e);int phantom=31;KitCall(KitAuditLanes(e),"AddAudited",phantom);Stop();KitCall(KitAuditLanes(e),"RemoveAudited",phantom);Check(!(bool)KitGet(e,"_invalid"),"study failure does not call culling Fail");var summary=Csv(run+"/incomplete.csv.audit-summary.csv");Check(summary.All(row=>row["studyStatus"]=="incomplete"&&row["studyError"].Length>0),"boundary errors explicitly invalidate evidence");KitRestoreAll(e);
     }
     // Same current method, same native objects, same real visit sequence; timed batches exclude capture boundary costs.
     {
@@ -123,7 +123,7 @@ try
         {
             bool on=(round+order)%2==1;var e=Engine(128);foreach(var r in rs)KitRegister(e,r);for(int n=0;n<8;n++){KitSet(e,"_coverageFrame",-1);refresh(e);}if(on)Start("timing-"+round,e);
             long ticks=0;for(int n=0;n<32;n++){KitSet(e,"_coverageFrame",-1);long before=System.Diagnostics.Stopwatch.GetTimestamp();refresh(e);ticks+=System.Diagnostics.Stopwatch.GetTimestamp()-before;Check(KitStat(e,"CoverageAuditChecks")==128&&!(bool)KitGet(e,"_invalid"),"same full native visit sequence and nonbinding ceiling in every timed arm");}
-            string state=string.Join(";",Enumerable.Range(0,128).Select(n=>Valid(e,n)+":"+KitVersion(e,n)+":"+KitGet(KitEntry(e,n),"coldAuditRemaining")+":"+rs[n].enabled+":"+rs[n].forceRenderingOff+":"+rs[n].shadowCastingMode));states.Add(state);Check(states.All(s=>s==state),"capture ON/OFF preserves actual native state + visit outcomes");
+            string state=string.Join(";",Enumerable.Range(0,128).Select(n=>Valid(e,n)+":"+KitVersion(e,n)+":"+KitColdRemaining(e,n)+":"+rs[n].enabled+":"+rs[n].forceRenderingOff+":"+rs[n].shadowCastingMode));states.Add(state);Check(states.All(s=>s==state),"capture ON/OFF preserves actual native state + visit outcomes");
             if(on){Stop();Check(Rows("timing-"+round).Sum(rw=>L(rw,"visits"))==4096,"capture visits match same actual current method");}
             timings.AppendLine(string.Join(",",round,on?"capture-on":"capture-off",32,4096,N(ticks*1000.0/System.Diagnostics.Stopwatch.Frequency)));KitRestoreAll(e);
         }

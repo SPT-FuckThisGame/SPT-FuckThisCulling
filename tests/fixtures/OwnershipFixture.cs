@@ -10,10 +10,13 @@ void Check(bool okay,string what){assertions++;if(!okay)throw new Exception("Own
 var settings=KitSettings(assembly,("KeepShadows",true),("MotionDistance",1.5f),("MotionAngle",8f),("MaxAge",6),("DisableHiddenLodGroups",false));
 var host=KitHost(assembly,null,0);var engine=KitEngine(assembly,3,settings,host,null);
 var keep=KitGet(settings,"KeepShadows");
+// The gate is captured at construction by the engine and its components; KitUseGate swaps every holder (engine, disabled-LOD controller, shadow policy, follow lanes, gate-hold tracker, behind, suppression).
 // The kit initializes the full registry; restore the minimal uninitialized state this fixture always ran with.
-KitSet(engine,"_pc",null);KitSet(engine,"_slots",null);KitSet(engine,"_mask",0);KitSet(engine,"_generation",0);KitSet(engine,"_registryReady",false);
+KitUseGate(engine,null);KitSet(engine,"_slots",null);KitSet(engine,"_mask",0);KitSetGeneration(engine,0);KitSet(engine,"_core.Registry._open",false);
 var cube=GameObject.CreatePrimitive(PrimitiveType.Cube);cube.name="FuckThisCulling ownership fixture";cube.layer=31;cube.transform.position=new Vector3(30000,10000,0);
-var renderer=cube.GetComponent<MeshRenderer>();KitInjectEntry(engine,renderer,1);var entry=KitEntry(engine,0);
+var renderer=cube.GetComponent<MeshRenderer>();KitInjectEntry(engine,renderer,1);
+bool DisabledHide()=>(bool)KitCall(KitLedger(engine),"DisabledHide",0);
+void SetPc(bool pc)=>KitCall(KitRegistry(engine),"SetPcMembership",0,pc,false);
 var cameraObject=new GameObject("FuckThisCulling fixture camera");var camera=cameraObject.AddComponent<Camera>();camera.enabled=false;camera.cullingMask=1<<31;camera.transform.position=new Vector3(30000,10000,-5);camera.clearFlags=CameraClearFlags.SolidColor;camera.backgroundColor=Color.black;camera.nearClipPlane=.1f;camera.farClipPlane=10;
 var rt=new RenderTexture(64,64,24,RenderTextureFormat.ARGB32);rt.Create();camera.targetTexture=rt;
 var matShader=Shader.Find("Hidden/Internal-Colored");if(matShader==null)throw new Exception("Fixture unlit shader unavailable");
@@ -28,7 +31,7 @@ try
 {
     renderer.shadowCastingMode=UnityEngine.Rendering.ShadowCastingMode.On;
     int visiblePixels=Pixels();Check(visiblePixels>0,"baseline cube visible");
-    renderer.enabled=false;KitHide(engine,0);Check(!(bool)KitGet(entry,"owned"),"external disabled renderer never acquired");renderer.enabled=true;
+    renderer.enabled=false;KitHide(engine,0);Check(!KitOwned(engine,0),"external disabled renderer never acquired");renderer.enabled=true;
     KitHide(engine,0);Check(renderer.enabled&&renderer.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly,"preserve shadow policy");
     long writes=KitStat(engine,"StateWrites");KitHide(engine,0);Check(KitStat(engine,"StateWrites")==writes,"duplicate hide does not write again");
     int shadowOnlyPixels=Pixels();Check(shadowOnlyPixels==0,"ShadowsOnly removes camera colour output");
@@ -41,28 +44,28 @@ try
     var gateType=assembly.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate",true);var gate=Activator.CreateInstance(gateType,true);
     var gateDetails=(HashSet<Renderer>)KitGet(gate,"_details");var gateExternal=(HashSet<Renderer>)KitGet(gate,"_externalEnabledWriters");
     var shadowOn=UnityEngine.Rendering.ShadowCastingMode.On;
-    KitSet(engine,"_pc",gate);KitSet(keep,"_typedValue",false);renderer.enabled=true;renderer.forceRenderingOff=false;renderer.shadowCastingMode=shadowOn;
+    KitUseGate(engine,gate);KitSet(keep,"_typedValue",false);renderer.enabled=true;renderer.forceRenderingOff=false;renderer.shadowCastingMode=shadowOn;
     Check(!(bool)KitCall(gate,"CanDisable",renderer)&&!(bool)KitCall(gate,"CanDisable",(Renderer)null),"CanDisable rejects renderers outside PC details and null");
-    gateDetails.Add(renderer);KitSet(entry,"pc",true);Check((bool)KitCall(gate,"CanDisable",renderer),"CanDisable accepts a PC detail without external enabled writers");
+    gateDetails.Add(renderer);SetPc(true);Check((bool)KitCall(gate,"CanDisable",renderer),"CanDisable accepts a PC detail without external enabled writers");
     long pcWrites=KitStat(engine,"StateWrites");KitHide(engine,0);
-    Check((bool)KitGet(entry,"owned")&&!renderer.enabled&&!renderer.forceRenderingOff&&(bool)KitGet(entry,"disabledHide")&&renderer.shadowCastingMode==shadowOn,"PC detail hides with enabled=false and no force-off");
+    Check(KitOwned(engine,0)&&!renderer.enabled&&!renderer.forceRenderingOff&&DisabledHide()&&renderer.shadowCastingMode==shadowOn,"PC detail hides with enabled=false and no force-off");
     Check(KitStat(engine,"StateWrites")==pcWrites+1&&Pixels()==0,"disabled PC detail is one write and removes colour output");
-    KitRestoreAll(engine);Check(renderer.enabled&&!renderer.forceRenderingOff&&!(bool)KitGet(entry,"disabledHide")&&!(bool)KitGet(entry,"owned"),"restore re-enables disabled PC detail and clears the flag");
+    KitRestoreAll(engine);Check(renderer.enabled&&!renderer.forceRenderingOff&&!DisabledHide()&&!KitOwned(engine,0),"restore re-enables disabled PC detail and clears the flag");
     Check(KitStat(engine,"StateWrites")==pcWrites+2&&Pixels()==visiblePixels,"PC detail restore is one write and colour output returns");
     KitHide(engine,0);renderer.enabled=true;pcWrites=KitStat(engine,"StateWrites");KitRestoreAll(engine);
-    Check(renderer.enabled&&!renderer.forceRenderingOff&&!(bool)KitGet(entry,"disabledHide")&&!(bool)KitGet(entry,"owned"),"externally re-enabled PC detail is relinquished, not disabled again");
+    Check(renderer.enabled&&!renderer.forceRenderingOff&&!DisabledHide()&&!KitOwned(engine,0),"externally re-enabled PC detail is relinquished, not disabled again");
     Check(KitStat(engine,"StateWrites")==pcWrites&&KitOwnedCount(engine)==0,"relinquished PC detail restore performs no writes");
     gateExternal.Add(renderer);Check(!(bool)KitCall(gate,"CanDisable",renderer),"CanDisable rejects PC detail with a known external enabled writer");
-    KitHide(engine,0);Check((bool)KitGet(entry,"owned")&&renderer.enabled&&renderer.forceRenderingOff&&!(bool)KitGet(entry,"disabledHide"),"externally written PC detail keeps forceRenderingOff hide");
+    KitHide(engine,0);Check(KitOwned(engine,0)&&renderer.enabled&&renderer.forceRenderingOff&&!DisabledHide(),"externally written PC detail keeps forceRenderingOff hide");
     KitRestoreAll(engine);Check(renderer.enabled&&!renderer.forceRenderingOff,"force-off hide of externally written PC detail restores");gateExternal.Remove(renderer);
     gateDetails.Remove(renderer);Check(!(bool)KitCall(gate,"CanDisable",renderer),"CanDisable rejects renderer removed from PC details");
-    KitHide(engine,0);Check(renderer.enabled&&renderer.forceRenderingOff&&!(bool)KitGet(entry,"disabledHide"),"PC-flagged entry outside gate details keeps forceRenderingOff");KitRestoreAll(engine);
-    KitSet(entry,"pc",false);KitHide(engine,0);Check(renderer.enabled&&renderer.forceRenderingOff&&!(bool)KitGet(entry,"disabledHide"),"non-PC renderer keeps forceRenderingOff");KitRestoreAll(engine);Check(renderer.enabled&&!renderer.forceRenderingOff,"non-PC force-off restores");
-    gateDetails.Add(renderer);KitSet(entry,"pc",true);KitSet(keep,"_typedValue",true);renderer.shadowCastingMode=shadowOn;
-    KitHide(engine,0);Check((bool)KitGet(entry,"owned")&&renderer.enabled&&!renderer.forceRenderingOff&&!(bool)KitGet(entry,"disabledHide")&&renderer.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly,"shadow-preserving PC detail uses ShadowsOnly, not enabled=false");
+    KitHide(engine,0);Check(renderer.enabled&&renderer.forceRenderingOff&&!DisabledHide(),"PC-flagged entry outside gate details keeps forceRenderingOff");KitRestoreAll(engine);
+    SetPc(false);KitHide(engine,0);Check(renderer.enabled&&renderer.forceRenderingOff&&!DisabledHide(),"non-PC renderer keeps forceRenderingOff");KitRestoreAll(engine);Check(renderer.enabled&&!renderer.forceRenderingOff,"non-PC force-off restores");
+    gateDetails.Add(renderer);SetPc(true);KitSet(keep,"_typedValue",true);renderer.shadowCastingMode=shadowOn;
+    KitHide(engine,0);Check(KitOwned(engine,0)&&renderer.enabled&&!renderer.forceRenderingOff&&!DisabledHide()&&renderer.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly,"shadow-preserving PC detail uses ShadowsOnly, not enabled=false");
     KitRestoreAll(engine);Check(renderer.enabled&&!renderer.forceRenderingOff&&renderer.shadowCastingMode==shadowOn,"ShadowsOnly PC detail restores");
-    gateDetails.Clear();KitSet(entry,"pc",false);KitSet(engine,"_pc",null);
-    KitSet(engine,"_width",64);KitSet(engine,"_height",64);KitSet(engine,"_mask",camera.cullingMask);KitSet(engine,"_generation",1);
+    gateDetails.Clear();SetPc(false);KitUseGate(engine,null);
+    KitSet(engine,"_width",64);KitSet(engine,"_height",64);KitSet(engine,"_mask",camera.cullingMask);KitSetGeneration(engine,1);
     var slot=KitNew(engine,"Slot");KitSet(slot,"frame",Time.frameCount);KitSet(slot,"generation",1);KitSet(slot,"position",camera.transform.position);KitSet(slot,"rotation",camera.transform.rotation);KitSet(slot,"projection",camera.projectionMatrix);
     Check((string)KitCall(engine,"Stale",slot,camera)=="","current pose accepted");
     camera.transform.position+=Vector3.right*.5f;Check((string)KitCall(engine,"Stale",slot,camera)=="","permissive translation accepted");

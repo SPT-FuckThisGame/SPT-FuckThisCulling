@@ -2,10 +2,10 @@
 EditorApplication.isPaused=true;
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-var engine=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
+var boxes=assembly.GetType("FuckThisCulling.Engine.QueryBoxes",true);
 const BindingFlags flags=BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance|BindingFlags.Static;
-var axesType=engine.GetNestedType("BoxAxes",BindingFlags.NonPublic);
-var helper=engine.GetMethod("TryOrientedAxes",flags);
+var axesType=boxes.GetNestedType("BoxAxes",BindingFlags.NonPublic);
+var helper=boxes.GetMethod("TryOrientedAxes",flags);
 int checks=0;
 void Check(bool okay,string why){checks++;if(!okay)throw new Exception("Oriented bounds CPU fixture: "+why);}
 bool Near(Vector3 actual,Vector3 expected,float tolerance=.0002f)=>(actual-expected).sqrMagnitude<=tolerance*tolerance;

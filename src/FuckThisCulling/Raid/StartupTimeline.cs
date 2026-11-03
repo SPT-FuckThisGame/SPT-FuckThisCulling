@@ -138,11 +138,11 @@ internal sealed class StartupTimeline
     internal double HandoffElapsedMs() => (System.Diagnostics.Stopwatch.GetTimestamp() - _handoffClock) * 1000d / System.Diagnostics.Stopwatch.Frequency;
 
     // The caller clears its own "preparation reported" flag, which belongs to the preparation owner.
-    internal void LogStartupRestart(string reason, VisibilityEngine.StartupPreparation preparation)
+    internal void LogStartupRestart(string reason, StartupPreparation preparation)
     {
         Log.Debug(
             $"Hi-Z startup restart: {reason}; redoing phases [all]; progress before restart {preparation?.Phase ?? "inactive"} " +
-            $"{StartupNumber(preparation?.TotalMs ?? 0)} ms; elapsed since Running {StartupOffset(Time.realtimeSinceStartupAsDouble)} s");
+            $"{StartupNumber(preparation?.Timings.TotalMs ?? 0)} ms; elapsed since Running {StartupOffset(Time.realtimeSinceStartupAsDouble)} s");
         _prepComplete = double.NaN;
     }
 
@@ -156,24 +156,24 @@ internal sealed class StartupTimeline
         Log.Debug($"Hi-Z startup step {step}: {StartupNumber(milliseconds)} ms [{phases}] at {StartupOffset(Time.realtimeSinceStartupAsDouble)} s after Running");
     }
 
-    internal void LogStartupPreparationComplete(VisibilityEngine.StartupPreparation preparation)
+    internal void LogStartupPreparationComplete(StartupPreparation preparation)
     {
         _prepComplete = Time.realtimeSinceStartupAsDouble;
         string countdown = double.IsNaN(_countdown) ? "not seen yet" : "seen at " + StartupOffset(_countdown) + " s";
         string started = double.IsNaN(_started) ? "not yet" : "at " + StartupOffset(_started) + " s";
         _notice.Report($"Hi-Z startup: preparation complete at {StartupOffset(_prepComplete)} s after Running " +
-            $"({StartupNumber(_prepComplete - _prepStart)} s wall, {StartupNumber(preparation.TotalMs)} ms CPU, {preparation.Frames} frames, " +
-            $"avg {StartupNumber(preparation.TotalMs / Math.Max(1, preparation.Frames))} ms/frame); phases [{preparation.PhaseTimeline}]; countdown {countdown}; started {started}");
-        Log.Debug($"Hi-Z startup step costs: [{preparation.StepCostSummary}]");
+            $"({StartupNumber(_prepComplete - _prepStart)} s wall, {StartupNumber(preparation.Timings.TotalMs)} ms CPU, {preparation.Timings.Frames} frames, " +
+            $"avg {StartupNumber(preparation.Timings.TotalMs / Math.Max(1, preparation.Timings.Frames))} ms/frame); phases [{preparation.Timings.PhaseTimeline}]; countdown {countdown}; started {started}");
+        Log.Debug($"Hi-Z startup step costs: [{preparation.Timings.StepCostSummary}]");
     }
 
-    internal void LogStartupActive(VisibilityEngine.StartupPreparation pending)
+    internal void LogStartupActive(StartupPreparation pending)
     {
         _active = Time.realtimeSinceStartupAsDouble;
         string relative = double.IsNaN(_started) ? "before raid start" : StartupNumber(_active - _started) + " s after raid start";
         Log.Debug($"Hi-Z startup timeline: running={StartupOffset(_running)} s, prepStart={StartupOffset(_prepStart)}, lootReady={StartupOffset(_lootReady)}, " +
             $"cameraActive={StartupOffset(_cameraActive)}, countdown={StartupOffset(_countdown)}, prepComplete={StartupOffset(_prepComplete)}, " +
             $"handoffStart={StartupOffset(_handoffStart)} ({(_handoffLoading ? "loading" : "raid")}), started={StartupOffset(_started)}, active={StartupOffset(_active)}; " +
-            $"Hi-Z active {relative}; handoff {StartupNumber(_active - _handoffStart)} s wall, {pending.HandoffFrames} cursor advances, {StartupNumber(pending.HandoffCpuMs)} ms CPU");
+            $"Hi-Z active {relative}; handoff {StartupNumber(_active - _handoffStart)} s wall, {pending.Timings.HandoffFrames} cursor advances, {StartupNumber(pending.Timings.HandoffCpuMs)} ms CPU");
     }
 }

@@ -30,6 +30,8 @@ internal static class Program
             Group(DeltaCacheTests.BehindLanes);
             Group(DeltaCacheTests.VisibleReasons);
             Group(DeltaCacheTests.Bounds);
+            Group(SlotCollectionsTests.DenseSet);
+            Group(SlotCollectionsTests.Fifo);
             Group(StepCostHistogramTests.Run);
             Group(ProfileAggregationTests.Run);
             Console.WriteLine($"UNIT_TESTS_PASS groups={_groups} checks={_checks} elapsedMs={elapsed.ElapsedMilliseconds}");

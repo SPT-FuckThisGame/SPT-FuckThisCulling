@@ -121,9 +121,13 @@ foreach(var size in new[]{new Vector2Int(800,450),new Vector2Int(1280,720),new V
 }
 var engineType=a.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
 var engine=KitEmpty(engineType);
-KitSet(engine,"Suppressed",new int[]{10,20,5});KitSet(engine,"Eligible",new int[]{20,30,10});
+// The uninitialized engine has no composition root; the eligible counts live in the registry of an EngineCore built through its constructor (KitAttachCore).
+KitAttachCore(engine,a,null);
+KitSet(KitRegistry(engine),"_eligible",new int[]{20,30,10});
+// No engine method produces a bare suppressed count, so seed the ledger through the private writer inside RendererSuppression.
+{var ledgerWriter=KitLedgerWriter(engine);int[] seedSuppressed={10,20,5};for(int kind=0;kind<seedSuppressed.Length;kind++)for(int n=0;n<seedSuppressed[kind];n++)KitCall(ledgerWriter,"IncrementSuppressed",kind);}
 KitSet(engine,"OverlayPrepareMs",1.25);KitSet(engine,"OverlayConsumeMs",2.5);KitSet(engine,"OverlayOtherMs",3.0);KitSet(engine,"OverlayCallbackMs",.75);
-KitSet(engine,"StateWrites",100L);KitSet(engine,"HideTransitions",80L);KitSet(engine,"RestoreTransitions",10L);
+{var suppression=KitSuppression(engine);KitSet(suppression,"_stateWrites",100L);KitSet(suppression,"_hideTransitions",80L);KitSet(suppression,"_restoreTransitions",10L);}
 var metrics=KitCall(engine,"OverlayMetrics");
 Check(Near(Value(metrics,"Prepare")+Value(metrics,"Consume")+Value(metrics,"Callback"),7.5),"measured CPU includes other-camera restores");
 Check(Value(metrics,"Writes")==100&&Value(metrics,"Hides")==80&&Value(metrics,"Reveals")==10,"all native writes remain distinct from hide/reveal counts, including shadow work");

@@ -10,7 +10,7 @@ if(shader==null){bundle.Unload(true);throw new Exception("Packaged compute unava
 var names=new[]{"farTinyTagged","nearTinyTagged","farTinyUntagged","farLargeTagged","nearCrossing","insideCamera","behindCamera","invalidBounds"};
 var centers=new[]{new Vector3(0,0,-120),new Vector3(0,0,-80),new Vector3(0,0,-120),new Vector3(0,0,-120),new Vector3(0,0,-.1f),Vector3.zero,new Vector3(0,0,1),new Vector3(float.NaN,0,-120)};
 var extents=new[]{.05f,.05f,.05f,50f,.05f,1f,.05f,.05f};
-var boxType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine").GetNestedType("Box",BindingFlags.NonPublic);
+var boxType=assembly.GetType("FuckThisCulling.Engine.QueryBoxes").GetNestedType("Box",BindingFlags.NonPublic);
 var boxes=Array.CreateInstance(boxType,names.Length);
 for(int i=0;i<names.Length;i++){
     var box=Activator.CreateInstance(boxType);

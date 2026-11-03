@@ -20,7 +20,7 @@ internal sealed class HiZController : IEngineHost
     private readonly Func<Benchmark> _benchmark;
     private readonly PcGeometryGate _gate = new PcGeometryGate();
     private VisibilityEngine _engine;
-    private VisibilityEngine.StartupPreparation _preparation;
+    private StartupPreparation _preparation;
     private bool _preparationReported;
     private GameWorld _engineWorld;
     private GameWorld _world;
@@ -226,16 +226,16 @@ internal sealed class HiZController : IEngineHost
         {
             active = pending.AdvanceHandoff(double.PositiveInfinity);
         }
-        while (active == null && !pending.Cancelled && pending.Phase != "WaitCamera");
+        while (active == null && !pending.Committed && !pending.Cancelled && pending.Phase != "WaitCamera");
         if (active == null)
             return;
         _engine = active;
         _preparation = null;
         _preparationReported = false;
         Mode = TestMode.D;
-        _timeline.LogStartupStep("C", _timeline.HandoffElapsedMs(), pending.HandoffTotals);
+        _timeline.LogStartupStep("C", _timeline.HandoffElapsedMs(), pending.Timings.HandoffTotals);
         _timeline.LogStartupActive(pending);
-        Log.Info($"Hi-Z activation: preparation={pending.TotalMs:F1} ms, candidates={pending.HandoffCandidateCount} [{pending.PhaseTotals}]; switch [{pending.HandoffTotals}] ms");
+        Log.Info($"Hi-Z activation: preparation={pending.Timings.TotalMs:F1} ms, candidates={pending.Timings.HandoffCandidateCount} [{pending.Timings.PhaseTotals}]; switch [{pending.Timings.HandoffTotals}] ms");
         Report("Hi-Z culling on; PC static geometry writers suppressed; PC dynamic grid kept live for bot/player culling; " + _gate.Status + _engine.DisabledLodStatus);
         LogConfigurationMenuState("Hi-Z culling on");
     }
@@ -275,7 +275,7 @@ internal sealed class HiZController : IEngineHost
         {
             bool locations = false;
             for (int i = 0; i < SceneManager.sceneCount; i++)
-                if (VisibilityEngine.StartupPreparation.LocationScene(SceneManager.GetSceneAt(i)))
+                if (StartupPreparation.LocationScene(SceneManager.GetSceneAt(i)))
                 {
                     locations = true;
                     break;
@@ -284,7 +284,7 @@ internal sealed class HiZController : IEngineHost
                 return;
             _timeline.ClearStartupAttempt();
             _timeline.BeginPreparation();
-            _preparation = new VisibilityEngine.StartupPreparation(this, Settings, Raid, _assets, _timeline, _gate);
+            _preparation = new StartupPreparation(this, Settings, Raid, _assets, _timeline, _gate);
             for (int i = 0; i < SceneManager.sceneCount; i++)
                 _preparation.AddScene(SceneManager.GetSceneAt(i));
             Report("Hi-Z preparing: vanilla Perfect Culling remains active");
@@ -297,13 +297,13 @@ internal sealed class HiZController : IEngineHost
         if (!_timeline.StepAComplete)
         {
             _timeline.MarkStepAComplete();
-            _timeline.LogStartupStep("A", stepClock.Elapsed.TotalMilliseconds, _preparation.TakeStepPhaseTotals());
+            _timeline.LogStartupStep("A", stepClock.Elapsed.TotalMilliseconds, _preparation.Timings.TakeStepPhaseTotals());
             return; // A and B are deliberately separate blocking Updates.
         }
         if (_preparation.Complete && !_preparationReported)
         {
             _preparationReported = true;
-            _timeline.LogStartupStep("B", stepClock.Elapsed.TotalMilliseconds, _preparation.TakeStepPhaseTotals());
+            _timeline.LogStartupStep("B", stepClock.Elapsed.TotalMilliseconds, _preparation.Timings.TakeStepPhaseTotals());
             _timeline.LogStartupPreparationComplete(_preparation);
         }
     }

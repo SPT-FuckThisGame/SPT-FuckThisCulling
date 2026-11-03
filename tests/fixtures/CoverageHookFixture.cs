@@ -48,7 +48,7 @@ object Registry()
     var settings=KitSettings(assembly,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("KeepShadows",false),("BoundsScale",1.05f),("BoundsPadding",.75f),("StaticBoundsPadding",-1f),("DisableHiddenLodGroups",false),("PreservedShadowMinDiameter",0f));
     var registry=KitEngine(assembly,16,settings,KitHost(assembly,null,"D"),null);
     // The kit binds the PC detail hooks on its gate; the old registry left the gate unhooked.
-    KitCall(registry,"UnbindPcDetailHooks");
+    KitUnbindGateObserver(registry);
     return registry;
 }
 try
@@ -156,7 +156,7 @@ try
     int generation=(int)KitGet(lifecycle,"MutationGeneration");
     int journalScans=(int)KitGet(lifecycle,"JournalRendererScans");
     long lookupScans=KitStat(registry,"OwnerLookupScans");
-    int queueCount=((Queue<Component>)KitGet(registry,"_ownerQueue")).Count;
+    int queueCount=(int)KitGet(KitRegistry(registry),"OwnerQueueCount");
     long allocationProbe=GC.GetAllocatedBytesForCurrentThread();var probe=new byte[8192];
     bool allocationAvailable=GC.GetAllocatedBytesForCurrentThread()-allocationProbe>=8192;GC.KeepAlive(probe);
     // Warm native lookups and delegate dispatch before the allocation interval.
@@ -170,53 +170,57 @@ try
         ((HashSet<MeshRenderer>)KitGet(lifecycle,"ChangedRenderers")).Count==0,"held gear never journals owners/renderers or changes generation");
     Check((int)KitGet(lifecycle,"JournalRendererScans")==journalScans&&KitStat(registry,"OwnerLookupScans")==lookupScans,
         "held bot weapon/ammo and player Init never scan descendants");
-    Check(((Queue<Component>)KitGet(registry,"_ownerQueue")).Count==queueCount&&
-        ((HashSet<Component>)KitGet(registry,"_retiredOwners")).Count==0,"held events do not grow discovery or retired-owner collections");
+    Check((int)KitGet(KitRegistry(registry),"OwnerQueueCount")==queueCount&&
+        ((HashSet<Component>)KitGet(KitRegistry(registry),"_retiredOwners")).Count==0,"held events do not grow discovery or retired-owner collections");
     var pooledObject=Inactive("irrelevant pooled equipment");var pooled=pooledObject.AddComponent<EFT.Interactive.LootItem>();
     hookBefore(pooled,true);
     int poolGeneration=(int)KitGet(lifecycle,"MutationGeneration"),poolScans=(int)KitGet(lifecycle,"JournalRendererScans");
     for(int n=0;n<32;n++){hookBefore(pooled,false);hookAfter(pooled,false);}
     Check((int)KitGet(lifecycle,"MutationGeneration")==poolGeneration&&(int)KitGet(lifecycle,"JournalRendererScans")==poolScans&&
-        KitStat(registry,"OwnerLookupScans")==lookupScans&&((Queue<Component>)KitGet(registry,"_ownerQueue")).Count==queueCount,
+        KitStat(registry,"OwnerLookupScans")==lookupScans&&(int)KitGet(KitRegistry(registry),"OwnerQueueCount")==queueCount,
         "inactive returned pool gear cannot journal repeatedly, discover descendants or enqueue nested mutations");
     // An inactive, previously registered world item is still restored on adoption.
     // Keeping it inactive avoids native LootItem Awake/OnEnable gameplay setup.
     var world=Inactive("world loot pickup");var worldOwner=world.AddComponent<EFT.Interactive.LootItem>();
     var detail=GameObject.CreatePrimitive(PrimitiveType.Cube);objects.Add(detail);detail.transform.SetParent(world.transform,false);
     var renderer=detail.GetComponent<MeshRenderer>();
-    int index=KitAddCandidate(registry,renderer);var entry=KitEntry(registry,index);
-    KitSet(entry,"owned",true);KitSet(entry,"ownedIndex",0);KitSet(entry,"oldForce",false);
-    KitSet(entry,"oldShadow",renderer.shadowCastingMode);KitSet(entry,"appliedShadow",renderer.shadowCastingMode);
-    ((List<int>)KitGet(registry,"_owned")).Add(index);((int[])KitGet(registry,"Suppressed"))[KitKind(registry,index)]++;
+    int index=KitAddCandidate(registry,renderer);var incarnation=KitIncarnation(registry,index);
+    // No engine method claims a renderer without proof traffic, so seed the ledger through RendererSuppression's private writer.
+    var ledgerWriter=KitLedgerWriter(registry);
+    KitCall(ledgerWriter,"SetOwned",index,true);KitCall(ledgerWriter,"CaptureBaseline",index,renderer.shadowCastingMode);
+    KitCall(ledgerWriter,"SetAppliedShadow",index,renderer.shadowCastingMode);
+    KitCall(ledgerWriter,"AddOwned",index);KitCall(ledgerWriter,"IncrementSuppressed",KitKind(registry,index));
     renderer.forceRenderingOff=true;
-    var lookup=(Func<Component,List<int>>)Delegate.CreateDelegate(typeof(Func<Component,List<int>>),registry,engineType.GetMethod("OwnerIndices",members));
-    var firstBuffer=lookup(worldOwner);Check(firstBuffer.Count==1&&ReferenceEquals(firstBuffer,lookup(worldOwner)),"known owner lookup reuses its mutation-safe snapshot buffer");
+    // The lifecycle's owner lookup fills the registry's single gather buffer and reports the count; the buffer is reused across lookups.
+    var gather=(Func<Component,bool,int>)Delegate.CreateDelegate(typeof(Func<Component,bool,int>),KitLifecycle(registry),KitLifecycle(registry).GetType().GetMethod("GatherOwners",members));
+    var gatherBuffer=(List<int>)KitGet(KitRegistry(registry),"_gathered");
+    Check(gather(worldOwner,false)==1&&gatherBuffer.Count==1&&ReferenceEquals(gatherBuffer,KitGet(KitRegistry(registry),"_gathered"))&&gather(worldOwner,false)==1,"known owner lookup reuses its mutation-safe snapshot buffer");
     long knownAllocatedBefore=GC.GetAllocatedBytesForCurrentThread();
-    for(int n=0;n<512;n++)lookup(worldOwner);
+    for(int n=0;n<512;n++)gather(worldOwner,false);
     long knownAllocated=GC.GetAllocatedBytesForCurrentThread()-knownAllocatedBefore;
     Check(!allocationAvailable||knownAllocated==0,"warmed known-owner snapshots allocate no arrays or lists per lookup");
     long restorations=KitStat(registry,"CoverageRestorations"),invalidations=KitStat(registry,"CoverageInvalidations");
     world.transform.SetParent(bot.transform,false);hookBefore(worldOwner,false);hookAfter(worldOwner,false);
-    Check(!renderer.forceRenderingOff&&(bool)KitGet(entry,"retired")&&!(bool)KitGet(entry,"owned"),"pickup restores and retires previously tracked world loot synchronously");
+    Check(!renderer.forceRenderingOff&&KitRetired(registry,index)&&!KitOwned(registry,index),"pickup restores and retires previously tracked world loot synchronously");
     for(int n=0;n<32;n++){hookBefore(worldOwner,false);hookAfter(worldOwner,false);}
     Check(KitStat(registry,"CoverageRestorations")==restorations+1&&KitStat(registry,"CoverageInvalidations")==invalidations+1,
         "player adoption restores/invalidates its membership exactly once");
-    Check(!((Dictionary<MeshRenderer,int>)KitGet(registry,"_rendererIndex")).ContainsKey(renderer)&&
-        !((HashSet<Component>)KitGet(registry,"_queuedOwners")).Contains(worldOwner),"held adopted loot has no live membership or discovery queue entry");
+    Check(KitSlotOf(registry,renderer)<0&&
+        !((HashSet<Component>)KitGet(KitRegistry(registry),"_queuedOwners")).Contains(worldOwner),"held adopted loot has no live membership or discovery queue entry");
     world.transform.SetParent(null,false);hookAfter(worldOwner,true);
-    Check(((HashSet<Component>)KitGet(registry,"_queuedOwners")).Contains(worldOwner),"dropped inactive loot reopens discovery pending world activation");
+    Check(((HashSet<Component>)KitGet(KitRegistry(registry),"_queuedOwners")).Contains(worldOwner),"dropped inactive loot reopens discovery pending world activation");
     // Use the queue's existing world walk directly while inactive, as in the other
     // CPU registry fixtures; this avoids stepping/activating gameplay components.
     KitCall(registry,"Walk",world.transform,false);
-    var replacementIndex=((Dictionary<MeshRenderer,int>)KitGet(registry,"_rendererIndex"))[renderer];
-    Check(!ReferenceEquals(KitEntry(registry,replacementIndex),entry)&&!KitRetired(registry,replacementIndex),"dropped loot world walk registers a fresh incarnation");
+    var replacementIndex=KitSlotOf(registry,renderer);
+    Check(KitIncarnation(registry,replacementIndex)!=incarnation&&!KitRetired(registry,replacementIndex),"dropped loot world walk registers a fresh incarnation");
     var heldDetail=GameObject.CreatePrimitive(PrimitiveType.Cube);objects.Add(heldDetail);heldDetail.transform.SetParent(gear.transform,false);
     var heldRenderer=heldDetail.GetComponent<MeshRenderer>();
     bot.transform.SetParent(world.transform,false);hookAfter(worldOwner,true);
     Check(!((HashSet<MeshRenderer>)KitGet(lifecycle,"ChangedRenderers")).Contains(heldRenderer),
         "world-owner journal capture prunes nested player subtrees");
-    var preparation=KitNew(engineType,"StartupPreparation");KitCall(preparation,"AddRoot",bot.transform,false);
-    Check(((System.Collections.ICollection)KitGet(preparation,"_stack")).Count==0,"preparation rejects a player root without traversing equipment");
+    var preparation=Activator.CreateInstance(assembly.GetType("FuckThisCulling.Engine.StartupPreparation",true),true);KitCall(preparation,"AddRoot",bot.transform,false);
+    Check(((System.Collections.ICollection)KitGet(preparation,"_walker._stack")).Count==0,"preparation rejects a player root without traversing equipment");
     KitCall(preparation,"AddRoot",world.transform,false);KitCall(preparation,"Advance",double.MaxValue);
     Check((int)KitGet(preparation,"Count")==1,"mixed world/player preparation visits world detail but prunes the bot branch");
     KitCall(preparation,"Cancel");

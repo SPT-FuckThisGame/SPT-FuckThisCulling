@@ -18,6 +18,16 @@ object Call(object o,string n,params object[] args)
     if(matches.Length!=1)throw new Exception("Ambiguous/missing follow fixture method "+o.GetType().FullName+"."+n);
     try{return matches[0].Invoke(o,args);}catch(TargetInvocationException e){throw new Exception("Follow fixture call "+n,e.InnerException??e);}
 }
+// The follow lanes are EngineCore.PcFollow (PcFollowLanes): the per-slot follow/queued flags and the per-consume budget live there, not on the engine's entries.
+object FollowLanes(object engine)=>KitPcFollow(engine);
+bool IsFollowLane(object engine,int slot)=>(bool)KitCall(FollowLanes(engine),"IsFollow",slot);
+// A non-default per-consume budget replaces the component (the production value is a constructor argument); the per-slot flags carry over so the configured lanes stay lanes.
+void SetFollowBudget(object engine,int perConsume)
+{
+    var old=FollowLanes(engine);var lanes=KitSetPcFollowBudget(engine,perConsume);
+    var follow=(bool[])KitGet(old,"_follow");
+    Array.Copy(follow,(bool[])KitGet(lanes,"_follow"),follow.Length);Array.Copy((bool[])KitGet(old,"_queued"),(bool[])KitGet(lanes,"_queued"),follow.Length);
+}
 int checks=0;void Check(bool okay,string why){checks++;if(!okay)throw new Exception("Uncertain-follow fixture: "+why);}
 var layout=Activator.CreateInstance(assembly.GetType("FuckThisCulling.PerfectCulling.PcLayout",true),true);
 var samplerType=((FieldInfo)Get(layout,"RecomputeJob")).DeclaringType;
@@ -88,9 +98,9 @@ object EngineFor(object gate,bool keepShadows)
     var engine=KitEngine(assembly,8,settings,host,gate);engines.Add(engine);return engine;
 }
 // One PC detail in one bake group, registered as a static, valid Hi-Z entry whose lane is a follow lane.
-(object Gate,object Engine,object Entry,object Group,object Owner,MeshRenderer Renderer,List<string> Logs) Build(string name,bool groupVisible,bool keepShadows=false,bool baselineHidden=false,int secondGroup=-1)
+(object Gate,object Engine,object Group,object Owner,MeshRenderer Renderer,List<string> Logs) Build(string name,bool groupVisible,bool keepShadows=false,bool baselineHidden=false,int secondGroup=-1)
 {
-    var rig=(Gate:(object)null,Engine:(object)null,Entry:(object)null,Group:(object)null,Owner:(object)null,Renderer:(MeshRenderer)null,Logs:new List<string>());var r=Cube(name);rig.Renderer=r;
+    var rig=(Gate:(object)null,Engine:(object)null,Group:(object)null,Owner:(object)null,Renderer:(MeshRenderer)null,Logs:new List<string>());var r=Cube(name);rig.Renderer=r;
     var gate=Activator.CreateInstance(gt,true);gates.Add(gate);rig.Gate=gate;
     var saved=Activator.CreateInstance(snapshotType,true);Set(saved,"WorkerDisabled",originalWorker);Set(saved,"SwitchersAllowed",originalAllow);
     Set(gate,"_snapshot",saved);Set(gate,"_useDesiredSeed",true);Set(gate,"_preparedLayout",layout);
@@ -107,21 +117,20 @@ object EngineFor(object gate,bool keepShadows)
     ReadyCamera(gate);
     var engine=EngineFor(gate,keepShadows);rig.Engine=engine;
     // The engine's own BindHoldObserver replaced the sink; bind it again as observer together with the fixture's log sink.
-    KitCall(gate,"BindHoldObserver",engine,(Action<string>)(text=>rig.Logs.Add(text)));
+    KitCall(gate,"BindHoldObserver",KitGateObserver(engine),(Action<string>)(text=>rig.Logs.Add(text)));
     KitAddCandidate(engine,r);
-    rig.Entry=KitEntry(engine,0);
     // PC map geometry is registered statically; the isolated engine registers late slots as dynamic.
-    KitSet(rig.Entry,"dynamic",false);((System.Collections.IList)KitGet(engine,"_dynamicEntries")).Clear();
-    KitCall(engine,"EnsureClassificationCache");
-    Check((bool)KitGet(rig.Entry,"pc")&&(bool)KitGet(rig.Entry,"pcFollow"),"CanDisable PC detail is a follow lane");
+    KitCall(KitRegistry(engine),"Reclassify",0);
+    KitCall(KitConsumer(engine),"EnsureClassificationCache");
+    Check((bool)KitCall(KitRegistry(engine),"IsPc",0)&&IsFollowLane(engine,0),"CanDisable PC detail is a follow lane");
     r.enabled=true;r.forceRenderingOff=false;
     return rig;
 }
-void Packet((object Gate,object Engine,object Entry,object Group,object Owner,MeshRenderer Renderer,List<string> Logs) rig,byte state)
+void Packet((object Gate,object Engine,object Group,object Owner,MeshRenderer Renderer,List<string> Logs) rig,byte state)
 {
     KitConsumePacket(rig.Engine,KitPacket(rig.Engine,new uint[]{0,0,0,0,state,0},(uint)++token));
 }
-bool Owned((object Gate,object Engine,object Entry,object Group,object Owner,MeshRenderer Renderer,List<string> Logs) rig)=>KitOwned(rig.Engine,0);
+bool Owned((object Gate,object Engine,object Group,object Owner,MeshRenderer Renderer,List<string> Logs) rig)=>KitOwned(rig.Engine,0);
 // Several PC details of one bake group registered as static, valid Hi-Z entries whose lanes are follow lanes (engine capacity 8 lanes).
 (object Gate,object Engine,List<MeshRenderer> Renderers) BuildMany(string name,int count,bool groupVisible)
 {
@@ -144,12 +153,10 @@ bool Owned((object Gate,object Engine,object Entry,object Group,object Owner,Mes
     ReadyCamera(gate);
     var engine=EngineFor(gate,false);
     foreach(var r in renderers)KitAddCandidate(engine,r);
-    var entries=(System.Collections.IList)KitGet(engine,"_entries");
-    Check(entries.Count==count,"every detail is registered as an engine entry");
-    foreach(var entry in entries)KitSet(entry,"dynamic",false);
-    ((System.Collections.IList)KitGet(engine,"_dynamicEntries")).Clear();
-    KitCall(engine,"EnsureClassificationCache");
-    foreach(var entry in entries)Check((bool)KitGet(entry,"pc")&&(bool)KitGet(entry,"pcFollow"),"every CanDisable PC detail is a follow lane");
+    Check((int)KitGet(KitRegistry(engine),"Count")==count,"every detail is registered as an engine entry");
+    for(int i=0;i<count;i++)KitCall(KitRegistry(engine),"Reclassify",i);
+    KitCall(KitConsumer(engine),"EnsureClassificationCache");
+    for(int i=0;i<count;i++)Check((bool)KitCall(KitRegistry(engine),"IsPc",i)&&IsFollowLane(engine,i),"every CanDisable PC detail is a follow lane");
     foreach(var r in renderers){r.enabled=true;r.forceRenderingOff=false;}
     return (gate,engine,renderers);
 }
@@ -294,7 +301,7 @@ try
     // PreserveShadows keeps casters of hidden objects: enabled=false would drop them, so those entries are not followed.
     {
         var rig=Build("preserve shadows",false,true);var gate=rig.Gate;var r=rig.Renderer;
-        Check((bool)KitGet(rig.Entry,"pcFollow"),"setup: follow lane exists even with PreserveShadows");
+        Check(IsFollowLane(rig.Engine,0),"setup: follow lane exists even with PreserveShadows");
         Call(gate,"Retained.UpdateRetainedDetails",1d);Packet(rig,2);Call(gate,"Retained.UpdateRetainedDetails",2d);
         Flags(r,true,false,"PreserveShadows entries stay drawn");Check(Followed(gate).Count==0&&History(gate).Count==0,"PreserveShadows entries create no follower provenance");
         Call(gate,"Restore");
@@ -334,8 +341,8 @@ try
     }
     {
         var rig=Build("promoted to dynamic",false);var gate=rig.Gate;var r=rig.Renderer;
-        KitSet(rig.Entry,"dynamic",true);KitCall(rig.Engine,"ConfigureClassification",0);
-        Check(!(bool)KitGet(rig.Entry,"pcFollow"),"promotion drops the follow lane");
+        KitCall(KitRegistry(rig.Engine),"Promote",0);KitCall(KitLifecycle(rig.Engine),"ConfigureClassification",0);
+        Check(!IsFollowLane(rig.Engine,0),"promotion drops the follow lane");
         Call(gate,"Retained.UpdateRetainedDetails",1d);Packet(rig,2);Call(gate,"Retained.UpdateRetainedDetails",2d);
         Flags(r,true,false,"promoted entry stays drawn");Check(Followed(gate).Count==0&&History(gate).Count==0,"promoted entry is never followed");
         Call(gate,"Restore");
@@ -344,15 +351,15 @@ try
     // are retried from the overflow queue on later consumes and every desired-hidden lane ends up hidden; none is dropped.
     {
         var many=BuildMany("many lanes",6,false);var gate=many.Gate;var lanes=many.Renderers;
-        KitSet(many.Engine,"pcFollowPerConsumeOverride",2);
+        SetFollowBudget(many.Engine,2);
         // Followers arm on the first gate update that has a follow request (an update with nothing followed returns early).
-        PacketLanes(many.Engine,2,2,2,3,3,3);Call(gate,"Retained.UpdateRetainedDetails",1d);var overflow=(System.Collections.IList)KitGet(many.Engine,"_pcFollowOverflow");
+        PacketLanes(many.Engine,2,2,2,3,3,3);Call(gate,"Retained.UpdateRetainedDetails",1d);var overflow=(System.Collections.IList)KitGet(FollowLanes(many.Engine),"_overflow");
         Check(Followed(gate).Count==2&&overflow.Count==4&&(long)Get(gate,"Retained._followDeferred")==4,"lanes beyond the per-consume limit are queued, not dropped");
         PacketLanes(many.Engine,2,2,2,3,3,3);
         Check(Followed(gate).Count==4&&overflow.Count==2,"a later consume registers the next deferred lanes without any lane changing state");
         PacketLanes(many.Engine,2,2,2,3,3,3);
         Check(Followed(gate).Count==6&&overflow.Count==0&&(long)Get(gate,"Retained._followDeferred")==4,"every deferred lane is eventually followed and retries do not defer again");
-        foreach(var entry in (System.Collections.IList)KitGet(many.Engine,"_entries"))Check(!(bool)KitGet(entry,"pcFollowQueued"),"no lane stays flagged as queued");
+        for(int i=0;i<(int)KitGet(KitRegistry(many.Engine),"Count");i++)Check(!((bool[])KitGet(FollowLanes(many.Engine),"_queued"))[i],"no lane stays flagged as queued");
         Call(gate,"Retained.UpdateRetainedDetails",2d);
         foreach(var r in lanes)Flags(r,false,false,"every uncertain/outside lane hidden by PC desired visibility is hidden after enough frames");
         Check(((string)gt.GetProperty("Status",flags).GetValue(gate,null)).Contains("capped=4"),"status counts deferred registrations");
@@ -362,12 +369,12 @@ try
     // A lane that becomes visible while queued is skipped on retry and stays drawn; the other queued lanes are still followed.
     {
         var many=BuildMany("queued lane turns visible",6,false);var gate=many.Gate;var lanes=many.Renderers;
-        KitSet(many.Engine,"pcFollowPerConsumeOverride",2);
+        SetFollowBudget(many.Engine,2);
         PacketLanes(many.Engine,2,2,2,3,3,3);Call(gate,"Retained.UpdateRetainedDetails",1d);
         PacketLanes(many.Engine,2,2,2,3,3,0);
         Check(Followed(gate).Count==4,"visible while queued consumes no registration budget");
         PacketLanes(many.Engine,2,2,2,3,3,0);
-        Check(Followed(gate).Count==5&&((System.Collections.IList)KitGet(many.Engine,"_pcFollowOverflow")).Count==0,"remaining queued lanes are all registered");
+        Check(Followed(gate).Count==5&&((System.Collections.IList)KitGet(FollowLanes(many.Engine),"_overflow")).Count==0,"remaining queued lanes are all registered");
         Call(gate,"Retained.UpdateRetainedDetails",2d);
         for(int i=0;i<5;i++)Flags(lanes[i],false,false,"followed lane hidden");
         Flags(lanes[5],true,false,"lane that turned visible while queued stays drawn");

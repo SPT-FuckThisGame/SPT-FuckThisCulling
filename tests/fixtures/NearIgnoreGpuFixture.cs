@@ -8,7 +8,7 @@ var bundle=AssetBundle.LoadFromFile("@@ASSETS@@/fuckthisculling");if(bundle==nul
 var shader=bundle.LoadAsset<ComputeShader>("Assets/Editor/FuckThisCullingBuild/Visibility.compute");
 if(shader==null){bundle.Unload(true);throw new Exception("Packaged compute unavailable");}
 var engineType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine");
-var boxType=engineType.GetNestedType("Box",BindingFlags.NonPublic);
+var boxType=assembly.GetType("FuckThisCulling.Engine.QueryBoxes",true).GetNestedType("Box",BindingFlags.NonPublic);
 var tryIgnore=engineType.GetMethod("TryNearIgnore",BindingFlags.NonPublic|BindingFlags.Static);
 var depthTerms=engineType.GetMethod("DepthProjectionTerms",BindingFlags.NonPublic|BindingFlags.Static);
 if(tryIgnore==null||depthTerms==null||boxType==null){bundle.Unload(true);throw new Exception("Engine near-ignore surface unavailable");}

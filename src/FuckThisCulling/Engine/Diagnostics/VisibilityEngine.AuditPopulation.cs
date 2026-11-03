@@ -11,11 +11,6 @@ namespace FuckThisCulling.Engine;
 
 internal sealed partial class VisibilityEngine
 {
-    // Ordered exactly like the existing short-circuit policy. Native visibility is a separate axis.
-    internal enum AuditReason
-    {
-        Eligible, Retired, MissingRenderer, Proxy, Sky, Player, UnknownDriver, NativeGlass, Window, Loot, Movable, Inactive, Layer, Policy
-    }
     private AuditPopulationStudy _auditStudy;
     internal void AttachAuditPopulation(RuntimeMetrics metrics)
     {
@@ -25,6 +20,9 @@ internal sealed partial class VisibilityEngine
     internal AuditPopulationStudy BeginAuditPopulation(RuntimeMetrics metrics, int epoch)
     {
         _auditStudy = new AuditPopulationStudy(this, metrics, epoch);
+        Suppression.BindAuditObserver(AuditChange);
+        Lifecycle.BindAuditStudy(_auditStudy.Added, _auditStudy.Removed, _auditStudy.Query, _auditStudy.Deferred, _auditStudy.Policy, _auditStudy.Change);
+        Audit.BindStudy(_auditStudy.Visit, _auditStudy.VisitLane);
         _auditStudy.Boundary(true);
         return _auditStudy;
     }
@@ -35,7 +33,12 @@ internal sealed partial class VisibilityEngine
             return;
         study.Close(status);
         _auditStudy = null;
+        Suppression.BindAuditObserver(null);
+        Lifecycle.BindAuditStudy(null, null, null, null, null, null);
+        Audit.BindStudy(null, null);
     }
+    // The suppression component reports its hides (kind 5) and restores (kind 6) by slot.
+    private void AuditChange(int slot, int kind) => _auditStudy?.Change(slot, kind);
 
     internal sealed class AuditPopulationStudy
     {
@@ -61,6 +64,8 @@ internal sealed partial class VisibilityEngine
             internal string initialQueryReason, currentQueryReason, currentPath, currentScene, currentBody, currentAnimator, currentAnimation;
             internal int initialActive, currentActive, initialEnabled, currentEnabled, initialForced, currentForced, initialGroups, currentGroups;
             internal AuditReason initialReason, currentReason;
+            // Captured at Add: keeps reading the occupant's record after the slot is retired and reused.
+            internal RendererRegistry.View view;
             internal uint initialQuery, currentQuery;
             internal bool cold, everPolicy, everQuery, suppressed, removed, retired, member;
             internal double start, end, first = -1, last = -1, removal = -1;
@@ -69,7 +74,8 @@ internal sealed partial class VisibilityEngine
         private VisibilityEngine _engine;
         private readonly RuntimeMetrics _metrics;
         private readonly int _epoch;
-        private readonly Dictionary<Entry, Subject> _lookup = new Dictionary<Entry, Subject>();
+        // Keyed by the registry's incarnation: unique per registration, so a reused slot starts a new subject.
+        private readonly Dictionary<int, Subject> _lookup = new Dictionary<int, Subject>();
         private readonly List<Subject> _subjects = new List<Subject>();
         internal readonly double Started;
         internal double Ended, BaselineBoundaryMs, FinalBoundaryMs;
@@ -97,8 +103,8 @@ internal sealed partial class VisibilityEngine
             _frame = _metrics.CurrentFrame;
             _seconds = _metrics.AuditSeconds;
         }
-        private static int Drivers(Entry e) => (e.body != null ? 1 : 0) | (e.animator != null ? 2 : 0) | (e.animation != null ? 4 : 0);
-        private static bool Cold(Entry e) => !e.owned && !e.pending && !e.desired && !e.waiting;
+        private static int Drivers(in RendererRegistry.View v) => (v.Body != null ? 1 : 0) | (v.Animator != null ? 2 : 0) | (v.Animation != null ? 4 : 0);
+        private bool Cold(int index) => !_engine.Ledger.IsOwned(index) && !_engine.HideQueue.IsPending(index) && !_engine.Candidates.IsDesired(index) && !_engine.Candidates.IsWaiting(index);
         private static string Path(Transform t)
         {
             if (ReferenceEquals(t, null))
@@ -114,21 +120,23 @@ internal sealed partial class VisibilityEngine
             return b.ToString();
         }
         private static string Driver(Component c) => ReferenceEquals(c, null) ? "unavailable" : c == null ? "destroyed" : Path(c.transform);
-        private void NativeBoundary(Subject s, Entry e, bool initial)
+        private bool Find(int slot, out Subject s) => _lookup.TryGetValue(_engine.Registry.Incarnation(slot), out s);
+        private void NativeBoundary(Subject s, bool initial)
         {
-            var r = e.renderer;
-            s.currentActive = r == null ? -1 : (e.gameObject ?? r.gameObject).activeInHierarchy ? 1 : 0;
+            var view = s.view;
+            var r = view.Renderer;
+            s.currentActive = r == null ? -1 : (view.GameObject ?? r.gameObject).activeInHierarchy ? 1 : 0;
             s.currentEnabled = r == null ? -1 : r.enabled ? 1 : 0;
             s.currentForced = r == null ? -1 : r.forceRenderingOff ? 1 : 0;
-            s.currentGroups = e.shadowGroups?.Count ?? 0;
-            s.currentPath = Path(e.transform);
-            s.currentScene = e.gameObject == null ? "destroyed/unavailable" : e.gameObject.scene.path + "|" + e.gameObject.scene.name;
-            s.currentBody = Driver(e.body);
-            s.currentAnimator = Driver(e.animator);
-            s.currentAnimation = Driver(e.animation);
-            s.currentQueryReason = s.currentQuery == 1 ? "valid" : e.retired ? "retired" : r == null ? "missing-renderer" :
-                s.currentEnabled == 0 ? "native-disabled" : s.currentForced == 1 && !e.owned ? "forced-off" :
-                e.filter == null || e.filter.sharedMesh == null ? "no-mesh" : "cached-invalid";
+            s.currentGroups = _engine.Shadows.GroupCount(s.index);
+            s.currentPath = Path(view.Transform);
+            s.currentScene = view.GameObject == null ? "destroyed/unavailable" : view.GameObject.scene.path + "|" + view.GameObject.scene.name;
+            s.currentBody = Driver(view.Body);
+            s.currentAnimator = Driver(view.Animator);
+            s.currentAnimation = Driver(view.Animation);
+            s.currentQueryReason = s.currentQuery == 1 ? "valid" : view.Retired ? "retired" : r == null ? "missing-renderer" :
+                s.currentEnabled == 0 ? "native-disabled" : s.currentForced == 1 && !_engine.Ledger.IsOwned(s.index) ? "forced-off" :
+                view.Filter == null || view.Filter.sharedMesh == null ? "no-mesh" : "cached-invalid";
             if (initial)
             {
                 s.initialActive = s.currentActive;
@@ -143,34 +151,36 @@ internal sealed partial class VisibilityEngine
         }
         private Subject Add(int index, bool baseline)
         {
-            var e = _engine._entries[index];
-            if (_lookup.TryGetValue(e, out var existing))
+            int incarnation = _engine.Registry.Incarnation(index);
+            if (_lookup.TryGetValue(incarnation, out var existing))
                 return existing;
+            var view = _engine.Registry.At(index);
             var s = new Subject
             {
                 index = index,
-                incarnation = e.incarnation,
-                rendererId = e.rendererId,
+                view = view,
+                incarnation = view.Incarnation,
+                rendererId = view.RendererId,
                 id = _metrics.NextAuditSubject(),
                 cohort = baseline ? "baseline" : "addition",
-                cold = Cold(e),
-                initialReason = _engine.EligibilityReason(e, false),
-                initialFlags = Drivers(e),
-                initialQuery = _engine._boxes[index].valid,
+                cold = Cold(index),
+                initialReason = _engine.Lifecycle.EligibilityReason(index, false),
+                initialFlags = Drivers(view),
+                initialQuery = _engine.Boxes.Valid(index),
                 start = _seconds,
                 member = true
             };
             s.currentReason = s.initialReason;
             s.currentFlags = s.initialFlags;
             s.currentQuery = s.initialQuery;
-            s.initialLane = s.currentLane = _engine.AuditLaneFor(index);
-            NativeBoundary(s, e, true);
+            s.initialLane = s.currentLane = _engine.AuditLanes.LaneOf(index);
+            NativeBoundary(s, true);
             s.path = s.currentPath;
             s.scene = s.currentScene;
             s.body = s.currentBody;
             s.animator = s.currentAnimator;
             s.animation = s.currentAnimation;
-            _lookup.Add(e, s);
+            _lookup.Add(incarnation, s);
             _subjects.Add(s);
             return s;
         }
@@ -182,23 +192,24 @@ internal sealed partial class VisibilityEngine
             try
             {
                 Batch();
-                if (_engine._coverageAuditEntries != null)
-                    foreach (int index in _engine._coverageAuditEntries)
-                    {
-                        var s = Add(index, baseline);
-                        s.member = true;
-                    }
+                var lanes = _engine.AuditLanes;
+                for (int position = 0; position < lanes.AuditCount; position++)
+                {
+                    var s = Add(lanes.AuditAt(position), baseline);
+                    s.member = true;
+                }
                 if (!baseline)
                     foreach (var pair in _lookup)
                     {
-                        var e = pair.Key;
                         var s = pair.Value;
-                        // Retired slots may already contain a replacement Entry: never read its box.
-                        Observe(s, _engine.EligibilityReason(e, false), Drivers(e), e.retired ? s.currentQuery : _engine._boxes[s.index].valid, true);
-                        s.member = e.auditIndex >= 0 && !e.retired;
-                        s.retired |= e.retired;
-                        NativeBoundary(s, e, false);
-                        s.currentLane = s.member ? _engine.AuditLaneFor(s.index) : AuditLane.None;
+                        // A retired slot may already hold a replacement registration: never read its box or registry record.
+                        bool retired = s.view.Retired;
+                        var reason = retired ? AuditReason.Retired : _engine.Lifecycle.EligibilityReason(s.index, false);
+                        Observe(s, reason, Drivers(s.view), retired ? s.currentQuery : _engine.Boxes.Valid(s.index), true);
+                        s.member = _engine.AuditLanes.IsAudited(s.index) && !retired;
+                        s.retired |= retired;
+                        NativeBoundary(s, false);
+                        s.currentLane = s.member ? _engine.AuditLanes.LaneOf(s.index) : AuditLane.None;
                     }
             }
             catch (Exception ex)
@@ -225,25 +236,23 @@ internal sealed partial class VisibilityEngine
                 Failed(ex);
             }
         }
-        internal void Removed(object entry)
+        internal void Removed(int slot)
         {
-            var e = (Entry)entry;
-            if (_lookup.TryGetValue(e, out var s))
+            if (Find(slot, out var s))
             {
                 s.removed = true;
                 s.member = false;
-                s.retired |= e.retired;
+                s.retired |= s.view.Retired;
                 if (s.removal < 0)
                     s.removal = _seconds;
             }
         }
-        internal void Visit(object entry)
+        internal void Visit(int slot)
         {
-            var e = (Entry)entry;
-            if (!_lookup.TryGetValue(e, out var s))
+            if (!Find(slot, out var s))
                 return;
             s.visits++;
-            if (Cold(e))
+            if (Cold(s.index))
                 s.coldVisits++;
             if (s.firstFrame < 0)
             {
@@ -253,27 +262,26 @@ internal sealed partial class VisibilityEngine
             s.lastFrame = _frame;
             s.last = _seconds;
         }
-        internal void VisitLane(object entry, AuditLane lane)
+        internal void VisitLane(int slot, AuditLane lane)
         {
-            if (!_lookup.TryGetValue((Entry)entry, out var s))
+            if (!Find(slot, out var s))
                 return;
             if (lane == AuditLane.Fast)
                 s.fastVisits++;
             else if (lane == AuditLane.ColdRecovery)
                 s.coldRecoveryVisits++;
         }
-        internal void Deferred(object entry)
+        internal void Deferred(int slot)
         {
-            if (_lookup.TryGetValue((Entry)entry, out var s))
+            if (Find(slot, out var s))
                 s.deferred++;
         }
-        internal void Policy(object entry, AuditReason reason)
+        internal void Policy(int slot, AuditReason reason)
         {
-            var e = (Entry)entry;
-            if (!_lookup.TryGetValue(e, out var s))
+            if (!Find(slot, out var s))
                 return;
             s.full++;
-            Observe(s, reason, Drivers(e), s.currentQuery, false);
+            Observe(s, reason, Drivers(s.view), s.currentQuery, false);
         }
         private void Observe(Subject s, AuditReason reason, int flags, uint query, bool boundary)
         {
@@ -311,16 +319,14 @@ internal sealed partial class VisibilityEngine
             }
             s.currentQuery = query;
         }
-        internal void Query(object entry, uint valid)
+        internal void Query(int slot, uint valid)
         {
-            var e = (Entry)entry;
-            if (_lookup.TryGetValue(e, out var s))
-                Observe(s, s.currentReason, Drivers(e), valid, false);
+            if (Find(slot, out var s))
+                Observe(s, s.currentReason, Drivers(s.view), valid, false);
         }
-        internal void Change(object entry, int kind)
+        internal void Change(int slot, int kind)
         {
-            var e = (Entry)entry;
-            if (!_lookup.TryGetValue(e, out var s))
+            if (!Find(slot, out var s))
                 return;
             if (kind == 0)
                 s.invalidations++;

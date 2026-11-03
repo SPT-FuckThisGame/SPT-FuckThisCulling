@@ -72,16 +72,12 @@ object Setup(bool keepShadows)
     var settings=KitSettings(a,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("KeepShadows",keepShadows),("PreservedShadowMinDiameter",0f),("BoundsScale",1f),("BoundsPadding",0f),("StaticBoundsPadding",-1f),("DisableHiddenLodGroups",false));
     var engine=KitEngine(a,32,settings,KitHost(a,null,0),gate);
     // The kit's engine is registered with the PC detail hooks bound; this fixture's engine stayed unregistered and unhooked until the manual registration below.
-    KitCall(engine,"UnbindPcDetailHooks");KitSet(engine,"_registryReady",false);KitSet(engine,"_preparing",true);KitSet(engine,"_shadowTopologyPreparing",true);
+    KitUnbindGateObserver(engine);KitSet(KitRegistry(engine),"_open",false);KitSet(engine,"_preparing",true);KitCall(KitDisabledLods(engine),"BeginShadowTopology");
     foreach(var r in details)KitCall(engine,"AddCandidate",r,r.GetComponent<MeshFilter>(),r.sharedMaterials);
-    int index=0;
-    foreach(var entry in (System.Collections.IList)KitGet(engine,"_entries"))
-    {
-        ((Dictionary<MeshRenderer,int>)KitGet(engine,"_rendererIndex")).Add((MeshRenderer)KitGet(entry,"renderer"),index);
-        if((bool)KitGet(entry,"dynamic")){KitSet(entry,"dynamicIndex",((List<int>)KitGet(engine,"_dynamicEntries")).Count);((List<int>)KitGet(engine,"_dynamicEntries")).Add(index);KitCall(engine,"BindOwners",index);}
-        index++;
-    }
-    KitSet(engine,"_registryReady",true);KitCall(engine,"CaptureShadowPolicy");Drain((System.Collections.IEnumerator)KitCall(engine,"PrepareShadowLods"));
+    // The registry's opening step indexes each staged slot by renderer and, for dynamic ones, tracks it and binds its owners.
+    var registry=KitRegistry(engine);
+    for(int index=0;index<(int)KitGet(registry,"Count");index++)KitCall(registry,"IndexStaged",index);
+    KitCall(registry,"Open");KitCall(KitShadows(engine),"CaptureShadowPolicy",KitGet(KitHostOf(engine),"Mode"),(bool)KitGet(engine,"_preparing"));Drain((System.Collections.IEnumerator)KitCall(engine,"PrepareShadowLods"));
     // This router deliberately bypasses Harmony installation, not instance field
     // initialization. Match the real lifecycle's constructor-owned collections.
     var router=KitEmpty(lt);KitSet(router,"ChangedOwners",new HashSet<Component>());
@@ -100,12 +96,14 @@ string[] State(object p)
 {
     var engine=KitGet(p,"_staged");var result=new List<string>();
     foreach(var r in renderers)result.Add(r.enabled+"/"+r.forceRenderingOff+"/"+r.shadowCastingMode);
-    var entries=(System.Collections.IList)KitGet(engine,"_entries");for(int i=0;i<entries.Count;i++)result.Add("entry:"+KitOwned(engine,i)+"/"+KitRetired(engine,i)+"/"+KitKind(engine,i)+"/"+KitGet(KitEntry(engine,i),"rawBounds"));
-    foreach(string n in new[]{"Eligible","Suppressed"})result.Add(n+":"+string.Join(",",(int[])KitGet(engine,n)));
-    foreach(var state in (System.Collections.IEnumerable)KitGet(engine,"_preparedShadowStates"))result.Add("shadow:"+KitGet(state,"drawGroups")+"/"+KitGet(state,"suppressed"));
+    for(int i=0;i<(int)KitGet(KitRegistry(engine),"Count");i++)result.Add("entry:"+KitOwned(engine,i)+"/"+KitRetired(engine,i)+"/"+KitKind(engine,i)+"/"+KitCall(KitRegistry(engine),"RawBounds",i));
+    result.Add("Eligible:"+string.Join(",",KitEligible(engine)));result.Add("Suppressed:"+string.Join(",",KitSuppressed(engine)));
+    foreach(var state in (System.Collections.IEnumerable)KitGet(KitShadows(engine),"_preparedStates"))result.Add("shadow:"+KitGet(state,"drawGroups")+"/"+KitGet(state,"suppressed"));
     result.Add("native:"+KitStatic(worker,"disableWorkThread")+"/"+KitStatic(switcher,"AllowRuntimeUpdate")+"/"+writer.enabled);
     return result.ToArray();
 }
+// The lifecycle keeps the per-slot handoff flags (SlotLifecycle._handoff, a struct array); the flag is read from a boxed copy of the slot's record.
+bool HandoffDirty(object engine,int slot)=>(bool)KitGet(((Array)KitGet(KitLifecycle(engine),"_handoff")).GetValue(slot),"dirty");
 void Restored(object p,string why)
 {
     var bake=bakeGroups[p];
@@ -129,23 +127,23 @@ try
         for(int stop=0;stop<=cursors;stop++)
         {
             var p=Setup(keepShadows);var cursor=(System.Collections.IEnumerator)KitGet(p,"_handoffWork");for(int step=0;step<stop;step++)if(!cursor.MoveNext())break;
-            var engine=KitGet(p,"_staged");Restored(p,"cancel cursor "+stop);Check(((List<int>)KitGet(engine,"_owned")).Count==0,"cancel releases every seeded owner");
+            var engine=KitGet(p,"_staged");Restored(p,"cancel cursor "+stop);Check(KitOwnedCount(engine)==0,"cancel releases every seeded owner");
         }
     }
     {
-        var p=Setup(false);var work=(System.Collections.IEnumerator)KitGet(p,"_handoffWork");var engine=KitGet(p,"_staged");var entry=((System.Collections.IList)KitGet(engine,"_entries"))[0];
-        int limit=0;while(!(bool)KitGet(entry,"owned")){Check(work.MoveNext(),"loot reaches seeded ownership");if(++limit>1000)throw new Exception("Seed cursor stalled");}
+        var p=Setup(false);var work=(System.Collections.IEnumerator)KitGet(p,"_handoffWork");var engine=KitGet(p,"_staged");
+        int limit=0;while(!KitOwned(engine,0)){Check(work.MoveNext(),"loot reaches seeded ownership");if(++limit>1000)throw new Exception("Seed cursor stalled");}
         var router=KitGet(p,"_hooks");KitCall(router,"Before",owner,false);
-        Check(!(bool)KitGet(entry,"owned")&&details[0].enabled&&!details[0].forceRenderingOff,"owner prefix restores seeded flags synchronously");
+        Check(!KitOwned(engine,0)&&details[0].enabled&&!details[0].forceRenderingOff,"owner prefix restores seeded flags synchronously");
         details[0].transform.position+=new Vector3(10,0,0);KitCall(router,"After",owner,false);
         Check(!(bool)KitGet(engine,"_invalid"),"world-loot hooks route normally rather than restoring through the fail-open handler");
         Check((int)KitGet(router,"MutationGeneration")>0&&((HashSet<Component>)KitGet(router,"ChangedOwners")).Contains(owner),"handoff router journals while routing invalidation");
-        Drain(work);Check(!(bool)KitGet(entry,"owned")&&!(bool)KitGet(entry,"handoffDirty"),"mutated seed is revalidated and not reacquired");
-        Check(((Bounds)KitGet(entry,"rawBounds")).center==details[0].bounds.center,"mutation revalidation refreshes bounds before commit");Restored(p,"owner mutation");
+        Drain(work);Check(!KitOwned(engine,0)&&!HandoffDirty(engine,0),"mutated seed is revalidated and not reacquired");
+        Check(((Bounds)KitCall(KitRegistry(engine),"RawBounds",0)).center==details[0].bounds.center,"mutation revalidation refreshes bounds before commit");Restored(p,"owner mutation");
     }
     {
         var p=Setup(true);var work=(System.Collections.IEnumerator)KitGet(p,"_handoffWork");var engine=KitGet(p,"_staged");var router=KitGet(p,"_hooks");
-        var retained=KitGet(engine,"_entries");
+        var retained=KitRegistry(engine);int retainedCount=(int)KitGet(retained,"Count");
         int generation=(int)KitStatic(gt,"TopologyGeneration");
         var spawned=Node("late loot during handoff");spawned.SetActive(false);
         var lateOwner=spawned.AddComponent<EFT.Interactive.LootItem>();spawned.AddComponent<Light>();var culling=spawned.AddComponent<CullingLightObject>();
@@ -164,15 +162,14 @@ try
                 KitCall(gt,"RecordTopologyMutation",gearCull,"Start");
                 KitCall(router,"Before",gearOwner,true);Object.DestroyImmediate(botGear);
             }
-            Check(!(bool)KitGet(p,"Cancelled")&&ReferenceEquals(retained,KitGet(engine,"_entries")),"handoff churn never discards registration");
+            Check(!(bool)KitGet(p,"Cancelled")&&ReferenceEquals(retained,KitRegistry(engine))&&(int)KitGet(retained,"Count")>=retainedCount,"handoff churn never discards registration");
             if(++cursors>10000)throw new Exception("Churn prevented finite handoff completion");
         }
         Check((int)KitStatic(gt,"TopologyGeneration")==generation,"non-map light/culling churn leaves bake topology valid");
-        var indices=(Dictionary<MeshRenderer,int>)KitGet(engine,"_rendererIndex");
-        Check(indices.ContainsKey(late),"late loot discovered during handoff");
-        var added=((System.Collections.IList)KitGet(engine,"_entries"))[indices[late]];
-        Check(Object.Equals(KitGet(added,"loot"),lateOwner)&&((Bounds)KitGet(added,"rawBounds")).center==late.bounds.center,"late entry matches fresh owner/bounds registration");
-        Check(((Queue<Component>)KitGet(engine,"_ownerQueue")).Count>0,"final concurrent mutations transfer to active owner queue without requiring quiescence");
+        int lateSlot=KitSlotOf(engine,late);
+        Check(lateSlot>=0,"late loot discovered during handoff");
+        Check(Object.Equals(KitCall(KitRegistry(engine),"Loot",lateSlot),lateOwner)&&((Bounds)KitCall(KitRegistry(engine),"RawBounds",lateSlot)).center==late.bounds.center,"late entry matches fresh owner/bounds registration");
+        Check((int)KitGet(KitRegistry(engine),"OwnerQueueCount")>0,"final concurrent mutations transfer to active owner queue without requiring quiescence");
         Restored(p,"absorbed handoff churn");
         Check(late.enabled&&!late.forceRenderingOff,"late handoff candidate exact restore");
     }

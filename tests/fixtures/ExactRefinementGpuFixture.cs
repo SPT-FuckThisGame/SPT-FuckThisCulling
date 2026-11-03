@@ -8,7 +8,7 @@ var bundle=AssetBundle.LoadFromFile("@@ASSETS@@/fuckthisculling");if(bundle==nul
 var shader=bundle.LoadAsset<ComputeShader>("Assets/Editor/FuckThisCullingBuild/Visibility.compute");
 if(shader==null){bundle.Unload(true);throw new Exception("Packaged compute unavailable");}
 const int size=128;
-var boxType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine").GetNestedType("Box",BindingFlags.NonPublic);
+var boxType=assembly.GetType("FuckThisCulling.Engine.QueryBoxes",true).GetNestedType("Box",BindingFlags.NonPublic);
 var buffers=new List<ComputeBuffer>();var textures=new List<Texture2D>();var targets=new List<RenderTexture>();var failures=new List<string>();
 int remaining=48; // Five exact cases x two Z conventions x full/compact, four optic merges, twelve policy/detail cases x two Z conventions.
 var state=new Dictionary<string,object>{{"status","pending"},{"checks",0},{"expectedChecks",216},{"errors",0},{"callbacks",0},{"expectedCallbacks",remaining},{"version",assembly.GetName().Version.ToString()}};

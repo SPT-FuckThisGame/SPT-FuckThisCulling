@@ -240,7 +240,7 @@ internal sealed class PcGeometryGate
         TopologyChanged();
     }
     private static bool MapComponent(Component component) => SceneObject(component) &&
-        VisibilityEngine.StartupPreparation.LocationScene(component.gameObject.scene) && component.GetComponentInParent<EFT.Player>(true) == null;
+        StartupPreparation.LocationScene(component.gameObject.scene) && component.GetComponentInParent<EFT.Player>(true) == null;
     private static bool MapGroup(PerfectCullingBakeGroup group)
     {
         foreach (var renderer in group.renderers ?? Array.Empty<Renderer>())
@@ -517,7 +517,7 @@ internal sealed class PcGeometryGate
     // Shadow-only proxies/LODs may also hide via enabled=false unless another known writer toggles enabled.
     internal bool HasExternalEnabledWriter(Renderer renderer) => renderer != null && _externalEnabledWriters.Contains(renderer);
     // LODGroups written by PC static cells are a separate ownership boundary; hidden-LOD disabling never touches them.
-    // The set is captured by CaptureLodGroupsSteps (handoff Snapshot phase); see VisibilityEngine.ResolveDisabledLod for the ordering contract.
+    // The set is captured by CaptureLodGroupsSteps (handoff Snapshot phase); see DisabledLodController.Resolve for the ordering contract.
     internal bool IsPcLodGroup(LODGroup group) => group != null && LodGroups.IsCaptured(group);
     internal bool IsPcDetail(Renderer renderer) => renderer != null && _details.Contains(renderer);
 

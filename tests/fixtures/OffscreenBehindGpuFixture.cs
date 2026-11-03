@@ -8,9 +8,9 @@ var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.
 var bundle=AssetBundle.LoadFromFile("@@ASSETS@@/fuckthisculling");if(bundle==null)throw new Exception("Packaged bundle unavailable");
 var shader=bundle.LoadAsset<ComputeShader>("Assets/Editor/FuckThisCullingBuild/Visibility.compute");
 if(shader==null){bundle.Unload(true);throw new Exception("Packaged compute unavailable");}
-var engineType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine");
-var boxType=engineType.GetNestedType("Box",BindingFlags.NonPublic);
-var coneMethod=engineType.GetMethod("TryBehindCone",BindingFlags.NonPublic|BindingFlags.Static);
+var behindType=assembly.GetType("FuckThisCulling.Engine.BehindHides",true);
+var boxType=assembly.GetType("FuckThisCulling.Engine.QueryBoxes",true).GetNestedType("Box",BindingFlags.NonPublic);
+var coneMethod=behindType.GetMethod("TryBehindCone",BindingFlags.NonPublic|BindingFlags.Static)??throw new MissingMethodException(behindType.FullName,"TryBehindCone");
 // Camera at (0,1.6,0) looking +Z; 60 degree vertical FOV, 65x37 aspect: real half-width about 45.4 degrees, cone half = that + 30.
 var eye=new Vector3(0,1.6f,0);
 var perspective=Matrix4x4.Perspective(60,65f/37,.1f,200);

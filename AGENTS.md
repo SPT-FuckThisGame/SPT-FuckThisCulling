@@ -15,7 +15,7 @@ Read `skill://tarkov-modding` and `skill://csharp-consistency` before work. This
 
 - `docs/architecture.md`: file map and runtime design. Read before runtime edits.
 - `src/FuckThisCulling/Raid/HiZController.cs`: preparation driver, activation, A/D ownership, reset and return to vanilla. `src/FuckThisCulling/Plugin.cs`: BepInEx entry point and feature wiring.
-- `src/FuckThisCulling/Engine/VisibilityEngine.cs`, `Engine/Coverage/VisibilityEngine.CoverageRegistry.cs`: GPU producer/consumer and renderer membership.
+- `src/FuckThisCulling/Engine/VisibilityEngine.cs`: engine root and GPU producer/consumer glue. `Engine/EngineCore.cs`: composition root of the engine components. Renderer membership: `Engine/Registry/RendererRegistry.cs` (with `QueryBoxes.cs`, `CoverageClassifier.cs`); coverage registry glue: `Engine/Coverage/VisibilityEngine.CoverageRegistry.cs`. Hide/restore ownership: `Engine/Suppression/SuppressionLedger.cs` and `RendererSuppression.cs`.
 - `src/FuckThisCulling/PerfectCulling/PcGeometryGate.cs`: Perfect Culling snapshots, handoff and restore, desired seed. `PcWriterSuppression.cs` and `PcDecodeObserver.cs` (same folder): static writer suppression and decode observation.
 - `src/FuckThisCulling/Settings/PluginSettings.cs`: every config bind.
 - `assets/Visibility.compute`: authoritative HLSL. `native/GpuTiming.cpp`: D3D11 timing.
@@ -29,6 +29,15 @@ Read `skill://tarkov-modding` and `skill://csharp-consistency` before work. This
 - Native builds need installed MSVC x64 tools (found via `vswhere`).
 - Assets: `./scripts/Build-Assets.ps1 -UnityProject <Unity-project>`. Without the parameter, the project resolves from `TARKOV_UNITY_RECOMP`. Use Unity 2022.3.43f1 and the TarkovRebuild bridge.
 - Fixtures: `./scripts/Run-Fixtures.ps1`. See Tests below.
+
+## Code style
+
+This overrides the `csharp-consistency` house rule on XML docs for this repo.
+
+- New types and new non-private members get `///` XML doc comments: `<summary>`, plus `<param>`/`<returns>` where they add information. Document invariants and ownership, not narration.
+- Group related members in larger files with `#region Name` / `#endregion`, not `// ---` separator comments.
+- Inline `//` comments inside method bodies stay for "why" notes.
+- Existing code is not retrofitted as a side effect. Code moved verbatim keeps its comments. Converting old comments is a separate, explicitly requested pass.
 
 ## Ownership and restoration invariants
 

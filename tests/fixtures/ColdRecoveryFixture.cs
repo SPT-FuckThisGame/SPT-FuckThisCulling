@@ -54,22 +54,36 @@ object Engine(int capacity,bool slow=true,int budget=128)
     // Entries not overridden take their real defaults; this fixture formerly left them null, so pin the ones whose absent-value fallback differs from the shipped default.
     var settings=KitSettings(assembly,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("KeepShadows",false),("CoverJitterCycle",false),("StableQueries",1),("BoundsScale",1.05f),("BoundsPadding",.75f),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("MaxUnownedDynamicRefreshesPerFrame",budget),("MaxDynamicAuditMilliseconds",1000f),("SlowUnsupportedRecovery",slow),("ColdRecoverySweepSeconds",10f),("ColdRecoveryPauseSeconds",10f),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("PreservedShadowMinDiameter",0f),("DecalVisibleSharePercent",0f),("StaticBoundsPadding",-1f));
     var e=KitEngine(assembly,capacity,settings,KitHost(assembly,null,"D"),null);engines.Add(e);
-    KitSet(e,"_confirmationHead",-1);KitSet(e,"_confirmationTail",-1);KitSet(e,"_coldRecoveryMetricsFrame",-1);return e;
+    KitSet(KitAudit(e),"_coldRecoveryMetricsFrame",-1);return e;
 }
-uint Valid(object e,int index)=>(uint)KitGet(((Array)KitGet(e,"_boxes")).GetValue(index),"valid");
-string Lane(object e,int index)=>KitCall(e,"AuditLaneFor",index).ToString();
+uint Valid(object e,int index)=>(uint)KitGet(KitBox(e,index),"valid");
+string Lane(object e,int index)=>KitLaneOf(e,index);
+// Proof-exclusion flags live in the hide queue (retry, pending) or in the candidate table (admitted, desired, waiting).
+void SetProof(object e,int index,string state,bool on)
+{
+    var table=KitCandidates(e);var queue=KitHideQueue(e);
+    switch(state)
+    {
+        case "admitted":KitCall(table,"SetAdmitted",index,on);break;
+        case "desired":KitCall(table,on?"AddDesired":"RemoveDesired",index);break;
+        case "waiting":if(on)KitCall(table,"EnqueueWaiting",index,1);else KitCall(table,"DequeueWaiting",index);break;
+        case "retry":KitCall(queue,on?"AddRetry":"RemoveRetry",index,0);break;
+        case "pending":if(on)KitCall(queue,"EnqueuePending",index,0,0);else KitCall(queue,"RemovePending",index);break;
+        default:throw new ArgumentException("Unknown proof state "+state);
+    }
+}
 bool Drawn(MeshRenderer r)=>r!=null&&r.enabled&&!r.forceRenderingOff&&r.shadowCastingMode!=UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly;
-// Suppressed shadow proxies hide with enabled=false unless another enabled writer exists, then forceRenderingOff (ShadowLods.WriteShadowLod).
+// Suppressed shadow proxies hide with enabled=false unless another enabled writer exists, then forceRenderingOff (ShadowProxyController.WriteShadowLod).
 bool ProxySuppressed(MeshRenderer r)=>r!=null&&(!r.enabled||r.forceRenderingOff);
 void ResetFrame(object e)
 {
-    KitSet(e,"_coverageAuditMs",0d);KitSet(e,"_unownedRefreshes",0);KitSet(e,"_coldRecoveryFrameVisits",0);KitSet(e,"CoverageAuditChecks",0);KitSet(e,"_coveragePass",(int)KitGet(e,"_coveragePass")+1);
+    var audit=KitAudit(e);KitSet(audit,"_coverageAuditMs",0d);KitSet(audit,"_unownedRefreshes",0);KitSet(audit,"_coldRecoveryFrameVisits",0);KitSet(audit,"CoverageAuditChecks",0);KitCall(KitLifecycle(e),"BeginCoveragePass");
 }
-void Frame(object e,double now,bool reset=true){if(reset)ResetFrame(e);KitCall(e,"RunBackgroundAudit",now);Check(!(bool)KitGet(e,"_invalid"),"background audit must not fail open silently");}
+void Frame(object e,double now,bool reset=true){if(reset)ResetFrame(e);KitCall(KitAudit(e),"RunBackgroundAudit",now);Check(!(bool)KitGet(e,"_invalid"),"background audit must not fail open silently");}
 void Packet(object e,int index,bool stall=false)
 {
-    int capacity=((Array)KitGet(e,"_boxes")).Length;var data=new uint[4+(capacity+3)/4];data[4+index/4]=1u<<((index&3)*8);
-    KitSet(e,"_budgetFrame",Time.frameCount);KitSet(e,"_hideAttempts",stall?256:0);KitSet(e,"_confirmationAdmissions",0);KitConsume(e,data,false);
+    int capacity=(int)KitGet(KitBoxes(e),"Capacity");var data=new uint[4+(capacity+3)/4];data[4+index/4]=1u<<((index&3)*8);
+    KitSet(KitScheduler(e),"_budgetFrame",Time.frameCount);KitSet(KitScheduler(e),"_hideAttempts",stall?256:0);KitSet(KitConfirmation(e),"_confirmationAdmissions",0);KitConsume(e,data,false);
 }
 void Release(object e){KitRestoreAll(e);engines.Remove(e);}
 Delegate Bind(MethodInfo method,Type signature)
@@ -113,44 +127,44 @@ try
     // Driver destruction, full checks (not old three-visit deferral), native fresh proof, direct event wake.
     for(int kind=0;kind<3;kind++)foreach(bool ancestor in new[]{false,true})
     {
-        var p=ancestor?Node("driver ancestor"):null;var r=Cube("driver "+kind,p==null?null:p.transform);var driver=Driver(p??r.gameObject,kind);var e=Engine(8);int i=KitRegister(e,r);KitCall(e,"InitializeAuditLanes");
-        Check(Lane(e,i)=="ColdRecovery"&&Valid(e,i)==0&&Drawn(r),"unsupported initial cold visible");Frame(e,0);Frame(e,10);Check((byte)KitGet(KitEntry(e,i),"coldAuditRemaining")==0&&Lane(e,i)=="ColdRecovery","scheduled check cannot arm old three-visit backoff");
+        var p=ancestor?Node("driver ancestor"):null;var r=Cube("driver "+kind,p==null?null:p.transform);var driver=Driver(p??r.gameObject,kind);var e=Engine(8);int i=KitRegister(e,r);KitCall(KitAudit(e),"InitializeLanes");
+        Check(Lane(e,i)=="ColdRecovery"&&Valid(e,i)==0&&Drawn(r),"unsupported initial cold visible");Frame(e,0);Frame(e,10);Check(KitColdRemaining(e,i)==0&&Lane(e,i)=="ColdRecovery","scheduled check cannot arm old three-visit backoff");
         Object.DestroyImmediate(driver);Frame(e,15);Check(Valid(e,i)==0&&Drawn(r),"destroyed driver stays conservatively visible in pause");Frame(e,20);Frame(e,30);Check(Valid(e,i)==1&&Lane(e,i)=="Fast"&&Drawn(r),"scheduled destruction recovers query and promotes immediately");Packet(e,i);Check(KitOwned(e,i)&&!Drawn(r),"fresh accepted proof alone hides recovered geometry");
         var b=r.bounds;r.bounds=new Bounds(b.center+Vector3.one*8,b.size);Frame(e,30.1);Check(Drawn(r)&&!KitOwned(e,i),"active-proof geometry change revokes hide outside slow timing");r.ResetBounds();Release(e);
     }
     {
-        var r=Cube("inactive unsupported");Driver(r.gameObject,0);r.gameObject.SetActive(false);var e=Engine(4);int i=KitRegister(e,r);KitCall(e,"InitializeAuditLanes");Frame(e,0);r.gameObject.SetActive(true);Frame(e,10);Check(Drawn(r)&&Valid(e,i)==0&&Lane(e,i)=="ColdRecovery","activation never enables unsupported culling");
-        KitCall(e,"InvalidateEntry",i);Check(Lane(e,i)=="Fast"&&(bool)KitGet(KitEntry(e,i),"coldRecoveryWake"),"explicit invalidation wakes immediately");Frame(e,10.1);Check(Lane(e,i)=="ColdRecovery"&&!(bool)KitGet(KitEntry(e,i),"coldRecoveryWake"),"only actual full refresh clears event wake");
-        KitCall(e,"BeforeOwnerMutation",r.GetComponent<Rigidbody>(),false);Check(Lane(e,i)=="Fast","native bound owner pre-mutation wakes without waiting");KitCall(e,"RefreshDynamicEntry",i);Check(Lane(e,i)=="ColdRecovery","direct refresh bypasses slow schedule");
-        foreach(string state in new[]{"retry","admitted","pending","desired","waiting"}){KitSet(KitEntry(e,i),state,true);KitCall(e,"SyncAuditLane",i);Check(Lane(e,i)=="Fast","proof exclusion "+state);KitSet(KitEntry(e,i),state,false);KitCall(e,"SyncAuditLane",i);Check(Lane(e,i)=="ColdRecovery","proof removal "+state);}
-        var owner=Node("known window owner");owner.SetActive(false);var window=owner.AddComponent<EFT.Interactive.WindowBreaker>();window.Renderer=r;owner.SetActive(true);r.transform.SetParent(owner.transform,true);KitCall(e,"BeforeOwnerMutation",window,false);Check(Lane(e,i)=="Fast","known-owner adoption pre-event finds existing descendants");KitCall(e,"AfterOwnerMutation",window,true);KitSet(e,"_coverageFrame",-1);KitCall(e,"RefreshCoverage");i=((Dictionary<MeshRenderer,int>)KitGet(e,"_rendererIndex"))[r];Check(ReferenceEquals(KitGet(KitEntry(e,i),"window"),window)&&Lane(e,i)=="None"&&Valid(e,i)==1&&Drawn(r),"native owner queue rebinds adopted renderer without slow wait");Release(e);
+        var r=Cube("inactive unsupported");Driver(r.gameObject,0);r.gameObject.SetActive(false);var e=Engine(4);int i=KitRegister(e,r);KitCall(KitAudit(e),"InitializeLanes");Frame(e,0);r.gameObject.SetActive(true);Frame(e,10);Check(Drawn(r)&&Valid(e,i)==0&&Lane(e,i)=="ColdRecovery","activation never enables unsupported culling");
+        KitCall(KitLifecycle(e),"Invalidate",i);Check(Lane(e,i)=="Fast"&&KitColdWake(e,i),"explicit invalidation wakes immediately");Frame(e,10.1);Check(Lane(e,i)=="ColdRecovery"&&!KitColdWake(e,i),"only actual full refresh clears event wake");
+        KitCall(e,"BeforeOwnerMutation",r.GetComponent<Rigidbody>(),false);Check(Lane(e,i)=="Fast","native bound owner pre-mutation wakes without waiting");KitCall(KitLifecycle(e),"RefreshDynamicEntryCore",i,false,false);Check(Lane(e,i)=="ColdRecovery","direct refresh bypasses slow schedule");
+        foreach(string state in new[]{"retry","admitted","pending","desired","waiting"}){SetProof(e,i,state,true);KitSyncLane(e,i);Check(Lane(e,i)=="Fast","proof exclusion "+state);SetProof(e,i,state,false);KitSyncLane(e,i);Check(Lane(e,i)=="ColdRecovery","proof removal "+state);}
+        var owner=Node("known window owner");owner.SetActive(false);var window=owner.AddComponent<EFT.Interactive.WindowBreaker>();window.Renderer=r;owner.SetActive(true);r.transform.SetParent(owner.transform,true);KitCall(e,"BeforeOwnerMutation",window,false);Check(Lane(e,i)=="Fast","known-owner adoption pre-event finds existing descendants");KitCall(e,"AfterOwnerMutation",window,true);KitSet(e,"_coverageFrame",-1);KitCall(e,"RefreshCoverage");i=KitSlotOf(e,r);Check(ReferenceEquals(KitCall(KitRegistry(e),"Window",i),window)&&Lane(e,i)=="None"&&Valid(e,i)==1&&Drawn(r),"native owner queue rebinds adopted renderer without slow wait");Release(e);
     }
     // Count/time ceilings shared across repeated callbacks in one game frame; fast always first.
     {
-        var e=Engine(128,true,128);for(int j=0;j<100;j++){var r=Cube("cap "+j);Driver(r.gameObject,j%3);KitRegister(e,r);}KitCall(e,"InitializeAuditLanes");Frame(e,0);Frame(e,10);Check((int)KitGet(e,"_coldRecoveryFrameVisits")==32,"cold per-frame32 cap");Frame(e,10,false);Check((int)KitGet(e,"_coldRecoveryFrameVisits")==32,"duplicate callback cannot get another32");Frame(e,10.1);Check((int)KitGet(e,"_coldRecoveryFrameVisits")==32,"overdue work remains bounded next frame");
-        ResetFrame(e);KitSet(e,"_coverageAuditMs",1000d);KitCall(e,"RunBackgroundAudit",10.2);Check((int)KitGet(e,"_coldRecoveryFrameVisits")==0,"shared time ceiling blocks cold before visits");Release(e);
-        e=Engine(16,true,2);for(int j=0;j<3;j++){var r=Cube("mixed cold "+j);Driver(r.gameObject,0);KitRegister(e,r);}var fast=Cube("fast priority");KitRegister(e,fast);KitCall(e,"InitializeAuditLanes");Frame(e,0);Frame(e,10);Check((int)KitGet(e,"_unownedRefreshes")==2&&(int)KitGet(e,"_coldRecoveryFrameVisits")==1,"fast priority leaves only remaining shared count for cold");Release(e);
+        var e=Engine(128,true,128);for(int j=0;j<100;j++){var r=Cube("cap "+j);Driver(r.gameObject,j%3);KitRegister(e,r);}KitCall(KitAudit(e),"InitializeLanes");Frame(e,0);Frame(e,10);Check((int)KitGet(KitAudit(e),"_coldRecoveryFrameVisits")==32,"cold per-frame32 cap");Frame(e,10,false);Check((int)KitGet(KitAudit(e),"_coldRecoveryFrameVisits")==32,"duplicate callback cannot get another32");Frame(e,10.1);Check((int)KitGet(KitAudit(e),"_coldRecoveryFrameVisits")==32,"overdue work remains bounded next frame");
+        ResetFrame(e);KitSet(KitAudit(e),"_coverageAuditMs",1000d);KitCall(KitAudit(e),"RunBackgroundAudit",10.2);Check((int)KitGet(KitAudit(e),"_coldRecoveryFrameVisits")==0,"shared time ceiling blocks cold before visits");Release(e);
+        e=Engine(16,true,2);for(int j=0;j<3;j++){var r=Cube("mixed cold "+j);Driver(r.gameObject,0);KitRegister(e,r);}var fast=Cube("fast priority");KitRegister(e,fast);KitCall(KitAudit(e),"InitializeLanes");Frame(e,0);Frame(e,10);Check((int)KitGet(KitAudit(e),"_unownedRefreshes")==2&&(int)KitGet(KitAudit(e),"_coldRecoveryFrameVisits")==1,"fast priority leaves only remaining shared count for cold");Release(e);
     }
     // Real native shadow dependencies: cold full checks discover joins/exits; stale visible pins only delay savings.
     scene=UnityEditor.SceneManagement.EditorSceneManager.NewScene(UnityEditor.SceneManagement.NewSceneSetup.EmptyScene,UnityEditor.SceneManagement.NewSceneMode.Additive);System.IO.Directory.CreateDirectory(assetRoot+"/Locations");Check(UnityEditor.SceneManagement.EditorSceneManager.SaveScene(scene,assetRoot+"/Locations/Fixture.unity"),"owned temporary Locations scene");
     {
         var parent=Node("shadow parent");var outside=Node("outside");var detail=Cube("shadow detail",parent.transform);var proxy=Cube("shadow proxy",parent.transform,true);var mover=Cube("cold mover",outside.transform);Driver(mover.gameObject,0);
-        var e=Engine(12);int d=KitRegister(e,detail),m=KitRegister(e,mover);KitCall(e,"CollectSiblingShadowProxy",proxy);KitCall(e,"InitializeShadowLods");KitCall(e,"InitializeAuditLanes");Packet(e,d);Check(ProxySuppressed(proxy)&&detail.forceRenderingOff&&Lane(e,m)=="ColdRecovery","suppressed native group starts independent of cold object");Frame(e,0);mover.transform.SetParent(parent.transform,true);Frame(e,10);Check(!ProxySuppressed(proxy)&&Lane(e,m)=="ColdRecovery"&&Drawn(mover),"scheduled parent discovery releases suppressed group while dependency stays cold");mover.transform.SetParent(outside.transform,true);Frame(e,10.1);Check(!ProxySuppressed(proxy)&&Lane(e,m)=="ColdRecovery","cold dependent exit conservatively pins old group during pause");Frame(e,20);Frame(e,30);Check(ProxySuppressed(proxy)&&Lane(e,m)=="ColdRecovery","scheduled cold full check detaches exited dependency and resumes shadow savings");
-        mover.transform.SetParent(parent.transform,true);KitCall(e,"InvalidateEntry",m);Check(Lane(e,m)=="Fast"&&(bool)KitGet(KitEntry(e,m),"coldRecoveryWake"),"explicit dependency wake immediately enters fast lane");Frame(e,30.1);Check(Lane(e,m)=="ColdRecovery"&&!ProxySuppressed(proxy)&&!(bool)KitGet(KitEntry(e,m),"coldRecoveryWake"),"explicit wake joins dependency before next slow sweep then returns cold after full refresh");var oldNode=KitGet(KitEntry(e,m),"coldRecoveryNode");KitRetire(e,m);Check(Lane(e,m)=="None"&&ProxySuppressed(proxy)&&!(bool)KitGet(oldNode,"member"),"retirement unlinks scheduler and native dependency");var replacement=Cube("replacement");Driver(replacement.gameObject,0);int reused=KitRegister(e,replacement);Check(reused==m&&!ReferenceEquals(KitGet(KitEntry(e,m),"coldRecoveryNode"),oldNode),"slot reused with separate incarnation state");
-        var slot=KitNew(e,"Slot");KitSet(slot,"frame",Time.frameCount);KitSet(slot,"token",123);KitSet(slot,"generation",1);KitSet(e,"_retained",slot);KitSet(e,"_applied",true);KitCall(e,"ToggleFreeze");Check((bool)KitGet(e,"Frozen")&&detail.forceRenderingOff,"freeze keeps owned flags");KitRestoreAll(e);Check(!(bool)KitGet(e,"Frozen")&&Drawn(detail)&&!ProxySuppressed(proxy),"A-D-style full restore thaws and restores flags");KitDispose(e);Check((bool)KitGet(e,"_disposed")&&Drawn(detail),"scene/engine teardown keeps restoration");engines.Remove(e);
+        var e=Engine(12);int d=KitRegister(e,detail),m=KitRegister(e,mover);KitCall(e,"CollectSiblingShadowProxy",proxy);KitCall(e,"InitializeShadowLods");KitCall(KitAudit(e),"InitializeLanes");Packet(e,d);Check(ProxySuppressed(proxy)&&detail.forceRenderingOff&&Lane(e,m)=="ColdRecovery","suppressed native group starts independent of cold object");Frame(e,0);mover.transform.SetParent(parent.transform,true);Frame(e,10);Check(!ProxySuppressed(proxy)&&Lane(e,m)=="ColdRecovery"&&Drawn(mover),"scheduled parent discovery releases suppressed group while dependency stays cold");mover.transform.SetParent(outside.transform,true);Frame(e,10.1);Check(!ProxySuppressed(proxy)&&Lane(e,m)=="ColdRecovery","cold dependent exit conservatively pins old group during pause");Frame(e,20);Frame(e,30);Check(ProxySuppressed(proxy)&&Lane(e,m)=="ColdRecovery","scheduled cold full check detaches exited dependency and resumes shadow savings");
+        mover.transform.SetParent(parent.transform,true);KitCall(KitLifecycle(e),"Invalidate",m);Check(Lane(e,m)=="Fast"&&KitColdWake(e,m),"explicit dependency wake immediately enters fast lane");Frame(e,30.1);Check(Lane(e,m)=="ColdRecovery"&&!ProxySuppressed(proxy)&&!KitColdWake(e,m),"explicit wake joins dependency before next slow sweep then returns cold after full refresh");var oldNode=KitColdNode(e,m);KitRetire(e,m);Check(Lane(e,m)=="None"&&ProxySuppressed(proxy)&&!(bool)KitGet(oldNode,"member"),"retirement unlinks scheduler and native dependency");var replacement=Cube("replacement");Driver(replacement.gameObject,0);int reused=KitRegister(e,replacement);Check(reused==m&&!ReferenceEquals(KitColdNode(e,m),oldNode),"slot reused with separate incarnation state");
+        var slot=KitNew(e,"Slot");KitSet(slot,"frame",Time.frameCount);KitSet(slot,"token",123);KitSet(slot,"generation",1);KitSet(e,"_retained",slot);KitSet(KitConsumer(e),"_applied",true);KitCall(e,"ToggleFreeze");Check((bool)KitGet(e,"Frozen")&&detail.forceRenderingOff,"freeze keeps owned flags");KitRestoreAll(e);Check(!(bool)KitGet(e,"Frozen")&&Drawn(detail)&&!ProxySuppressed(proxy),"A-D-style full restore thaws and restores flags");KitDispose(e);Check((bool)KitGet(e,"_disposed")&&Drawn(detail),"scene/engine teardown keeps restoration");engines.Remove(e);
     }
     {
-        var parent=Node("initial dependency");var r=Cube("initial unsupported dependent",parent.transform);Driver(r.gameObject,0);var proxy=Cube("initial dependent proxy",parent.transform,true);var e=Engine(4);int i=KitRegister(e,r);KitCall(e,"CollectSiblingShadowProxy",proxy);KitCall(e,"InitializeShadowLods");KitCall(e,"InitializeAuditLanes");Check(Lane(e,i)=="ColdRecovery"&&(int)KitGet(e,"ColdRecoveryCount")==1&&!ProxySuppressed(proxy),"preexisting cold shadow dependency pins group drawing");Frame(e,0);Check((int)KitGet(e,"CoverageAuditChecks")==0&&Drawn(r)&&!ProxySuppressed(proxy),"cold dependency has no startup audit burst");Frame(e,9.999);Check((int)KitGet(e,"CoverageAuditChecks")==0&&Drawn(r)&&!ProxySuppressed(proxy),"single cold dependency waits for full sweep deadline");Frame(e,10);Check((int)KitGet(e,"CoverageAuditChecks")==1&&Lane(e,i)=="ColdRecovery"&&Drawn(r)&&!ProxySuppressed(proxy),"scheduled dependent full check retains visible pin");Frame(e,15);Check((int)KitGet(e,"CoverageAuditChecks")==0&&Drawn(r)&&!ProxySuppressed(proxy),"cold dependency pause has no background visits");Release(e);
+        var parent=Node("initial dependency");var r=Cube("initial unsupported dependent",parent.transform);Driver(r.gameObject,0);var proxy=Cube("initial dependent proxy",parent.transform,true);var e=Engine(4);int i=KitRegister(e,r);KitCall(e,"CollectSiblingShadowProxy",proxy);KitCall(e,"InitializeShadowLods");KitCall(KitAudit(e),"InitializeLanes");Check(Lane(e,i)=="ColdRecovery"&&(int)KitGet(e,"ColdRecoveryCount")==1&&!ProxySuppressed(proxy),"preexisting cold shadow dependency pins group drawing");Frame(e,0);Check((int)KitGet(e,"CoverageAuditChecks")==0&&Drawn(r)&&!ProxySuppressed(proxy),"cold dependency has no startup audit burst");Frame(e,9.999);Check((int)KitGet(e,"CoverageAuditChecks")==0&&Drawn(r)&&!ProxySuppressed(proxy),"single cold dependency waits for full sweep deadline");Frame(e,10);Check((int)KitGet(e,"CoverageAuditChecks")==1&&Lane(e,i)=="ColdRecovery"&&Drawn(r)&&!ProxySuppressed(proxy),"scheduled dependent full check retains visible pin");Frame(e,15);Check((int)KitGet(e,"CoverageAuditChecks")==0&&Drawn(r)&&!ProxySuppressed(proxy),"cold dependency pause has no background visits");Release(e);
     }
     {
-        var parent=Node("destroyed cold pin parent");var detail=Cube("destroyed pin supported detail",parent.transform);var r=Cube("destroyed cold pin",parent.transform);Driver(r.gameObject,0);var proxy=Cube("destroyed pin proxy",parent.transform,true);var e=Engine(8);int d=KitRegister(e,detail),i=KitRegister(e,r);KitCall(e,"CollectSiblingShadowProxy",proxy);KitCall(e,"InitializeShadowLods");KitCall(e,"InitializeAuditLanes");Packet(e,d);var group=((System.Collections.IList)KitGet(KitEntry(e,i),"shadowGroups"))[0];
+        var parent=Node("destroyed cold pin parent");var detail=Cube("destroyed pin supported detail",parent.transform);var r=Cube("destroyed cold pin",parent.transform);Driver(r.gameObject,0);var proxy=Cube("destroyed pin proxy",parent.transform,true);var e=Engine(8);int d=KitRegister(e,detail),i=KitRegister(e,r);KitCall(e,"CollectSiblingShadowProxy",proxy);KitCall(e,"InitializeShadowLods");KitCall(KitAudit(e),"InitializeLanes");Packet(e,d);var group=((System.Collections.IList)((Array)KitGet(KitShadows(e),"_slotGroups")).GetValue(i))[0];
         Check(Lane(e,i)=="ColdRecovery"&&!KitOwned(e,i)&&Drawn(r)&&detail.forceRenderingOff&&!ProxySuppressed(proxy)&&(int)KitGet(group,"visible")==1,"unowned cold dependency pins proxy despite owned supported detail");Frame(e,0);Object.DestroyImmediate(r.gameObject);Frame(e,9.999);Check(Lane(e,i)=="ColdRecovery"&&!ProxySuppressed(proxy)&&(int)KitGet(group,"visible")==1,"destroyed cold member conservatively retains stale visible pin before scheduled visit");Frame(e,10);Check(Lane(e,i)=="None"&&(int)KitGet(group,"visible")==0&&detail.forceRenderingOff&&ProxySuppressed(proxy),"scheduled retirement removes destroyed cold pin and resumes shadow savings");Release(e);
     }
     notes.AppendLine("native=all drivers/self+ancestor destruction->query->fresh hide,unsupported activation,event/direct wake,known-owner queue adoption,count32/sharedtime/fastpriority,cold shadow enter/exit/dependency/destroyed-pin/retire/reuse,geometry proof,freeze/full restore/dispose PASS; no generic AddComponent event guarantee");
     // Capture changes observation only. Pause must not open a background audit or reason snapshot.
     {
-        var r=Cube("capture parity");Driver(r.gameObject,0);var e=Engine(4);int i=KitRegister(e,r);KitCall(e,"InitializeAuditLanes");Frame(e,0);Frame(e,10);Check(Drawn(r)&&Lane(e,i)=="ColdRecovery","capture-off baseline");Release(e);
-        e=Engine(4);i=KitRegister(e,r);KitCall(e,"InitializeAuditLanes");BeginCapture("lane-accounting");sample(Time.frameCount,3,e,double.NaN);Frame(e,0);Frame(e,10);Check(Total("ColdRecoveryVisits")==1&&Total("FastAuditVisits")==0&&Total("AuditVisits")==1&&Total("AuditColdDeferred")==0,"actual lane counters and full check");long calls=Total("AuditCalls"),reasons=Total("BackgroundAuditCoverageUnknownDriver");Frame(e,11);Frame(e,15);Frame(e,19.99);Check(Total("AuditCalls")==calls&&Total("BackgroundAuditCoverageUnknownDriver")==reasons,"pause has no timed audit or reason snapshot");Check(Drawn(r)&&Valid(e,i)==0&&(int)KitGet(e,"AuditedDynamicCount")==1&&(int)KitGet(e,"ColdRecoveryCount")==1,"capture-on same visibility and union includes cold");EndCapture(e);Release(e);
+        var r=Cube("capture parity");Driver(r.gameObject,0);var e=Engine(4);int i=KitRegister(e,r);KitCall(KitAudit(e),"InitializeLanes");Frame(e,0);Frame(e,10);Check(Drawn(r)&&Lane(e,i)=="ColdRecovery","capture-off baseline");Release(e);
+        e=Engine(4);i=KitRegister(e,r);KitCall(KitAudit(e),"InitializeLanes");BeginCapture("lane-accounting");sample(Time.frameCount,3,e,double.NaN);Frame(e,0);Frame(e,10);Check(Total("ColdRecoveryVisits")==1&&Total("FastAuditVisits")==0&&Total("AuditVisits")==1&&Total("AuditColdDeferred")==0,"actual lane counters and full check");long calls=Total("AuditCalls"),reasons=Total("BackgroundAuditCoverageUnknownDriver");Frame(e,11);Frame(e,15);Frame(e,19.99);Check(Total("AuditCalls")==calls&&Total("BackgroundAuditCoverageUnknownDriver")==reasons,"pause has no timed audit or reason snapshot");Check(Drawn(r)&&Valid(e,i)==0&&(int)KitGet(e,"AuditedDynamicCount")==1&&(int)KitGet(e,"ColdRecoveryCount")==1,"capture-on same visibility and union includes cold");EndCapture(e);Release(e);
     }
     // Same 3680 native objects, simulated120FPS over TWO whole20s cycles. All
     // setup/phase translation/assertions/CSV are outside the bound production call.
@@ -169,11 +183,14 @@ try
         return System.Linq.Expressions.Expression.Lambda<Func<object,int>>(System.Linq.Expressions.Expression.Convert(member,typeof(int)),o).Compile();
     }
     var eo=System.Linq.Expressions.Expression.Parameter(typeof(object),"e");var cast=System.Linq.Expressions.Expression.Convert(eo,engineType);
-    var resetFrame=System.Linq.Expressions.Expression.Lambda<Action<object>>(System.Linq.Expressions.Expression.Block(
+    // _coverageFrame stays on the engine; _coldRecoveryMetricsFrame lives on the CoverageAudit (EngineCore.Audit), so the compiled reset takes both.
+    var auditType=assembly.GetType("FuckThisCulling.Engine.CoverageAudit",true);var ao=System.Linq.Expressions.Expression.Parameter(typeof(object),"a");var auditCast=System.Linq.Expressions.Expression.Convert(ao,auditType);
+    var resetFrame=System.Linq.Expressions.Expression.Lambda<Action<object,object>>(System.Linq.Expressions.Expression.Block(
         System.Linq.Expressions.Expression.Assign(System.Linq.Expressions.Expression.Field(cast,engineType.GetField("_coverageFrame",flags)),System.Linq.Expressions.Expression.Constant(-1)),
-        System.Linq.Expressions.Expression.Assign(System.Linq.Expressions.Expression.Field(cast,engineType.GetField("_coldRecoveryMetricsFrame",flags)),System.Linq.Expressions.Expression.Constant(-1)),
-        System.Linq.Expressions.Expression.Empty()),eo).Compile();
-    var setStarted=DoubleSetter(scheduleType,"_started");var setPause=DoubleSetter(scheduleType,"_pauseUntil");var phaseOf=IntGetter(scheduleType,"Phase",true);var visitsOf=IntGetter(engineType,"CoverageAuditChecks");
+        System.Linq.Expressions.Expression.Assign(System.Linq.Expressions.Expression.Field(auditCast,auditType.GetField("_coldRecoveryMetricsFrame",flags)),System.Linq.Expressions.Expression.Constant(-1)),
+        System.Linq.Expressions.Expression.Empty()),eo,ao).Compile();
+    // CoverageAuditChecks is a get-only forwarder on the engine now (the counter lives on the audit).
+    var setStarted=DoubleSetter(scheduleType,"_started");var setPause=DoubleSetter(scheduleType,"_pauseUntil");var phaseOf=IntGetter(scheduleType,"Phase",true);var visitsOf=IntGetter(engineType,"CoverageAuditChecks",true);
     var world=new MeshRenderer[3680];for(int j=0;j<world.Length;j++){world[j]=Cube("perf "+j);Driver(world[j].gameObject,j%3);}
     const int perfFrames=4800;
     var costs=new double[perfFrames];var visitCounts=new int[perfFrames];var phases=new int[perfFrames];var garbage=new int[perfFrames,3];
@@ -184,10 +201,10 @@ try
     System.IO.File.WriteAllText(run+"/provenance.txt",provenance.ToString());
     for(int round=0;round<4;round++)for(int order=0;order<4;order++)
     {
-        int arm=(round+order)%4;bool slow=(arm&1)!=0,record=arm>=2;var e=Engine(world.Length,slow);foreach(var r in world)KitRegister(e,r);KitCall(e,"InitializeAuditLanes");var schedule=KitGet(e,"_coldRecovery");
+        int arm=(round+order)%4;bool slow=(arm&1)!=0,record=arm>=2;var e=Engine(world.Length,slow);foreach(var r in world)KitRegister(e,r);var audit=KitAudit(e);KitCall(audit,"InitializeLanes");var schedule=KitColdSchedule(e);
         // Warm the same bound production path, then restart only the scheduler for
         // the measured40synthetic seconds. This is fixture state, not runtime API.
-        for(int w=0;w<16;w++){resetFrame(e);refresh(e);}
+        for(int w=0;w<16;w++){resetFrame(e,audit);refresh(e);}
         KitSet(schedule,"<Phase>k__BackingField",Enum.Parse(assembly.GetType("FuckThisCulling.Engine.ColdRecoveryPhase"),"Idle"));
         double syntheticStarted=0,syntheticPauseUntil=0;int beforePhase=0;
         if(record){BeginCapture("perf-"+round+"-"+arm);sample(Time.frameCount,3,e,double.NaN);}
@@ -197,7 +214,7 @@ try
             beforePhase=phaseOf(schedule);
             if(beforePhase==1)setStarted(schedule,realNow-(syntheticNow-syntheticStarted));
             else if(beforePhase==2)setPause(schedule,realNow+(syntheticPauseUntil-syntheticNow));
-            resetFrame(e);int a=GC.CollectionCount(0),b=GC.CollectionCount(1),c=GC.CollectionCount(2);
+            resetFrame(e,audit);int a=GC.CollectionCount(0),b=GC.CollectionCount(1),c=GC.CollectionCount(2);
             long began=System.Diagnostics.Stopwatch.GetTimestamp();refresh(e);long ended=System.Diagnostics.Stopwatch.GetTimestamp();
             costs[f]=(ended-began)*1000d/System.Diagnostics.Stopwatch.Frequency;visitCounts[f]=visitsOf(e);garbage[f,0]=GC.CollectionCount(0)-a;garbage[f,1]=GC.CollectionCount(1)-b;garbage[f,2]=GC.CollectionCount(2)-c;
             int afterPhase=phaseOf(schedule);phases[f]=slow?(beforePhase==2?2:1):((f%2400)<1200?1:2);

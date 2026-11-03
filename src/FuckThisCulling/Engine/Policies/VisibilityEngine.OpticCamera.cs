@@ -47,7 +47,6 @@ internal sealed partial class VisibilityEngine
     private float _opticFov;
     private float _opticExitHoldUntil = -1;
     internal long OpticMergedQueries;
-    internal long OpticHoldConsumes;
     internal long OpticRingHoldMerges;
     internal long OpticRingRevealMerges;
 
@@ -309,14 +308,14 @@ internal sealed partial class VisibilityEngine
             _opticRingAnchorValid = _camera != null;
             if (_opticRingAnchorValid)
                 _opticRingAnchor = _camera.transform.position;
-            ClearPendingHides();
+            Scheduler.ClearPending();
             Metrics?.Add(RuntimeMetrics.Counter.OpticTransitions);
         }
 
         // Leaving ADS: the weapon/housing still sweeps across FPS depth for a moment.
         if (!_opticLive && _wasOpticLive)
         {
-            ClearPendingHides();
+            Scheduler.ClearPending();
             _opticExitHoldUntil = Time.unscaledTime + OpticExitHoldSeconds;
         }
         _wasOpticLive = _opticLive;
@@ -340,7 +339,8 @@ internal sealed partial class VisibilityEngine
         cb.SetComputeVectorParam(_shader, CameraPositionId, _opticPosition);
         cb.SetComputeFloatParam(_shader, NearPlaneId, _opticNear);
         cb.SetComputeFloatParam(_shader, DepthBiasId, slot.sourceBias);
-        cb.SetComputeFloatParam(_shader, DepthBiasMaxMetresId, _depthBiasMaxMetres);
+        var coverage = Boxes.Coverage;
+        cb.SetComputeFloatParam(_shader, DepthBiasMaxMetresId, coverage.DepthBiasMaxMetres);
         cb.SetComputeVectorParam(_shader, DepthProjectionId, _opticDepthProjection);
         cb.SetComputeIntParam(_shader, BoxCountId, slot.sourceBoxCount);
         cb.SetComputeIntParam(_shader, LevelCountId, _opticLevels.Count);
@@ -348,15 +348,15 @@ internal sealed partial class VisibilityEngine
         cb.SetComputeFloatParam(
             _shader,
             SmallCullDistanceId,
-            _smallDistanceEnabled ? _smallDistance * Mathf.Tan(_camera.fieldOfView * Mathf.Deg2Rad * .5f) / Mathf.Tan(_opticFov * Mathf.Deg2Rad * .5f) : 0);
-        cb.SetComputeIntParam(_shader, DetailModeId, Math.Min(_detailMode, 1));
+            coverage.SmallDistanceEnabled ? coverage.SmallDistance * Mathf.Tan(_camera.fieldOfView * Mathf.Deg2Rad * .5f) / Mathf.Tan(_opticFov * Mathf.Deg2Rad * .5f) : 0);
+        cb.SetComputeIntParam(_shader, DetailModeId, Math.Min(coverage.DetailMode, 1));
         cb.SetComputeVectorParam(_shader, DetailOutputSizeId, _opticOutputSize);
-        cb.SetComputeFloatParam(_shader, DetailMinDistanceId, _detailDistance);
-        cb.SetComputeFloatParam(_shader, DetailMaxDiameterId, _detailDiameter);
-        cb.SetComputeFloatParam(_shader, DetailMaxVisibleAreaId, _detailVisibleArea);
-        cb.SetComputeFloatParam(_shader, DetailBoundsScaleId, _boxScale);
-        cb.SetComputeFloatParam(_shader, DetailBoundsPaddingId, _boxPadding);
-        cb.SetComputeFloatParam(_shader, DetailStaticBoundsPaddingId, _staticBoxPadding);
+        cb.SetComputeFloatParam(_shader, DetailMinDistanceId, coverage.DetailDistance);
+        cb.SetComputeFloatParam(_shader, DetailMaxDiameterId, coverage.DetailDiameter);
+        cb.SetComputeFloatParam(_shader, DetailMaxVisibleAreaId, coverage.DetailVisibleArea);
+        cb.SetComputeFloatParam(_shader, DetailBoundsScaleId, coverage.BoxScale);
+        cb.SetComputeFloatParam(_shader, DetailBoundsPaddingId, coverage.BoxPadding);
+        cb.SetComputeFloatParam(_shader, DetailStaticBoundsPaddingId, coverage.StaticBoxPadding);
         cb.SetComputeTextureParam(_shader, kernel, FullDepthId, _opticLevels[0]);
         cb.SetComputeBufferParam(_shader, kernel, DepthInfoId, _opticInfo);
         cb.SetComputeBufferParam(_shader, kernel, BoxesId, _bounds);
@@ -374,8 +374,8 @@ internal sealed partial class VisibilityEngine
         BindNearIgnore(cb, slot, true);
         BindNoActorMask(cb, kernel);
         FlushHeldMask(cb);
-        cb.SetComputeBufferParam(_shader, kernel, HeldMaskId, _heldMask);
-        cb.SetComputeFloatParam(_shader, HeldGlimpseMaxAreaId, 0);
+        HeldMask.Bind(cb, _shader, kernel);
+        HeldMask.SetGlimpseMaxArea(cb, _shader, 0);
         cb.DispatchCompute(_shader, kernel, groups, 1, 1);
         slot.opticMerged = true;
         OpticMergedQueries++;

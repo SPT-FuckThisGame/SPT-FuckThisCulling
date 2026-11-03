@@ -11,19 +11,22 @@ var settings=KitSettings(assembly,("KeepShadows",true),("StableQueries",1),("Cov
 var host=KitHost(assembly,null,0);var engine=KitEngine(assembly,4,settings,host,null);
 var behindSetting=KitGet(settings,"OffscreenBehindHides");var perFrame=KitGet(settings,"OffscreenBehindHidesPerFrame");
 // The kit initializes the full registry; restore the minimal uninitialized state this fixture always ran with.
-KitSet(engine,"_pc",null);KitSet(engine,"_mask",0);KitSet(engine,"_registryReady",false);KitSet(engine,"_admissionToken",-1);KitSet(engine,"_slots",Array.CreateInstance(slotType,0));KitSet(engine,"_expiredRequeue",new List<int>());
-var entries=(System.Collections.IList)KitGet(engine,"_entries");var cache=KitGet(engine,"_deltaCache");
+KitSet(engine,"_pc",null);KitSet(KitConsumer(engine),"_gate",null);KitSet(engine,"_mask",0);KitSet(KitRegistry(engine),"_open",false);KitSet(KitConfirmation(engine),"_admissionToken",-1);KitSet(engine,"_slots",Array.CreateInstance(slotType,0));
+var cache=KitGet(engine,"_deltaCache");
 var objects=new List<GameObject>();var renderers=new List<MeshRenderer>();var data=new uint[5];
 bool Owned(int index)=>KitOwned(engine,index);
-bool BehindHide(int index)=>(bool)KitGet(entries[index],"behindHide");
-int QueuedCount()=>(int)KitGet(engine,"_behindQueuedCount");
-int HiddenCount()=>KitGet(engine,"_behindHidden")==null?0:((List<int>)KitGet(engine,"_behindHidden")).Count;
-void NewFrame()=>KitSet(engine,"_budgetFrame",-1);
+bool BehindHide(int index)=>(bool)KitCall(KitLedger(engine),"IsBehindHide",index);
+// Behind state lives in the BehindHides component (EngineCore.Behind): the queue count, the active flag and the per-slot lane flag.
+int QueuedCount()=>(int)KitGet(KitBehind(engine),"QueuedCount");
+bool BehindActive()=>(bool)KitGet(KitBehind(engine),"Active");
+bool Lane(int index)=>(bool)KitCall(KitBehind(engine),"IsLane",index);
+int HiddenCount()=>(int)KitGet(KitLedger(engine),"BehindHiddenCount");
+void NewFrame()=>KitSet(KitScheduler(engine),"_budgetFrame",-1);
 uint Far(int reason)=>(uint)(3|(reason<<2));
 const uint Margin=3|(12<<2),Hold=3|(56<<2);
 uint Word(params uint[] lanes){uint word=0;for(int i=0;i<lanes.Length;i++)word|=(lanes[i]&255u)<<(i*8);return word;}
 void Consume(uint packed){NewFrame();data[4]=packed;KitConsume(engine,data,false);}
-void Reset(){KitRestoreAll(engine);KitCall(engine,"ResetClassification");KitSet(engine,"_retained",null);KitSet(engine,"_holdNewOcclusion",false);KitSet(engine,"_opticLive",false);NewFrame();foreach(var renderer in renderers)renderer.enabled=true;}
+void Reset(){KitRestoreAll(engine);KitCall(KitConfirmation(engine),"ResetClassification");KitSet(engine,"_retained",null);KitSet(KitConsumer(engine),"_holdNewOcclusion",false);KitSet(engine,"_opticLive",false);NewFrame();foreach(var renderer in renderers)renderer.enabled=true;}
 try
 {
     for(int i=0;i<4;i++)
@@ -34,14 +37,14 @@ try
     }
     // Disabled (default): behind reasons are ordinary outside state; no lanes, queue, hides or behind bit.
     Consume(Word(Far(52),Far(48),Far(55),Far(50)));
-    Check(!(bool)KitGet(engine,"_behindActive")&&QueuedCount()==0&&HiddenCount()==0&&Enumerable.Range(0,4).All(i=>!Owned(i)&&!(bool)KitGet(entries[i],"behindLane")),"disabled setting creates no lane flags, queue or hide");
+    Check(!BehindActive()&&QueuedCount()==0&&HiddenCount()==0&&Enumerable.Range(0,4).All(i=>!Owned(i)&&!Lane(i)),"disabled setting creates no lane flags, queue or hide");
     Check(Enumerable.Range(0,4).All(i=>!(bool)KitCall(cache,"IsBehindHold",i)),"disabled setting tracks no behind bit");
     Check((long)KitGet(engine,"BehindQueuedTotal")==0&&(long)KitGet(engine,"BehindAppliedTotal")==0,"disabled setting counts nothing");
 
     // Enabled with a budget of two: priority is directly-behind first (bucket 0), then 2, 4, 7.
     KitSet(behindSetting,"_typedValue",true);Reset();
     Consume(Word(Far(52),Far(48),Far(55),Far(50)));
-    Check((bool)KitGet(engine,"_behindActive")&&QueuedCount()==2&&Owned(1)&&Owned(3)&&!Owned(0)&&!Owned(2),"budget of two applies buckets 0 and 2 first (lanes 1 and 3), leaving 4 and 7 queued");
+    Check(BehindActive()&&QueuedCount()==2&&Owned(1)&&Owned(3)&&!Owned(0)&&!Owned(2),"budget of two applies buckets 0 and 2 first (lanes 1 and 3), leaving 4 and 7 queued");
     Check(BehindHide(1)&&BehindHide(3)&&HiddenCount()==2&&!KitDesired(engine,1)&&!KitAdmitted(engine,1),"behind hides carry the flag and no proof state (not desired/admitted)");
     Consume(Word(Far(52),Far(48),Far(55),Far(50)));
     Check(Owned(0)&&Owned(2)&&QueuedCount()==0&&HiddenCount()==4&&(long)KitGet(engine,"BehindAppliedTotal")==4,"next frame drains the remaining buckets 4 then 7");
@@ -62,21 +65,21 @@ try
     Reset();
     Consume(Word(Far(48),Far(48),Far(48),Far(48)));
     Check(HiddenCount()==1&&QueuedCount()==3,"one-per-frame budget applies a single hide");
-    KitSet(entries[1],"version",(int)KitGet(entries[1],"version")+1);KitSet(entries[2],"version",(int)KitGet(entries[2],"version")+1);
+    KitCall(KitRegistry(engine),"BumpVersion",1);KitCall(KitRegistry(engine),"BumpVersion",2);
     Consume(Word(Far(48),Far(48),Far(48),Far(48)));
     Check(QueuedCount()==0&&HiddenCount()==2&&!Owned(1)&&!Owned(2),"entries whose version changed after queueing are dropped, not applied");
     Reset();
     Consume(Word(Far(48),Far(48),Far(48),Far(48)));
-    KitSet(engine,"_generation",2);
+    KitSetGeneration(engine,2);
     Consume(Word(Far(48),Far(48),Far(48),Far(48)));
     Check(HiddenCount()==1&&Enumerable.Range(0,4).Count(Owned)==1,"generation mismatch drops queued entries without a hide (only the frame-one hide exists)");
-    KitSet(engine,"_generation",1);
+    KitSetGeneration(engine,1);
 
     // Holds: new occlusion hold and a live optic block application; entries stay queued.
     KitSet(perFrame,"_typedValue",8);Reset();
-    KitSet(engine,"_holdNewOcclusion",true);Consume(Word(Far(48),Far(49),Far(50),Far(51)));
+    KitSet(KitConsumer(engine),"_holdNewOcclusion",true);Consume(Word(Far(48),Far(49),Far(50),Far(51)));
     Check(QueuedCount()==4&&HiddenCount()==0,"hold-new-occlusion queues but never applies");
-    KitSet(engine,"_holdNewOcclusion",false);KitSet(engine,"_opticLive",true);Consume(Word(Far(48),Far(49),Far(50),Far(51)));
+    KitSet(KitConsumer(engine),"_holdNewOcclusion",false);KitSet(engine,"_opticLive",true);Consume(Word(Far(48),Far(49),Far(50),Far(51)));
     Check(QueuedCount()==4&&HiddenCount()==0,"live optic never applies new behind hides");
     KitSet(engine,"_opticLive",false);Consume(Word(Far(48),Far(49),Far(50),Far(51)));
     Check(QueuedCount()==0&&HiddenCount()==4,"releasing the holds applies the queue");
@@ -97,7 +100,7 @@ try
     // Turning the setting off reveals every behind hide immediately and clears the queue and lane flags.
     KitSet(perFrame,"_typedValue",1);Reset();Consume(Word(Far(48),Far(49),Far(50),Far(51)));
     KitSet(behindSetting,"_typedValue",false);Consume(Word(Far(48),Far(49),Far(50),Far(51)));
-    Check(!(bool)KitGet(engine,"_behindActive")&&HiddenCount()==0&&QueuedCount()==0&&Enumerable.Range(0,4).All(i=>!Owned(i)&&!(bool)KitGet(entries[i],"behindLane")),"turning the setting off reveals all behind hides, clears the queue and the lane flags");
+    Check(!BehindActive()&&HiddenCount()==0&&QueuedCount()==0&&Enumerable.Range(0,4).All(i=>!Owned(i)&&!Lane(i)),"turning the setting off reveals all behind hides, clears the queue and the lane flags");
     long applied=(long)KitGet(engine,"BehindAppliedTotal");Consume(Word(Far(48),Far(49),Far(50),Far(51)));
     Check((long)KitGet(engine,"BehindAppliedTotal")==applied&&QueuedCount()==0,"after turning off nothing is queued or applied again");
 
@@ -113,8 +116,17 @@ try
     var live=(System.Collections.IDictionary)Activator.CreateInstance(retainedDictionary);var history=(System.Collections.IDictionary)Activator.CreateInstance(retainedDictionary);
     KitSet(gate,"Retained._retainedDetails",live);KitSet(gate,"Retained._retainedHistory",history);
     KitSet(gate,"_details",new HashSet<Renderer>{renderers[0],renderers[1],renderers[2]});KitSet(gate,"_externalEnabledWriters",new HashSet<Renderer>());
-    KitSet(engine,"_pc",gate);
-    foreach(int i in new[]{0,1,2}){KitSet(entries[i],"pc",true);KitSet(entries[i],"pcFollow",true);}
+    // The gate is captured at construction by the engine and its components; KitUseGate swaps every holder (engine, disabled-LOD controller, shadow policy, follow lanes, gate-hold tracker, behind, suppression).
+    KitUseGate(engine,gate);
+    var lanesType=KitPcFollow(engine).GetType();
+    // A non-default per-consume budget replaces the lanes (production value is a constructor argument); the per-slot follow flags carry over.
+    void UseFollowLanes(int perConsume)
+    {
+        var old=KitPcFollow(engine);var next=KitSetPcFollowBudget(engine,perConsume);
+        var follow=(bool[])KitGet(old,"_follow");
+        Array.Copy(follow,(bool[])KitGet(next,"_follow"),follow.Length);Array.Copy((bool[])KitGet(old,"_queued"),(bool[])KitGet(next,"_queued"),follow.Length);
+    }
+    foreach(int i in new[]{0,1,2}){KitCall(KitRegistry(engine),"SetPcMembership",i,true,false);((bool[])KitGet(KitPcFollow(engine),"_follow"))[i]=true;}
     object NewState(bool follower){var s=KitNew(retainedOwnerType,"RetainedDetail");KitSet(s,"Follower",follower);KitSet(s,"Uncertain",follower);KitSet(s,"ExpectedEnabled",true);KitSet(s,"ExpectedForced",false);return s;}
     void SetupFollowers()
     {
@@ -127,17 +139,17 @@ try
     Reset();SetupFollowers();renderers[1].enabled=false;
     Consume(Word(Far(48),Far(49),Far(50),Far(51)));
     var drawnFollower=history[renderers[0]];
-    Check(Owned(0)&&BehindHide(0)&&(bool)KitGet(entries[0],"disabledHide")&&!renderers[0].enabled&&!renderers[0].forceRenderingOff,"a drawn follower is hidden with the PC-detail flavour (enabled=false)");
+    Check(Owned(0)&&BehindHide(0)&&(bool)KitCall(KitLedger(engine),"DisabledHide",0)&&!renderers[0].enabled&&!renderers[0].forceRenderingOff,"a drawn follower is hidden with the PC-detail flavour (enabled=false)");
     Check(Flag(drawnFollower,"Transferred")&&!Flag(drawnFollower,"Uncertain")&&!live.Contains(renderers[0])&&(long)KitGet(engine,"BehindFollowerTakeovers")==1,"single owner: the follower released the renderer before the engine hide (follow ended, not live, transferred)");
     Check(!Owned(1)&&!renderers[1].enabled&&Flag(history[renderers[1]],"Uncertain")&&!Flag(history[renderers[1]],"Transferred")&&live.Contains(renderers[1]),"a follower hidden by PC desired visibility is left untouched");
     Check(!Owned(2)&&renderers[2].enabled&&live.Contains(renderers[2])&&!Flag(history[renderers[2]],"Transferred"),"a startup-retained detail stays with the gate");
     Check(Owned(3)&&BehindHide(3),"a plain static renderer is hidden alongside");
     // Entering the margin reveals immediately (exact baseline flags) and the lane is handed back to the follower path.
-    KitSet(engine,"pcFollowPerConsumeOverride",1);KitSet(engine,"_pcFollowBudget",0);
+    UseFollowLanes(1);
     Consume(Word(Margin,Far(49),Far(50),Far(51)));
     Check(!Owned(0)&&!BehindHide(0)&&renderers[0].enabled&&!renderers[0].forceRenderingOff,"margin reveals the followed detail with its exact baseline flags");
-    Check((int)KitGet(engine,"_pcFollowBudget")==0,"the revealed follow lane is handed back to the follower immediately (consumed the single follow slot)");
-    KitSet(engine,"pcFollowPerConsumeOverride",0);
+    Check((int)KitGet(KitPcFollow(engine),"_budget")==0,"the revealed follow lane is handed back to the follower immediately (consumed the single follow slot)");
+    UseFollowLanes((int)KitStatic(lanesType,"DefaultPerConsume"));
     // Setting off restores the exact baseline of a taken-over follower and releases everything.
     Reset();SetupFollowers();renderers[1].enabled=false;
     Consume(Word(Far(48),Far(49),Far(50),Far(51)));

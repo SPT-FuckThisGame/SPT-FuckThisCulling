@@ -37,7 +37,7 @@ Add("ordinaryOcclusionFastPath",far,medium,holes:0,sky:false);
 Add("jitteredRawRectangle",far,medium,holes:1,sky:false,special:5);
 Add("unjitteredRawRectangle",far,medium,holes:1,sky:false,special:6);
 Add("depthBiasPreserved",far,medium,holes:0,sky:false,special:7);
-var boxType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine").GetNestedType("Box",BindingFlags.NonPublic);
+var boxType=assembly.GetType("FuckThisCulling.Engine.QueryBoxes",true).GetNestedType("Box",BindingFlags.NonPublic);
 var resources=new List<ComputeBuffer>();var textures=new List<Texture>();var targets=new List<RenderTexture>();
 var heldMask=new ComputeBuffer(1,4);heldMask.SetData(new uint[1]);resources.Add(heldMask);
 var boxAxes=new ComputeBuffer(1,48);resources.Add(boxAxes);

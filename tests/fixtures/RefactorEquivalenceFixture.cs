@@ -124,32 +124,37 @@ void BaseAgeLodGroups(object engine)
 // END FROZEN: aac2d6a baseline
 // ---------------------------------------------------------------------------------------------------------------------------------------
 void CurrentStore(object engine,object packet,int index)=>((Array)KitGet(engine,"_slots")).SetValue(packet,index);
-// Current-world counterparts of BaseRegisterStatic/BaseAgeLodGroups through the generic primitives (no kit accessor exists for either).
+// Current-world counterparts of BaseRegisterStatic/BaseAgeLodGroups through the generic primitives (no kit accessor exists for either). The pre-ready append is the
+// registry being closed (RendererRegistry.IsOpen false): AddCandidate stages the record; IndexStaged is the renderer-index step StartupPreparation performs.
 int CurrentRegisterStatic(object engine,MeshRenderer renderer)
 {
-    KitSet(engine,"_registryReady",false);
+    var registry=KitRegistry(engine);
+    KitSet(registry,"_open",false);
     try{KitCall(engine,"AddCandidate",renderer,renderer.GetComponent<MeshFilter>(),renderer.sharedMaterials);}
-    finally{KitSet(engine,"_registryReady",true);}
-    int index=((System.Collections.IList)KitGet(engine,"_entries")).Count-1;
-    ((System.Collections.IDictionary)KitGet(engine,"_rendererIndex")).Add(renderer,index);
-    KitCall(engine,"ReconcileSeedEntry",index);
+    finally{KitCall(registry,"Open");}
+    int index=(int)KitGet(registry,"Count")-1;
+    KitCall(registry,"IndexStaged",index);
+    KitCall(KitLifecycle(engine),"ReconcileSeedEntry",index);
     return index;
 }
 void CurrentAgeLodGroups(object engine)
 {
-    KitSet(engine,"_disabledLodBudgetFrame",Time.frameCount-1);
-    float dwell=(float)KitStatic(engine.GetType(),"DisabledLodDwellSeconds");
-    foreach(var state in ((System.Collections.IDictionary)KitGet(engine,"_lodGroups")).Values)
+    var lods=KitDisabledLods(engine);
+    KitSet(lods,"_budgetFrame",Time.frameCount-1);
+    float dwell=(float)KitStatic(lods.GetType(),"DwellSeconds");
+    foreach(var state in ((System.Collections.IDictionary)KitGet(lods,"_groups")).Values)
     {
         float since=(float)KitGet(state,"hiddenSince");if(!(bool)KitGet(state,"queued")||since<0f)continue;
         KitSet(state,"hiddenSince",since-dwell-1f);KitSet(state,"queuedAt",(float)KitGet(state,"queuedAt")-dwell-1f);
     }
 }
+// The counters the baseline engine holds as fields: the LOD apply/release totals now live on the disabled-LOD controller, the rest stay engine counters.
+long CurrentStat(object engine,string name)=>name=="DisabledLodApplies"?Convert.ToInt64(KitGet(KitDisabledLods(engine),"Applies")):name=="DisabledLodReleases"?Convert.ToInt64(KitGet(KitDisabledLods(engine),"Releases")):KitStat(engine,name);
 // The packet layout this engine's capacity implies: states from word 4, then the predecessor token, then the dirty-word mask.
 void CurrentLayout(object engine,int capacity)
 {
     int compact=4+(capacity+3)/4,dirty=((compact-4)+31)/32;
-    KitSet(engine,"_compactWords",compact);KitSet(engine,"_dirtyMaskWords",dirty);KitSet(engine,"_words",compact+1+dirty);KitSet(engine,"_lastDecodedToken",-1);
+    KitSet(engine,"_compactWords",compact);KitSet(engine,"_dirtyMaskWords",dirty);KitSet(engine,"_words",compact+1+dirty);KitSet(KitConsumer(engine),"_lastDecodedToken",-1);
 }
 string Sha(byte[] bytes){using(var hash=System.Security.Cryptography.SHA256.Create())return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();}
 // The ConfigFile behind a current-world settings object: every entry knows its file (the file also holds entries PluginSettings keeps as locals).
@@ -257,7 +262,7 @@ MeshRenderer NewCube(string name,Transform parent,Vector3 at,int kind)
             int cSlot=isStatic?CurrentRegisterStatic(cEngine,cCubes[lane]):KitAddCandidate(cEngine,cCubes[lane]);
             if(bSlot!=lane||cSlot!=lane)throw new Exception("Refactor equivalence fixture: registration order: lane "+lane+" got baseline slot "+bSlot+", current slot "+cSlot);
             if(BaseKind(bEngine,lane)!=lane%3||KitKind(cEngine,lane)!=lane%3)throw new Exception("Refactor equivalence fixture: kind setup: lane "+lane+" expected kind "+lane%3+", baseline "+BaseKind(bEngine,lane)+", current "+KitKind(cEngine,lane));
-            if(BaseDynamic(bEngine,lane)==isStatic||(bool)KitGet(KitEntry(cEngine,lane),"dynamic")==isStatic)throw new Exception("Refactor equivalence fixture: static setup: lane "+lane+" expected "+(isStatic?"static":"dynamic")+" in both worlds");
+            if(BaseDynamic(bEngine,lane)==isStatic||(bool)KitCall(KitRegistry(cEngine),"IsDynamic",lane)==isStatic)throw new Exception("Refactor equivalence fixture: static setup: lane "+lane+" expected "+(isStatic?"static":"dynamic")+" in both worlds");
         }
         string Diff(out int lane,out string detail)
         {
@@ -273,7 +278,7 @@ MeshRenderer NewCube(string name,Transform parent,Vector3 at,int kind)
             for(int g=0;g<2;g++)if(bGroups[g].enabled!=cGroups[g].enabled){detail="baseline="+bGroups[g].enabled+" current="+cGroups[g].enabled;return "LODGroup["+g+"].enabled";}
             foreach(string name in new[]{"StateWrites","HideTransitions","RestoreTransitions","DisabledLodApplies","DisabledLodReleases","BehindQueuedTotal","BehindAppliedTotal","BehindRevealedTotal"})
             {
-                long x=BaseStat(bEngine,name),y=KitStat(cEngine,name);
+                long x=BaseStat(bEngine,name),y=CurrentStat(cEngine,name);
                 if(x!=y){detail="baseline="+x+" current="+y;return name;}
             }
             var arrays=new[]{("Suppressed",BaseCounts(bEngine,"Suppressed"),KitSuppressed(cEngine)),("InFrustum",BaseCounts(bEngine,"InFrustum"),KitInFrustum(cEngine)),("AlreadyDisabled",BaseCounts(bEngine,"AlreadyDisabled"),KitAlreadyDisabled(cEngine))};

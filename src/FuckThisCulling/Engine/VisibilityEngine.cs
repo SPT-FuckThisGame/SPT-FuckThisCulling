@@ -7,52 +7,11 @@ using FuckThisCulling.Diagnostics;
 using FuckThisCulling.PerfectCulling;
 using UnityEngine;
 using UnityEngine.Rendering;
-using UnityEngine.SceneManagement;
 
 namespace FuckThisCulling.Engine;
 
-internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserver
+internal sealed partial class VisibilityEngine : IDisposable
 {
-    [StructLayout(LayoutKind.Sequential)]
-    internal struct Box
-    {
-        internal Vector3 center;
-        internal uint valid;
-        internal Vector3 extent;
-        internal uint tag;
-    }
-    private sealed partial class Entry
-    {
-        internal MeshRenderer renderer;
-        internal Matrix4x4 matrix;
-        internal byte kind;
-        internal bool pc;
-        internal bool proxy;
-        internal bool owned;
-        internal bool oldForce;
-        internal ShadowCastingMode oldShadow;
-        internal ShadowCastingMode appliedShadow;
-        internal int ownedIndex;
-        // This owned hide was applied by FTC writing enabled=false (PC detail with no other enabled writer):
-        // removes the renderer from Unity's cull scene, unlike forceRenderingOff.
-        internal bool disabledHide;
-        internal bool desired;
-        internal bool retry;
-        internal bool sky;
-        internal bool waiting;
-        internal bool admitted;
-        internal int desiredIndex;
-        internal int retryIndex;
-        internal int waitingIndex;
-        internal int occludedSamples;
-        internal bool pending;
-        internal int pendingPrevious = -1;
-        internal int pendingNext = -1;
-        internal int pendingGeneration;
-        internal int pendingVersion;
-        internal int version = 1;
-        internal float nextStatusCheck;
-    }
     private sealed partial class Slot
     {
         internal ComputeBuffer buffer;
@@ -83,11 +42,6 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
     private Camera _camera;
     private readonly ComputeShader _shader;
     private readonly PcGeometryGate _pc;
-    private readonly List<Entry> _entries = new List<Entry>();
-    private readonly List<int> _owned = new List<int>();
-    private readonly List<int> _desired = new List<int>();
-    private readonly List<int> _retry = new List<int>();
-    private readonly List<int> _waiting = new List<int>();
     private readonly List<RenderTexture> _levels = new List<RenderTexture>();
     private readonly Slot[] _slots = new Slot[3];
     private readonly Stopwatch _watch = new Stopwatch();
@@ -130,59 +84,78 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
     private static readonly int PreviousVisibilityId = Shader.PropertyToID("PreviousVisibility");
     private ComputeBuffer _bounds;
     private ComputeBuffer _info;
-    private Box[] _boxes;
-    private int[] _applyQueue;
     private GpuTiming _timing;
     private CommandBuffer _renderCommands;
     private VisibilityDeltaCache _deltaCache;
-    private int _admissionToken = -1;
-    private int _reservedLayerMask, _eligibleLayerMask;
-    private bool _reapplyDesired = true;
-    private bool _classificationInvalid;
-    private bool _reconfirmDesired;
-    private bool _holdNewOcclusion;
-    // hideAttempts counts hides actually applied this frame (MaxNewHidesPerFrame); queueVisits counts every dequeued entry (MaxHideQueueVisitsPerFrame).
-    private int _pendingHead = -1;
-    private int _pendingTail = -1;
-    private int _pendingCount;
-    private int _retryCursor;
-    private int _budgetFrame = -1;
-    private int _hideAttempts;
-    private int _queueVisits;
-    private int _statusChecks;
-    internal double hideWarmupStartedAt = double.NaN;
-    internal bool HideWarmupActive
-    {
-        get
-        {
-            double elapsed = Time.realtimeSinceStartupAsDouble - hideWarmupStartedAt;
-            return elapsed >= 0 && elapsed < _settings.StartupHideWarmupSeconds.Value;
-        }
-    }
-    private int _width, _height, _words, _mask, _generation = 1, _serial, _lastQuery = -1, _lastConsumed = -1, _auditCursor;
+    // Cached method group for EngineCore.FinishRestoreAll's hand-back callback; RestoreAll can run every frame under debug-visible, so it is created once.
+    private Action<int> _behindHandBack;
+    private int _width, _height, _words, _mask, _generation = 1, _serial, _lastQuery = -1;
     private int _copyKernel, _reduceKernel, _queryKernel;
-    private float _nextAudit;
-    private bool _disposed, _invalid, _applied;
-    internal readonly int[] Eligible = new int[3];
-    internal readonly int[] InFrustum = new int[3];
-    internal readonly int[] Suppressed = new int[3];
-    internal readonly int[] AlreadyDisabled = new int[3];
-    internal long Submitted, Accepted, Rejected, BusyDrops, ReadbackErrors, StateWrites;
-    internal long IncrementalPoseResults;
-    internal long HideTransitions, RestoreTransitions;
-    internal int LastNewHides, LastNewRestores;
-    internal long GameplayCallbacks, OtherCallbacks, OtherRestorations, OtherRestoredRenderers;
-    internal int ApplyOperations;
-    internal int ChangedRenderers, DecodedWords, ExternalRetries;
-    internal int PendingAdmissions => _waiting.Count;
-    internal int PendingHides => _pendingCount;
-    internal int ExternalDisabledChecks;
-    internal int EffectiveConfirmationQueries, NativeJitterCycleFrames;
-    private bool _confirmationObserved;
+    private bool _disposed, _invalid;
+    /// <summary>The number of slots the engine owns the hide of, per renderer kind (mesh, tree, pane).</summary>
+    internal int SuppressedCount(int kind) => Ledger.SuppressedCount(kind);
+    // Get-only views of the audit's lane and cold-recovery state for RuntimeMetrics, Benchmark and the overlay.
+    internal int FastAuditCount => AuditLanes.FastCount;
+    internal int ColdRecoveryCount => AuditLanes.ColdCount;
+    internal bool ColdRecoveryEnabled => AuditLanes.ColdRecoveryEnabled;
+    internal bool ColdRecoveryPolicyInitialized => AuditLanes.PolicyCaptured;
+    internal double DynamicAuditBudgetMilliseconds => _settings.MaxDynamicAuditMilliseconds.Value;
+    internal double ColdRecoverySweepSeconds => AuditLanes.SweepSeconds;
+    internal double ColdRecoveryPauseSeconds => AuditLanes.PauseSeconds;
+    internal ColdRecoveryPhase ColdRecoveryPhase => AuditLanes.Phase;
+    internal int CoverageAuditChecks => Audit.CoverageAuditChecks;
+    internal int CoverageAuditCheapChecks => Audit.CoverageAuditCheapChecks;
+    internal int CoverageAuditBoundsReads => Audit.CoverageAuditBoundsReads;
+    internal long Submitted, BusyDrops, ReadbackErrors;
+    // Native writes of the engine's own hides, restores and startup claims (counted by RendererSuppression) plus the shadow policy's own.
+    internal long StateWrites => Suppression.StateWrites + Shadows.ShadowLodWrites;
+    internal long HideTransitions => Suppression.HideTransitions;
+    internal long RestoreTransitions => Suppression.RestoreTransitions;
+    internal int PendingAdmissions => Candidates.WaitingCount;
+    internal int TinyHoleHeldVisible => _deltaCache?.tinyHeld ?? 0;
+    internal long TinyHoleViewResets => TinyHoleStability.ViewResets;
+    internal int PendingHides => HideQueue.PendingCount;
+    internal int ExternalDisabledChecks => Scheduler.ExternalDisabledChecks;
+    internal int EffectiveConfirmationQueries => Confirmation.EffectiveConfirmationQueries;
+    internal int NativeJitterCycleFrames => Confirmation.NativeJitterCycleFrames;
+    internal int ConfirmationVisits => Confirmation.ConfirmationVisits;
+    // The consume timings and counters belong to the ResultConsumer; the benchmark, the overlay and the metrics read them under their old names.
+    internal long Accepted => Consumer.Accepted;
+    internal long Rejected => Consumer.Rejected;
+    internal long IncrementalPoseResults => Consumer.IncrementalPoseResults;
+    internal int LastNewHides => Consumer.LastNewHides;
+    internal int LastNewRestores => Consumer.LastNewRestores;
+    internal long GameplayCallbacks => Consumer.GameplayCallbacks;
+    internal long OtherCallbacks => Consumer.OtherCallbacks;
+    internal long OtherRestorations => Consumer.OtherRestorations;
+    internal long OtherRestoredRenderers => Consumer.OtherRestoredRenderers;
+    internal int ApplyOperations => Consumer.ApplyOperations;
+    internal int ChangedRenderers => Consumer.ChangedRenderers;
+    internal int DecodedWords => Consumer.DecodedWords;
+    internal int ExternalRetries => Consumer.ExternalRetries;
+    internal double DecodeMs => Consumer.DecodeMs;
+    internal double ApplyMs => Consumer.ApplyMs;
+    internal double OtherRestoreMs => Consumer.OtherRestoreMs;
+    internal string OtherCameraName => Consumer.OtherCameraName;
+    internal float SourceTranslation => Consumer.SourceTranslation;
+    internal float SourceRotation => Consumer.SourceRotation;
+    internal float SourceProjectionDelta => Consumer.SourceProjectionDelta;
+    internal long StaleExpiryRestores => Consumer.StaleExpiryRestores;
+    internal long OpticHoldConsumes => Consumer.OpticHoldConsumes;
+    internal long GpuMaskQueries => Consumer.GpuMaskQueries;
+    internal int ScanPath => Consumer.ScanPath;
+    internal int ScanForcedWords => Consumer.ScanForcedWords;
+    internal int ScanRepairWords => Consumer.ScanRepairWords;
+    internal int ActionableRenderers => Consumer.ActionableRenderers;
+    internal int ScannedWords => Consumer.ScannedWords;
+    internal double DecodeSetupMs => Consumer.DecodeSetupMs;
+    internal double PackedScanMs => Consumer.PackedScanMs;
+    internal double ClassificationMs => Consumer.ClassificationMs;
+    internal double ConfirmationMs => Consumer.ConfirmationMs;
+    internal double DiagnosticDecodeMs => Consumer.DiagnosticDecodeMs;
+    internal double RestoreMs => Consumer.RestoreMs;
+    internal double HideApplyMs => Consumer.HideApplyMs;
     private bool _depthMapping;
-    internal double DecodeMs, ApplyMs, OtherRestoreMs;
-    internal string OtherCameraName = "none";
-    private Camera _lastOtherCamera;
     private Camera _diagnosticRestoringCamera;
     private int _diagnosticLines;
     private bool _diagnosticInactive;
@@ -206,12 +179,9 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
     internal int ResultAge;
     internal int PayloadBytes;
     internal string Rejection = "none";
-    internal long ClassificationResets;
-    internal float SourceTranslation, SourceRotation, SourceProjectionDelta;
-    internal double PrepareMs, ConsumeMs, RegistrationMs, CallbackMs;
-    internal double DiscoveryMs, CoverageInitMs, BoundsInitMs, ShadowInitMs, AuditInitMs, GpuInitMs;
+    internal long ClassificationResets => Confirmation.ClassificationResets;
+    internal double PrepareMs, ConsumeMs, CallbackMs;
     private bool _preparing, _committed;
-    internal double ReconcileSeedMs, ShadowFinalizeMs, CommitMs;
     internal double HiZMs => Frozen ? 0 : _timing == null ? double.NaN : _timing.HiZ;
     internal double QueryMs => Frozen ? 0 : _timing == null ? double.NaN : _timing.Query;
     internal int TimingDrops => _timing == null ? 0 : _timing.Drops;
@@ -221,141 +191,105 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
     internal bool Frozen { get; private set; }
     internal int FrozenFrame { get; private set; }
     internal int FrozenToken { get; private set; }
-    internal int Count => _entries.Count;
+    internal int Count => Registry.Count;
     private bool EffectiveDebugVisible => _host.DebugVisible;
     internal bool PreparedCameraMatches(Camera gameplay) => gameplay != null && gameplay == _camera &&
         gameplay.pixelWidth == _width && gameplay.pixelHeight == _height && gameplay.cullingMask == _mask;
     internal bool PreparedCameraObjectMatches(Camera gameplay) => gameplay != null && gameplay == _camera;
     internal bool PreparationCameraAvailable => _camera != null;
-    private Queue<int> _handoffDirtyEntries;
-    private void MarkHandoffDirty(int index)
-    {
-        if (_entries[index].handoffDirty)
-            return;
-        _entries[index].handoffDirty = true;
-        if (_handoffDirtyEntries == null)
-            _handoffDirtyEntries = new Queue<int>();
-        _handoffDirtyEntries.Enqueue(index);
-    }
     private static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+    /// <summary>
+    /// Creates the staged engine: validates the camera and the D3D11 capability, then binds the gate's hold observer. Registration and the GPU build run in
+    /// <see cref="PrepareRuntime"/>, the publication in <see cref="CommitHandoff"/>; <see cref="StartupPreparation"/> drives both.
+    /// </summary>
+    /// <param name="resolveActorMaskShader">Resolves the actor-mask shader lazily, so the engine never holds a bundle reference.</param>
     internal VisibilityEngine(IEngineHost host, PluginSettings settings, Func<Shader> resolveActorMaskShader, Camera gameplay, ComputeShader compute, PcGeometryGate gate)
-        : this(host, settings, resolveActorMaskShader, gameplay, compute, gate, null)
-    {
-    }
-    internal VisibilityEngine(IEngineHost host, PluginSettings settings, Func<Shader> resolveActorMaskShader, Camera gameplay, ComputeShader compute, PcGeometryGate gate, StartupPreparation preparation)
-        : this(host, settings, resolveActorMaskShader, gameplay, compute, gate, true)
-    {
-        try
-        {
-            var work = PrepareRuntime(preparation);
-            while (work.MoveNext())
-            { }
-            CommitPrepared(null);
-            preparation?.Cancel();
-        }
-        catch
-        {
-            preparation?.Cancel();
-            Dispose();
-            throw;
-        }
-    }
-    internal VisibilityEngine(IEngineHost host, PluginSettings settings, Func<Shader> resolveActorMaskShader, Camera gameplay, ComputeShader compute, PcGeometryGate gate, bool defer)
     {
         _host = host;
         _settings = settings;
+        // The captured DisableHiddenLodGroups value is a constructor argument of the disabled-LOD controller, which EngineCore builds.
+        _core = new EngineCore(settings, gate, settings.DisableHiddenLodGroups.Value, RestoreAll,
+            new SlotLifecycle.EngineSeams(() => _preparing, () => _preparing || _host.Mode == TestMode.D, () => _mask, root => Walk(root, false), InvalidateCoveragePackets));
         _resolveActorMaskShader = resolveActorMaskShader;
         _camera = gameplay;
         _shader = compute;
         _pc = gate;
         _depthMapping = _settings.FlipDepthY.Value;
-        _disableLods = _settings.DisableHiddenLodGroups.Value;
         _preparing = true;
-        _shadowTopologyPreparing = true;
         if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11 || !SystemInfo.supportsComputeShaders || !SystemInfo.supportsAsyncGPUReadback)
             throw new InvalidOperationException("D3D11 compute and async GPU readback required");
         if (_camera == null || _camera.orthographic || _camera.actualRenderingPath != RenderingPath.DeferredShading)
             throw new InvalidOperationException("Perspective deferred FPS camera required");
         // Bind only after validation: a throwing constructor leaves no instance to Dispose, so hooks bound earlier would dangle.
-        BindPcDetailHooks();
+        _pc.BindHoldObserver(GateHoldTracker, _host.Report);
         _width = _camera.pixelWidth;
         _height = _camera.pixelHeight;
         _mask = _camera.cullingMask;
     }
     internal System.Collections.IEnumerator PrepareRuntime(StartupPreparation preparation)
     {
-        _watch.Restart();
-        preparation?.SetPhase("Ambient");
+        preparation.SetPhase("Ambient");
         var ambients = Resources.FindObjectsOfTypeAll<AmbientLight>();
         yield return null;
         foreach (var ambient in ambients)
         {
             if (PcGeometryGate.SceneObject(ambient))
-                _reservedLayerMask |= ambient.CullingMask;
+                Registry.ReserveLayers(ambient.CullingMask);
             yield return null;
         }
-        preparation?.SetPhase("Candidates");
-        if (preparation != null)
-        {
-            var consume = preparation.ConsumeSteps(this);
-            while (consume.MoveNext())
-                yield return null;
-        }
-        else
-            for (int i = 0; i < SceneManager.sceneCount; i++)
-            {
-                var scene = SceneManager.GetSceneAt(i);
-                if (StartupPreparation.LocationScene(scene))
-                    foreach (var root in scene.GetRootGameObjects())
-                    {
-                        Walk(root.transform, false);
-                        yield return null;
-                    }
-            }
-        DiscoveryMs = _watch.Elapsed.TotalMilliseconds;
-        double phase = DiscoveryMs;
-        preparation?.SetPhase("Coverage");
-        var coverage = InitializeCoverageSteps(preparation != null);
+        preparation.SetPhase("Candidates");
+        var consume = preparation.ConsumeSteps(this);
+        while (consume.MoveNext())
+            yield return null;
+        preparation.SetPhase("Coverage");
+        var coverage = InitializeCoverageSteps(true);
         while (coverage.MoveNext())
             yield return null;
-        CoverageInitMs = _watch.Elapsed.TotalMilliseconds - phase;
-        phase = _watch.Elapsed.TotalMilliseconds;
-        CaptureShadowPolicy();
-        if (_entries.Count == 0)
+        Shadows.CaptureShadowPolicy(_host.Mode, _preparing);
+        if (Registry.Count == 0)
             throw new InvalidOperationException("No loaded map renderer registry; wait for raid start");
-        preparation?.SetPhase("Storage");
-        int capacity = _entries.Count + _settings.DynamicReserve.Value;
-        _boxes = new Box[capacity];
+        preparation.SetPhase("Storage");
+        int capacity = Registry.Count + _settings.DynamicReserve.Value;
+        Registry.Seal(capacity);
+        Boxes.AllocateBoxes(capacity);
         yield return null;
-        _boxAxes = new BoxAxes[capacity];
+        Boxes.AllocateAxes(capacity);
         yield return null;
-        _applyQueue = new int[capacity];
+        Consumer.Allocate(capacity);
         yield return null;
         _deltaCache = new VisibilityDeltaCache(capacity);
+        Suppression.AttachDeltaCache(_deltaCache);
+        Scheduler.AttachDeltaCache(_deltaCache);
+        Confirmation.AttachDeltaCache(_deltaCache);
+        Consumer.AttachDeltaCache(_deltaCache);
+        Lifecycle.AttachDeltaCache(_deltaCache);
+        PcFollow.Allocate(capacity);
+        Behind.Allocate(capacity);
         yield return null;
-        _desired.Capacity = _retry.Capacity = _waiting.Capacity = _owned.Capacity = capacity;
-        _pc.ReserveHandoffRenderers(_entries.Count, _siblingShadowProxies?.Count ?? 0);
+        Ledger.Allocate(capacity);
+        GateHolds.Allocate(capacity);
+        DisabledLods.Allocate(capacity);
+        Shadows.Allocate(capacity);
+        HideQueue.Allocate(capacity);
+        Candidates.Allocate(capacity);
+        AuditLanes.Allocate(capacity);
+        Lifecycle.Allocate(capacity);
+        _pc.ReserveHandoffRenderers(Registry.Count, Shadows.SiblingProxyCount);
         yield return null;
-        BoundsInitMs = _watch.Elapsed.TotalMilliseconds - phase;
-        phase = _watch.Elapsed.TotalMilliseconds;
-        preparation?.SetPhase("ShadowTopology");
+        preparation.SetPhase("ShadowTopology");
         yield return null; // Publish even an empty shadow topology as a cancellable phase.
         var shadows = PrepareShadowLods();
         while (shadows.MoveNext())
             yield return null;
-        ShadowInitMs = _watch.Elapsed.TotalMilliseconds - phase;
-        phase = _watch.Elapsed.TotalMilliseconds;
-        preparation?.SetPhase("Audit");
-        InitializeAuditLanes();
+        preparation.SetPhase("Audit");
+        Audit.InitializeLanes();
         yield return null;
-        AuditInitMs = _watch.Elapsed.TotalMilliseconds - phase;
-        phase = _watch.Elapsed.TotalMilliseconds;
-        preparation?.SetPhase("GPU");
+        preparation.SetPhase("GPU");
         _bounds = new ComputeBuffer(capacity, 32);
         yield return null;
         _axesBounds = new ComputeBuffer(capacity, 48);
         yield return null;
-        EnsureHeldMask();
+        HeldMask.Ensure(Registry.Capacity, Registry.Count);
         yield return null;
         _info = new ComputeBuffer(4, 4);
         yield return null;
@@ -397,8 +331,6 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
                 Log.WarningOnce("GpuTiming", "GPU timing unavailable: " + ex.Message);
             }
         _renderCommands = new CommandBuffer { name = "Tarkov HiZ compact" };
-        GpuInitMs = _watch.Elapsed.TotalMilliseconds - phase;
-        RegistrationMs = _watch.Elapsed.TotalMilliseconds;
     }
     private System.Collections.IEnumerator PrepareCameraHierarchySteps()
     {
@@ -440,7 +372,7 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
         _height = gameplay.pixelHeight;
         _mask = gameplay.cullingMask;
         ResetActorMaskForCamera();
-        _detailOutputSize = DetailDisplaySize();
+        Boxes.RefreshDetailOutputSize(DetailDisplaySize());
         foreach (var rt in _levels)
         {
             rt.Release();
@@ -467,18 +399,17 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
         if (active)
         {
             _invalid = false;
-            ResetClassification();
-            for (int i = 0; i < _entries.Count; i++)
+            Confirmation.ResetClassification();
+            for (int i = 0; i < Registry.Count; i++)
             {
-                var entry = _entries[i];
-                if (entry.retired)
+                if (Registry.IsRetired(i))
                     continue;
-                if (_boxes[i].valid == 1)
-                    Eligible[entry.kind]--;
-                _boxes[i] = MakeBox(entry, entry.rawBounds);
-                if (_boxes[i].valid == 1)
-                    Eligible[entry.kind]++;
-                MarkBoundsDirty(i);
+                if (Boxes.Valid(i) == 1)
+                    Registry.RemoveEligible(Registry.Kind(i));
+                Boxes.Set(i, Lifecycle.MakeBox(i, Registry.RawBounds(i)));
+                if (Boxes.Valid(i) == 1)
+                    Registry.AddEligible(Registry.Kind(i));
+                Lifecycle.MarkBoundsDirty(i);
                 yield return null;
             }
             AttachCameraCommands();
@@ -492,9 +423,9 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
         hooks.ChangedRenderers.Clear();
         foreach (var renderer in renderers)
         {
-            if (!ReferenceEquals(renderer, null) && _rendererIndex.TryGetValue(renderer, out int index))
+            if (!ReferenceEquals(renderer, null) && Registry.TryGetSlot(renderer, out int index))
             {
-                MarkHandoffDirty(index);
+                Lifecycle.MarkHandoffDirty(index);
                 hooks.RevalidatedEntries++;
             }
             yield return null;
@@ -542,51 +473,44 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
     }
     internal System.Collections.IEnumerator RefreshPcMembershipSteps()
     {
-        _shadowTopologyPreparing = true;
+        DisabledLods.BeginShadowTopology();
         if (_committed)
             RestoreAll();
-        ResetDisabledLodShadowStates();
-        _preparedShadowStates?.Clear();
-        _shadowRendererGroups = null;
-        _siblingShadowGroups = null;
-        _siblingRootShadowGroup = null;
-        ShadowLodGroups = ShadowLodsSuppressed = SiblingShadowGroups = SiblingShadowSuppressed = 0;
-        foreach (var entry in _entries)
+        Shadows.ResetTopology();
+        foreach (int clearSlot in Registry.Slots())
         {
-            entry.shadowGroups = null;
-            entry.shadowPreservedSize = false;
+            Shadows.ClearSlot(clearSlot);
             yield return null;
         }
         foreach (var renderer in _pc.Owned)
         {
-            if (renderer is MeshRenderer mesh && mesh != null && !_scanSeen.Contains(mesh) && mesh.GetComponentInParent<EFT.Player>(true) == null)
+            if (renderer is MeshRenderer mesh && mesh != null && !Registry.IsScanned(mesh) && mesh.GetComponentInParent<EFT.Player>(true) == null)
             {
                 var filter = mesh.GetComponent<MeshFilter>();
                 var materials = mesh.sharedMaterials;
-                if (filter != null && filter.sharedMesh != null && ValidMaterials(materials) && mesh.shadowCastingMode != ShadowCastingMode.ShadowsOnly)
+                if (filter != null && filter.sharedMesh != null && PreparationWalker.ValidMaterials(materials) && mesh.shadowCastingMode != ShadowCastingMode.ShadowsOnly)
                     AddCandidate(mesh, filter, materials);
             }
             yield return null;
         }
-        for (int i = 0; i < _entries.Count; i++)
+        for (int i = 0; i < Registry.Count; i++)
         {
-            var entry = _entries[i];
-            bool ownedNow = _pc.Owned.Contains(entry.renderer);
-            bool proxyNow = _pc.Proxies.Contains(entry.renderer);
-            if (entry.pc != ownedNow || entry.proxy != proxyNow)
+            var entryRenderer = Registry.Renderer(i);
+            bool ownedNow = _pc.Owned.Contains(entryRenderer);
+            bool proxyNow = _pc.Proxies.Contains(entryRenderer);
+            if (Registry.IsPc(i) != ownedNow || Registry.IsProxy(i) != proxyNow)
             {
-                entry.pc = ownedNow;
-                entry.proxy = proxyNow;
-                MarkHandoffDirty(i);
+                Registry.SetPcMembership(i, ownedNow, proxyNow);
+                Lifecycle.MarkHandoffDirty(i);
                 if (_committed)
                 {
-                    InvalidateEntry(i);
-                    if (_boxes[i].valid == 1)
-                        Eligible[entry.kind]--;
-                    _boxes[i] = MakeBox(entry, entry.rawBounds);
-                    if (_boxes[i].valid == 1)
-                        Eligible[entry.kind]++;
-                    MarkBoundsDirty(i);
+                    Lifecycle.Invalidate(i);
+                    if (Boxes.Valid(i) == 1)
+                        Registry.RemoveEligible(Registry.Kind(i));
+                    Boxes.Set(i, Lifecycle.MakeBox(i, Registry.RawBounds(i)));
+                    if (Boxes.Valid(i) == 1)
+                        Registry.AddEligible(Registry.Kind(i));
+                    Lifecycle.MarkBoundsDirty(i);
                 }
             }
             yield return null;
@@ -594,31 +518,6 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
         var work = PrepareShadowLods();
         while (work.MoveNext())
             yield return null;
-    }
-    internal void CommitPrepared(CoverageLifecycle hooks)
-    {
-        try
-        {
-            if (_camera == null || _camera.orthographic || _camera.actualRenderingPath != RenderingPath.DeferredShading ||
-                _camera.pixelWidth != _width || _camera.pixelHeight != _height || _camera.cullingMask != _mask)
-                throw new InvalidOperationException("Prepared gameplay camera layout changed");
-            _committed = true; // Roll back even a failure halfway through seeding/attachment.
-            var clock = Stopwatch.StartNew();
-            ReconcileSeed();
-            ReconcileSeedMs = clock.Elapsed.TotalMilliseconds;
-            clock.Restart();
-            ShadowFinalize();
-            ShadowFinalizeMs = clock.Elapsed.TotalMilliseconds;
-            clock.Restart();
-            Commit(hooks);
-            _host.Report($"Registered {_entries.Count} candidates; eligible mesh/tree/pane={Eligible[0]}/{Eligible[1]}/{Eligible[2]}; prepared registration {RegistrationMs:F1} ms, payload {PayloadBytes} B");
-            CommitMs = clock.Elapsed.TotalMilliseconds;
-        }
-        catch
-        {
-            Dispose();
-            throw;
-        }
     }
     internal void BeginPreparedHandoff(CoverageLifecycle hooks)
     {
@@ -631,169 +530,70 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
     }
     private void BeforeHandoffMutation(Component owner, bool retire)
     {
-        if (_disposed || ReferenceEquals(owner, null))
+        if (_disposed)
             return;
-        foreach (int index in OwnerIndices(owner))
-            MarkHandoffDirty(index);
-        BeforeOwnerMutation(owner, retire);
+        Lifecycle.BeforeHandoffMutation(owner, retire);
     }
     private void AfterHandoffMutation(Component owner, bool initialized)
     {
-        if (_disposed || owner == null)
+        if (_disposed)
             return;
-        // Init/reparent can adopt already tracked renderers after its prefix.
-        foreach (int index in OwnerIndices(owner))
-        {
-            MarkHandoffDirty(index);
-            InvalidateEntry(index);
-        }
-        AfterOwnerMutation(owner, initialized);
+        Lifecycle.AfterHandoffMutation(owner, initialized);
     }
     internal System.Collections.IEnumerator SnapshotRendererSteps()
     {
-        foreach (var entry in _entries)
+        for (int i = 0; i < Registry.Count; i++)
         {
-            _pc.CaptureRendererBaseline(entry.renderer);
+            _pc.CaptureRendererBaseline(Registry.Renderer(i));
             yield return null;
         }
-        if (_preparedShadowStates != null)
-            foreach (var state in _preparedShadowStates)
-            {
-                _pc.CaptureRendererBaseline(state.renderer);
-                state.handoffBaselineCaptured = true;
-                state.handoffEligible = state.renderer != null && state.renderer.enabled && !state.renderer.forceRenderingOff;
-                yield return null;
-            }
-    }
-    private void ReconcileSeed()
-    {
-        var work = ReconcileSeedSteps(false);
-        while (work.MoveNext())
-        { }
-        work = ReconcileSeedSteps(true);
-        while (work.MoveNext())
-        { }
-        // Match the sliced path: only after late claims drain do omissions become retained.
-        _pc.RestoreUnclaimedStartupVisibility();
+        var baselines = Shadows.CaptureHandoffBaselines();
+        while (baselines.MoveNext())
+            yield return null;
     }
     internal System.Collections.IEnumerator ReconcileSeedSteps(bool dirtyOnly)
     {
-        _shadowTopologyPreparing = true;
-        _nativeGlassActive = WindowsManager.Instance != null && WindowsManager.Instance.isActiveAndEnabled;
-        CaptureShadowPolicy();
+        DisabledLods.BeginShadowTopology();
+        Lifecycle.CaptureNativeGlass();
+        Shadows.CaptureShadowPolicy(_host.Mode, _preparing);
         if (dirtyOnly)
         {
-            int remaining = _handoffDirtyEntries?.Count ?? 0;
+            int remaining = Lifecycle.HandoffDirtyCount;
             while (remaining-- > 0)
             {
-                int index = _handoffDirtyEntries.Dequeue();
-                if (_entries[index].handoffDirty)
-                    ReconcileSeedEntry(index);
+                Lifecycle.ReconcileNextDirty();
                 yield return null;
             }
         }
         else
-            for (int i = 0; i < _entries.Count; i++)
+            for (int i = 0; i < Registry.Count; i++)
             {
-                ReconcileSeedEntry(i);
+                Lifecycle.ReconcileSeedEntry(i);
                 yield return null;
             }
     }
-    private void ReconcileSeedEntry(int i)
-    {
-        var e = _entries[i];
-        bool changed = e.handoffDirty;
-        e.handoffDirty = false;
-        if (e.retired)
-            return;
-        if (e.renderer == null || e.filter == null || e.filter.sharedMesh == null)
-        {
-            RetireEntry(i);
-            return;
-        }
-        if (e.handoffSeeded)
-        {
-            InvalidateEntry(i);
-            if (_boxes[i].valid == 1)
-                Eligible[e.kind]--;
-        }
-        e.pc = _pc.Owned.Contains(e.renderer);
-        e.proxy = _pc.Proxies.Contains(e.renderer);
-        var matrix = e.renderer.localToWorldMatrix;
-        var parent = e.transform.parent;
-        var mesh = e.filter.sharedMesh;
-        var local = e.renderer.localBounds;
-        bool staticBatched = e.renderer.isPartOfStaticBatch;
-        bool ownersChanged = changed || NeedsOwnerRevalidation(e);
-        if (ownersChanged)
-        {
-            bool wasDynamic = e.dynamic;
-            DetachShadowGroups(e);
-            RebindOwners(i);
-            ClassifyOwners(e);
-            e.parent = parent;
-            if (e.dynamic && !wasDynamic)
-            {
-                e.dynamicIndex = _dynamicEntries.Count;
-                _dynamicEntries.Add(i);
-            }
-            else if (!e.dynamic && wasDynamic)
-            {
-                int tail = _dynamicEntries[_dynamicEntries.Count - 1];
-                _dynamicEntries[e.dynamicIndex] = tail;
-                _entries[tail].dynamicIndex = e.dynamicIndex;
-                _dynamicEntries.RemoveAt(_dynamicEntries.Count - 1);
-            }
-            e.attachedToPlayer = e.renderer.GetComponentInParent<EFT.Player>(true) != null;
-            AttachShadowGroups(e);
-            SyncCoverageAudit(i);
-        }
-        if (e.dynamic || ownersChanged || parent != e.parent || matrix != e.matrix || mesh != e.mesh || _orientedBounds && (!local.Equals(e.localBounds) || staticBatched != e.staticBatched))
-        {
-            UpdateShadowBounds(i, e.renderer.bounds, local, staticBatched);
-            e.matrix = matrix;
-            e.parent = parent;
-            e.mesh = mesh;
-        }
-        e.startupCandidate = _pc.HasStartupHidden(e.renderer) || _pc.Retained.HasRetainedHidden(e.renderer);
-        _boxes[i] = MakeBox(e, e.rawBounds);
-        e.lastState = 3;
-        if (mesh == null)
-            _boxes[i].valid = 0;
-        _deltaCache.Configure(i, e.kind, _boxes[i].valid == 1);
-        SyncPcFollow(i);
-        if (_boxes[i].valid == 1)
-        {
-            Eligible[e.kind]++;
-            _eligibleLayerMask |= 1 << e.gameObject.layer;
-        }
-        SeedStartupVisibility(i);
-        SyncAuditLane(i);
-        e.handoffSeeded = true;
-    }
     private void ShadowFinalize()
     {
-        FinalizePreparedShadows();
+        var work = Shadows.FinalizeSteps();
+        while (work.MoveNext())
+        { }
     }
-    internal System.Collections.IEnumerator ShadowFinalizeSteps() => FinalizePreparedShadowSteps();
-    internal void CommitHandoff(CoverageLifecycle hooks)
+    internal System.Collections.IEnumerator ShadowFinalizeSteps() => Shadows.FinalizeSteps();
+    internal void CommitHandoff(CoverageLifecycle hooks, double registrationMs)
     {
         if (!PreparedCameraMatches(_camera) || _camera.orthographic || _camera.actualRenderingPath != RenderingPath.DeferredShading)
             throw new InvalidOperationException("Prepared gameplay camera layout changed");
         DiscardPendingResults(); // Fresh query/camera generation; loading depth has never been attached.
         Commit(hooks);
-        _host.Report($"Registered {_entries.Count} candidates; eligible mesh/tree/pane={Eligible[0]}/{Eligible[1]}/{Eligible[2]}; prepared registration {RegistrationMs:F1} ms, payload {PayloadBytes} B");
+        _host.Report($"Registered {Registry.Count} candidates; eligible mesh/tree/pane={Registry.EligibleCount(0)}/{Registry.EligibleCount(1)}/{Registry.EligibleCount(2)}; prepared registration {registrationMs:F1} ms, payload {PayloadBytes} B");
     }
     private void Commit(CoverageLifecycle hooks)
     {
         _depthMapping = _settings.FlipDepthY.Value;
         _deltaCache.EnableActionFiltering();
-        _classificationCacheReady = true;
+        Consumer.MarkClassificationReady();
         _deltaCache.PrimeOutside();
-        _bounds.SetData(_boxes);
-        for (int i = 0; i < _entries.Count; i++)
-            _boxAxes[i] = _entries[i].axes;
-        _axesBounds.SetData(_boxAxes);
+        Boxes.UploadAll(_bounds, _axesBounds);
         if (hooks != null)
         {
             _coverageLifecycle = hooks;
@@ -807,7 +607,7 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
         Camera.onPostRender += PostRender;
         _preparing = false;
         AttachAuditPopulation(Metrics);
-        hideWarmupStartedAt = Time.realtimeSinceStartupAsDouble;
+        Scheduler.StartWarmup(Time.realtimeSinceStartupAsDouble);
     }
     private void AttachCameraCommands()
     {
@@ -834,10 +634,6 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
             }
         }
     }
-    private static bool Glass(Material m) =>
-        m != null && m.shader != null &&
-        (m.shader.name == "Global Fog/Transparent Reflective Specular" ||
-            (m.shader.name == "FogSix/Glass/Transparent Reflective Specular" && m.HasProperty("_FogSixGlass")));
     private void Walk(Transform t, bool blocked)
     {
         var preparation = new StartupPreparation();
@@ -846,124 +642,22 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
             preparation.Advance(double.MaxValue);
         ConsumePrepared(preparation);
     }
-    private bool EligibleNow(Entry e)
-    {
-        var reason = EligibilityReason(e, true);
-        _auditStudy?.Policy(e, reason);
-        return reason == AuditReason.Eligible;
-    }
-    private AuditReason EligibilityReason(Entry e, bool count)
-    {
-        var metrics = count ? Metrics : null;
-        if (e.retired)
-        {
-            metrics?.Add(RuntimeMetrics.Counter.EligibilityRetired);
-            return AuditReason.Retired;
-        }
-        if (e.renderer == null)
-        {
-            metrics?.Add(RuntimeMetrics.Counter.EligibilityMissingRenderer);
-            return AuditReason.MissingRenderer;
-        }
-        if (e.proxy)
-        {
-            metrics?.Add(RuntimeMetrics.Counter.EligibilityProxy);
-            return AuditReason.Proxy;
-        }
-        if (e.sky)
-        {
-            metrics?.Add(RuntimeMetrics.Counter.EligibilitySky);
-            return AuditReason.Sky;
-        }
-        var coverage = CoverageReason(e, count);
-        if (coverage != AuditReason.Eligible)
-        {
-            metrics?.Add(RuntimeMetrics.Counter.EligibilityCoverage);
-            return coverage;
-        }
-        var gameObject = e.gameObject ?? e.renderer.gameObject;
-        if (!gameObject.activeInHierarchy)
-        {
-            metrics?.Add(RuntimeMetrics.Counter.EligibilityInactive);
-            return AuditReason.Inactive;
-        }
-        int layer = 1 << gameObject.layer;
-        if ((_mask & layer) == 0 || (_reservedLayerMask & layer) != 0)
-        {
-            metrics?.Add(RuntimeMetrics.Counter.EligibilityLayer);
-            return AuditReason.Layer;
-        }
-        bool eligible = (_preparing || _host.Mode == TestMode.D) && (e.kind != 2 || _settings.IncludePanes.Value);
-        metrics?.Add(eligible ? RuntimeMetrics.Counter.EligibilityAccepted : RuntimeMetrics.Counter.EligibilityPolicy);
-        return eligible ? AuditReason.Eligible : AuditReason.Policy;
-    }
-    private void Restore(int index)
-    {
-        var e = _entries[index];
-        if (!e.owned)
-            return;
-        if (e.behindHide)
-            EndBehindHide(index, e);
-        DisabledLodOwned(index, false);
-        var r = e.renderer;
-        if (r != null)
-        {
-            RestoreStartupFlags(e, r);
-            // Relinquish a property if another owner has changed it in the meantime.
-            if (r.shadowCastingMode == e.appliedShadow && e.appliedShadow != e.oldShadow)
-            {
-                r.shadowCastingMode = e.oldShadow;
-                NativeWriteTrace.Record(r, NativeWriteTrace.ShadowCastingMode, (int)e.oldShadow);
-                StateWrites++;
-            }
-            // A disabled hide never wrote forceRenderingOff; undo only our own enabled=false, relinquish if someone re-enabled it.
-            if (e.disabledHide)
-            {
-                if (!r.enabled)
-                {
-                    r.enabled = true;
-                    NativeWriteTrace.Record(r, NativeWriteTrace.RendererEnabled, 1);
-                    StateWrites++;
-                }
-            }
-            else if (!e.oldForce && r.forceRenderingOff && e.appliedShadow == e.oldShadow)
-            {
-                r.forceRenderingOff = false;
-                NativeWriteTrace.Record(r, NativeWriteTrace.ForceRenderingOff, 0);
-                StateWrites++;
-            }
-        }
-        e.disabledHide = false;
-        e.owned = false;
-        SyncHeldBit(index);
-        _auditStudy?.Change(e, 6);
-        ShadowOwnershipChanged(e, false);
-        if (_deltaCache != null && _deltaCache.GetRawState(index) == 3)
-            e.admitted = false;
-        _deltaCache?.SetOwned(index, false);
-        Suppressed[e.kind]--;
-        RestoreTransitions++;
-        int tail = _owned[_owned.Count - 1];
-        _owned[e.ownedIndex] = tail;
-        _entries[tail].ownedIndex = e.ownedIndex;
-        _owned.RemoveAt(_owned.Count - 1);
-        SyncAuditLane(index);
-    }
+    private void ConsumePrepared(StartupPreparation preparation) => preparation.Consume(this);
     private void DiscardPendingResults()
     {
         DiscardPacketGeneration(true);
     }
     private void DiscardPacketGeneration(bool resetClassification)
     {
-        _lastDecodedToken = -1;
+        Consumer.ResetPacketState();
         _generation++;
-        _classificationInvalid |= resetClassification;
+        Scheduler.SetGeneration(_generation);
+        if (resetClassification)
+            Confirmation.InvalidateClassification();
         foreach (var slot in _slots)
             if (slot != null)
                 slot.ready = false;
         _retained = null;
-        _lastConsumed = -1;
-        _applied = false;
         _renderCommands?.Clear();
     }
     internal string ToggleFreeze()
@@ -972,12 +666,12 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
         {
             Frozen = false;
             DiscardPacketGeneration(false);
-            ClearPendingHides();
-            _reapplyDesired = true;
+            Scheduler.ClearPending();
+            Confirmation.RequestReapply();
             Rejection = "awaiting fresh result";
             return "Hi-Z resumed; holding visibility while waiting for a fresh result";
         }
-        if (_disposed || _invalid || !_applied || _retained == null)
+        if (_disposed || _invalid || !Consumer.Applied || _retained == null)
             return "Freeze needs an applied Hi-Z result; enable Hi-Z culling and let it run at a stable view first";
         // Hold actual current flags, not a future in-flight GPU result. Packets
         // and buffers remain alive until their existing readbacks retire.
@@ -985,378 +679,54 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
         FrozenToken = _retained.token;
         Frozen = true;
         DiscardPacketGeneration(false);
-        ClearPendingHides();
-        PrepareMs = ConsumeMs = CallbackMs = DecodeMs = ApplyMs = 0;
-        ApplyOperations = LastNewHides = LastNewRestores = ChangedRenderers = DecodedWords = ExternalRetries = 0;
-        ClearConsumerPhases();
+        Scheduler.ClearPending();
+        PrepareMs = ConsumeMs = CallbackMs = 0;
+        Consumer.ResetForFreeze();
         Rejection = "frozen snapshot";
         return $"Hi-Z FROZEN at query {FrozenToken}, frame {FrozenFrame}; move freely to inspect. Use the Controls freeze button to resume, or turn off Enable HiZ culling to restore vanilla";
     }
     internal void RestoreAll()
     {
-        ReleaseAllDisabledLods(true);
+        _core.BeginRestoreAll();
         if (Frozen)
         {
             Frozen = false;
             DiscardPendingResults();
         }
-        _applied = false;
-        _reapplyDesired = true;
-        _expiredRequeue?.Clear();
-        ClearPendingHides();
-        while (_owned.Count > 0)
-        {
-            int index = _owned[_owned.Count - 1];
-            bool behind = _entries[index].behindHide;
-            Restore(index);
-            if (behind)
-            {
-                BehindRequeue(index);
-                if (!_entries[index].behindQueued)
-                    BehindHandBack(index);
-            }
-        }
-        RestoreSiblingShadowProxies();
-        RequeueRestoredDisabledLods();
-    }
-    private void ResetClassification()
-    {
-        ClassificationResets++;
-        _classificationInvalid = false;
-        _reconfirmDesired = false;
-        _deltaCache?.Reset();
-        ClearPendingHides();
-        ClearBehindQueue();
-        _admissionToken = -1;
-        foreach (int index in _desired)
-        {
-            var e = _entries[index];
-            e.desired = e.admitted = false;
-            SyncHeldBit(index);
-            e.occludedSamples = 0;
-            SyncAuditLane(index);
-        }
-        foreach (int index in _retry)
-        {
-            _entries[index].retry = false;
-            SyncAuditLane(index);
-        }
-        foreach (int index in _waiting)
-        {
-            _entries[index].waiting = false;
-            SyncAuditLane(index);
-        }
-        _desired.Clear();
-        _retry.Clear();
-        _waiting.Clear();
-        ResetConfirmationQueue();
-        Array.Clear(InFrustum, 0, 3);
-        Array.Clear(AlreadyDisabled, 0, 3);
-        foreach (var e in _entries)
-            e.lastState = 255;
-        _reapplyDesired = true;
-        _expiredRequeue?.Clear();
-        _retryCursor = 0;
-    }
-    private void AddDesired(int index)
-    {
-        var e = _entries[index];
-        if (e.desired)
-            return;
-        e.desired = true;
-        SyncHeldBit(index);
-        e.desiredIndex = _desired.Count;
-        _desired.Add(index);
-        SyncAuditLane(index);
-    }
-    private void RemoveDesired(int index)
-    {
-        var e = _entries[index];
-        if (!e.desired)
-            return;
-        int tail = _desired[_desired.Count - 1];
-        _desired[e.desiredIndex] = tail;
-        _entries[tail].desiredIndex = e.desiredIndex;
-        _desired.RemoveAt(_desired.Count - 1);
-        e.desired = false;
-        SyncHeldBit(index);
-        SyncAuditLane(index);
-    }
-    private void AddRetry(int index)
-    {
-        var e = _entries[index];
-        if (e.retry)
-            return;
-        e.retry = true;
-        e.retryIndex = _retry.Count;
-        e.nextStatusCheck = Time.unscaledTime + .25f;
-        _retry.Add(index);
-        AlreadyDisabled[e.kind]++;
-        SyncAuditLane(index);
-    }
-    private void RemoveRetry(int index)
-    {
-        var e = _entries[index];
-        if (!e.retry)
-            return;
-        int tail = _retry[_retry.Count - 1];
-        _retry[e.retryIndex] = tail;
-        _entries[tail].retryIndex = e.retryIndex;
-        _retry.RemoveAt(_retry.Count - 1);
-        e.retry = false;
-        AlreadyDisabled[e.kind]--;
-        SyncAuditLane(index);
-    }
-    private void ApplyHide(int index)
-    {
-        Hide(index);
-        if (_entries[index].owned)
-            RemoveRetry(index);
-        else
-            AddRetry(index);
-    }
-    private void QueueHide(int index)
-    {
-        var e = _entries[index];
-        if (e.pending || e.owned || e.retry || !e.desired || !e.admitted)
-            return;
-        if (_deltaCache != null && _deltaCache.GetRawState(index) == 3)
-            return;
-        e.pending = true;
-        e.pendingGeneration = _generation;
-        e.pendingVersion = e.version;
-        var metrics = Metrics;
-        if (metrics != null)
-        {
-            e.metricSession = metrics.Id;
-            e.metricEnqueueFrame = metrics.CurrentFrame;
-            metrics.Add(RuntimeMetrics.Counter.HideQueued);
-        }
-        e.pendingPrevious = _pendingTail;
-        e.pendingNext = -1;
-        if (_pendingTail >= 0)
-            _entries[_pendingTail].pendingNext = index;
-        else
-            _pendingHead = index;
-        _pendingTail = index;
-        _pendingCount++;
-        SyncAuditLane(index);
-    }
-    private void CancelHide(int index, bool dequeued = false)
-    {
-        var e = _entries[index];
-        if (!e.pending)
-            return;
-        Metrics?.Add(dequeued ? RuntimeMetrics.Counter.HideDequeued : RuntimeMetrics.Counter.HideCancelled);
-        if (e.pendingPrevious >= 0)
-            _entries[e.pendingPrevious].pendingNext = e.pendingNext;
-        else
-            _pendingHead = e.pendingNext;
-        if (e.pendingNext >= 0)
-            _entries[e.pendingNext].pendingPrevious = e.pendingPrevious;
-        else
-            _pendingTail = e.pendingPrevious;
-        e.pending = false;
-        e.pendingPrevious = e.pendingNext = -1;
-        _pendingCount--;
-        SyncAuditLane(index);
-    }
-    private void ClearPendingHides()
-    {
-        while (_pendingCount > 0)
-            CancelHide(_pendingHead);
-        _pendingHead = _pendingTail = -1;
-    }
-    private void PumpSuppression(bool debugVisible)
-    {
-        if (!debugVisible && !_holdNewOcclusion)
-            DrainTimedConfirmations();
-        ApplyTimedSuppression(debugVisible);
-    }
-    private void PumpSuppressionOnly(bool debugVisible)
-    {
-        if (debugVisible)
-        {
-            RestoreAllMeasured();
-            return;
-        }
-        if (_holdNewOcclusion)
-            return;
-        if (_reapplyDesired)
-        {
-            Metrics?.Add(RuntimeMetrics.Counter.DesiredRequeuePasses);
-            Metrics?.Add(RuntimeMetrics.Counter.DesiredRequeueVisits, _desired.Count);
-            foreach (int index in _desired)
-                QueueHide(index);
-            _reapplyDesired = false;
-            _expiredRequeue?.Clear();
-        }
-        else if (_expiredRequeue != null && _expiredRequeue.Count > 0)
-        {
-            // Age expiry re-queues only what it restored; QueueHide revalidates desire/admission.
-            Metrics?.Add(RuntimeMetrics.Counter.DesiredRequeuePasses);
-            Metrics?.Add(RuntimeMetrics.Counter.DesiredRequeueVisits, _expiredRequeue.Count);
-            foreach (int index in _expiredRequeue)
-                if (index < _entries.Count)
-                    QueueHide(index);
-            _expiredRequeue.Clear();
-        }
-        BeginSuppressionBudget();
-        int checkBudget = _settings.MaxExternalStatusChecksPerFrame.Value;
-        int hideBudget = EffectiveHideBudget;
-        int visitBudget = EffectiveQueueVisitBudget;
-        // Observe a bounded set for external re-enabling. A still-disabled
-        // renderer never calls Hide and never counts as an apply operation.
-        int inspect = Math.Min(_retry.Count, Math.Max(0, checkBudget - _statusChecks));
-        var retryMetrics = Metrics;
-        long retryStart = retryMetrics?.Begin() ?? 0;
-        for (int checkedEntry = 0; checkedEntry < inspect && _retry.Count > 0; checkedEntry++)
-        {
-            if (_retryCursor >= _retry.Count)
-                _retryCursor = 0;
-            int index = _retry[_retryCursor];
-            var e = _entries[index];
-            _statusChecks++;
-            if (!e.desired || !e.admitted)
-            {
-                RemoveRetry(index);
-                continue;
-            }
-            if (Time.unscaledTime < e.nextStatusCheck)
-            {
-                _retryCursor++;
-                continue;
-            }
-            e.nextStatusCheck = Time.unscaledTime + .25f;
-            ExternalDisabledChecks++;
-            var r = e.renderer;
-            if (r != null && r.enabled && !r.forceRenderingOff && (e.gameObject ?? r.gameObject).activeInHierarchy)
-            {
-                RemoveRetry(index);
-                QueueHide(index);
-            }
-            else
-                _retryCursor++;
-        }
-        if (retryMetrics != null)
-        {
-            retryMetrics.Elapsed(RuntimeMetrics.Counter.RetryMs, retryStart);
-            retryMetrics.Add(RuntimeMetrics.Counter.RetryPasses);
-        }
-        // Stale, invalid or externally disabled entries cost a visit but not the apply budget, so the queue drains fast to real hides.
-        while (_pendingHead >= 0 && _hideAttempts < hideBudget && _queueVisits < visitBudget)
-        {
-            int index = _pendingHead;
-            var e = _entries[index];
-            bool valid = e.pendingGeneration == _generation && e.pendingVersion == e.version && e.desired && e.admitted && !e.owned && _boxes[index].valid == 1;
-            MetricQueueAge(e, false);
-            CancelHide(index, true);
-            _queueVisits++;
-            if (valid && ValidatePendingGeometry(index))
-            {
-                ApplyHide(index);
-                if (e.owned)
-                    _hideAttempts++;
-            }
-            else
-                Metrics?.Add(RuntimeMetrics.Counter.HideInvalidDequeued);
-        }
-        if (_behindQueuedCount > 0 && !_opticLive)
-            ApplyBehindHides();
-        StepDisabledLodCatchup();
-        ApplyDisabledLods();
-    }
-    private void Hide(int index)
-    {
-        var e = _entries[index];
-        var r = e.renderer;
-        if (e.owned || r == null || !r.enabled || r.forceRenderingOff || !(e.gameObject ?? r.gameObject).activeInHierarchy)
-            return;
-        e.oldForce = false;
-        e.oldShadow = r.shadowCastingMode;
-        if (PreserveEntryShadows(e) && e.oldShadow != ShadowCastingMode.Off && e.oldShadow != ShadowCastingMode.ShadowsOnly)
-        {
-            e.appliedShadow = ShadowCastingMode.ShadowsOnly;
-            r.shadowCastingMode = e.appliedShadow;
-            NativeWriteTrace.Record(r, NativeWriteTrace.ShadowCastingMode, (int)e.appliedShadow);
-        }
-        // PC details that nothing else re-enables hide with PC's own mechanism (enabled=false leaves Unity's cull scene);
-        // everything else (loot, panes, movables, ShadowsOnly-preserved details) keeps forceRenderingOff/ShadowsOnly.
-        else if (e.pc && _pc != null && _pc.CanDisable(r))
-        {
-            e.appliedShadow = e.oldShadow;
-            r.enabled = false;
-            NativeWriteTrace.Record(r, NativeWriteTrace.RendererEnabled, 0);
-            e.disabledHide = true;
-        }
-        else
-        {
-            e.appliedShadow = e.oldShadow;
-            r.forceRenderingOff = true;
-            NativeWriteTrace.Record(r, NativeWriteTrace.ForceRenderingOff, 1);
-        }
-        StateWrites++;
-        e.owned = true;
-        SyncHeldBit(index);
-        _deltaCache?.SetOwned(index, true);
-        e.ownedIndex = _owned.Count;
-        _owned.Add(index);
-        Suppressed[e.kind]++;
-        HideTransitions++;
-        DisabledLodOwned(index, true);
-        _auditStudy?.Change(e, 5);
-        Metrics?.Add(RuntimeMetrics.Counter.HideApplied);
-        MetricQueueAge(e, true);
-        ShadowOwnershipChanged(e, true);
-        SyncAuditLane(index);
+        Consumer.ClearApplied();
+        _behindHandBack ??= BehindHandBack;
+        _core.FinishRestoreAll(_deltaCache, _generation, _behindHandBack);
     }
     private string Stale(Slot slot, Camera current)
     {
-        SourceTranslation = Vector3.Distance(slot.position, current.transform.position);
-        SourceRotation = Quaternion.Angle(slot.rotation, current.transform.rotation);
-        SourceProjectionDelta = 0;
-        var p = current.projectionMatrix;
-        for (int i = 0; i < 16; i++)
-            if (i != 8 && i != 9)
-                SourceProjectionDelta = Math.Max(SourceProjectionDelta, Math.Abs(p[i] - slot.projection[i]));
-        if (slot.generation != _generation)
-            return "generation";
-        if (current.pixelWidth != _width || current.pixelHeight != _height || current.cullingMask != _mask || current.orthographic)
-            return "camera layout";
-        if (Time.frameCount - slot.frame > _settings.MaxAge.Value)
-            return "age";
-        if (SourceTranslation > _settings.MotionDistance.Value)
-            return "translation/cut";
-        if (SourceRotation > _settings.MotionAngle.Value)
-            return "rotation/cut";
-        for (int i = 0; i < 16; i++)
-            if (i != 8 && i != 9 && Math.Abs(p[i] - slot.projection[i]) > 1e-4)
-                return "projection";
-        if (Math.Abs(p.m02 - slot.projection.m02) > 8f / _width || Math.Abs(p.m12 - slot.projection.m12) > 8f / _height)
-            return "projection jitter";
-        return "";
+        var sample = SampleOf(slot);
+        return Consumer.Stale(in sample, current, _generation, _width, _height, _mask);
     }
     private Slot _retained;
+    // The packet slot is engine-owned until the query pipeline is extracted: the consumer gets a copy of the values it reads.
+    private RetainedSample SampleOf(Slot slot) =>
+        new RetainedSample(slot.token, slot.frame, slot.generation, slot.position, slot.rotation, slot.projection, slot.queryProjection, slot.invalidatedEntries, _words, _compactWords);
+    private ConsumeContext Context() => new ConsumeContext(EffectiveDebugVisible, _opticLive, Frozen, _disposed, _invalid, _host.Mode, _generation);
+    private Action<int> _traceLane;
+    private void TraceRetainedLane(int index)
+    {
+        if (TryPacketRaw(_retained, index, out int raw))
+            TraceClassification(index, (byte)raw);
+    }
     private static double MillisecondsSince(long start) => (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
-    private int _nativeJitterPhases;
     private bool RefreshConfirmationPolicy(int phases, int cycle, int required)
     {
         // Only a different set of native jitter positions invalidates proof. EFT doubles the
         // per-position repeat count while an optic is live: same positions, longer cycle, so the
         // stricter requirement applies to new admissions without restoring existing ownership.
-        bool positions = _confirmationObserved && phases != _nativeJitterPhases;
-        bool changed = positions || _confirmationObserved && (cycle != NativeJitterCycleFrames || required != EffectiveConfirmationQueries);
+        bool changed = Confirmation.PolicyChanged(phases, cycle, required, out bool positions);
         if (changed && _host.EngineLive && DiagnosticAvailable)
-            ReportDiagnostic("RefreshConfirmationPolicy " + (positions ? "restore" : "retain") + ": phases=" + _nativeJitterPhases + "->" + phases +
-                " cycle=" + NativeJitterCycleFrames + "->" + cycle + " required=" + EffectiveConfirmationQueries + "->" + required + " owned=" + _owned.Count);
-        _nativeJitterPhases = phases;
-        NativeJitterCycleFrames = cycle;
-        EffectiveConfirmationQueries = required;
-        _confirmationObserved = true;
+            ReportDiagnostic("RefreshConfirmationPolicy " + (positions ? "restore" : "retain") + ": phases=" + Confirmation.NativeJitterPhases + "->" + phases +
+                " cycle=" + Confirmation.NativeJitterCycleFrames + "->" + cycle + " required=" + Confirmation.EffectiveConfirmationQueries + "->" + required + " owned=" + Ledger.OwnedCount);
+        Confirmation.AcceptPolicy(phases, cycle, required);
         if (!positions)
             return true;
-        RestoreAllMeasured();
-        ApplyMs = RestoreMs;
+        Consumer.RestoreAllApplied();
         DiscardPendingResults();
         Rejection = "jitter confirmation changed";
         return false;
@@ -1374,7 +744,7 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
         if (_disposed || _settings.FlipDepthY.Value == _depthMapping)
             return;
         if (_host.EngineLive && DiagnosticAvailable)
-            ReportDiagnostic("SyncDepthMapping restore: flipY=" + _depthMapping + "->" + _settings.FlipDepthY.Value + " owned=" + _owned.Count);
+            ReportDiagnostic("SyncDepthMapping restore: flipY=" + _depthMapping + "->" + _settings.FlipDepthY.Value + " owned=" + Ledger.OwnedCount);
         _depthMapping = _settings.FlipDepthY.Value;
         RestoreAll();
         DiscardPendingResults();
@@ -1387,37 +757,10 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
         var metrics = Metrics;
         long inclusiveStart = metrics?.Begin() ?? 0;
         metrics?.Add(RuntimeMetrics.Counter.OtherCameraCalls);
-        OtherCallbacks++;
-        if (_lastOtherCamera != c)
-        {
-            _lastOtherCamera = c;
-            OtherCameraName = c.name;
-        }
-        // Record other-camera restoration separately. An unrelated callback
-        // must never overwrite the gameplay consumer's measured duration.
-        if (c.cameraType != CameraType.Game)
-        {
-            metrics?.Add(RuntimeMetrics.Counter.OtherNonGame);
-            if (metrics != null)
-                metrics.Elapsed(RuntimeMetrics.Counter.OtherCameraMs, inclusiveStart);
+        int count = Consumer.BeginOtherCamera(c, inclusiveStart);
+        if (count < 0)
             return;
-        }
-        if (_owned.Count == 0)
-        {
-            metrics?.Add(RuntimeMetrics.Counter.OtherNoOwned);
-            if (metrics != null)
-                metrics.Elapsed(RuntimeMetrics.Counter.OtherCameraMs, inclusiveStart);
-            return;
-        }
-        if ((c.cullingMask & _eligibleLayerMask) == 0)
-        {
-            metrics?.Add(RuntimeMetrics.Counter.OtherMaskExcluded);
-            if (metrics != null)
-                metrics.Elapsed(RuntimeMetrics.Counter.OtherCameraMs, inclusiveStart);
-            return;
-        }
         long start = Stopwatch.GetTimestamp();
-        int count = _owned.Count;
         if (!ReferenceEquals(_diagnosticRestoringCamera, c) && DiagnosticAvailable)
         {
             _diagnosticRestoringCamera = c;
@@ -1426,8 +769,7 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
         try
         {
             RestoreAll();
-            OtherRestorations++;
-            OtherRestoredRenderers += count;
+            Consumer.RecordOtherRestoration(count);
         }
         catch (Exception ex)
         {
@@ -1435,287 +777,30 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
         }
         finally
         {
-            OtherRestoreMs = MillisecondsSince(start);
-            OverlayOtherMs += OtherRestoreMs;
-            if (metrics != null)
-            {
-                metrics.Duration(RuntimeMetrics.Counter.OtherRestoreMs, OtherRestoreMs);
-                metrics.Add(RuntimeMetrics.Counter.OtherRestoreCalls);
-                metrics.Elapsed(RuntimeMetrics.Counter.OtherCameraMs, inclusiveStart);
-            }
+            OverlayOtherMs += Consumer.EndOtherCamera(start, inclusiveStart);
         }
     }
-    private static bool IncrementalPoseReason(string reason) =>
-        reason == "translation/cut" || reason == "rotation/cut" || reason == "projection" || reason == "projection jitter" || reason == "age";
-    private int _expiryFrame = -1;
-    internal long StaleExpiryRestores;
-    // Allocated on first expiry; reflection-built engines skip field initializers.
-    private List<int> _expiredRequeue;
-    private void ExpireHeldVisibility()
-    {
-        if (_expiryFrame == Time.frameCount)
-            return;
-        _expiryFrame = Time.frameCount;
-        long start = Stopwatch.GetTimestamp();
-        int count = Math.Min(_owned.Count, _settings.HideBudget.Value);
-        if (count > 0 && _expiredRequeue == null)
-            _expiredRequeue = new List<int>(count);
-        for (int i = 0; i < count; i++)
-        {
-            int index = _owned[_owned.Count - 1];
-            bool behind = _entries[index].behindHide;
-            Restore(index);
-            _expiredRequeue.Add(index);
-            StaleExpiryRestores++;
-            if (behind)
-            {
-                BehindRequeue(index);
-                if (!_entries[index].behindQueued)
-                    BehindHandBack(index);
-            }
-        }
-        double elapsed = MillisecondsSince(start);
-        RestoreMs += elapsed;
-        Metrics?.Duration(RuntimeMetrics.Counter.RestoreMs, elapsed);
-        Metrics?.Add(RuntimeMetrics.Counter.RestoreCalls);
-    }
+    // The slot-specific half of a retained-result consume: the stale diagnostic, the packet validation and the trace begin sit between the consumer's two steps.
     private void ConsumeRetained(string reason)
     {
-        ClearConsumerPhases();
-        DecodeMs = ApplyMs = 0;
-        _holdNewOcclusion = reason != "";
         if (_diagnosticStaleReason != reason)
         {
             _diagnosticStaleReason = reason;
-            if (_holdNewOcclusion && !IncrementalPoseReason(reason) && _host.EngineLive && DiagnosticAvailable)
+            if (reason != "" && !ResultConsumer.IncrementalPoseReason(reason) && _host.EngineLive && DiagnosticAvailable)
                 ReportDiagnostic("Stale restore: reason=" + reason + " SourceTranslation=" + SourceTranslation + " SourceRotation=" + SourceRotation + " SourceProjectionDelta=" + SourceProjectionDelta +
                     " pixels current=" + _camera.pixelWidth + "x" + _camera.pixelHeight + " slot=" + _retained.diagnosticWidth + "x" + _retained.diagnosticHeight +
                     " mask current=0x" + _camera.cullingMask.ToString("X8") + " slot=0x" + _retained.diagnosticMask.ToString("X8") +
-                    " generation=" + _generation + "/" + _retained.generation + " owned=" + _owned.Count);
+                    " generation=" + _generation + "/" + _retained.generation + " owned=" + Ledger.OwnedCount);
         }
-        if (_holdNewOcclusion && !IncrementalPoseReason(reason))
-        {
-            if (_lastConsumed != _retained.token)
-            {
-                Rejected++;
-                _lastConsumed = _retained.token;
-                ObserveFullQueryConsume(false);
-            }
-            Rejection = reason;
-            RestoreAllMeasured();
-            ApplyMs = RestoreMs;
-            _reconfirmDesired = true;
-            return;
-        }
-        if (reason == "age")
-            ExpireHeldVisibility();
-        Rejection = reason == "" ? "none" : reason;
+        var consumer = Consumer;
+        var ctx = Context();
         bool opticHold = OpticHoldActive && !_retained.opticMerged;
-        _holdNewOcclusion |= opticHold;
-        if (opticHold)
-        {
-            OpticHoldConsumes++;
-            Metrics?.Add(RuntimeMetrics.Counter.OpticHoldConsumes);
-        }
-        if (_lastConsumed == _retained.token && _applied)
-        {
-            PumpSuppression(EffectiveDebugVisible);
-            DecodeMs = ConfirmationMs;
-            ApplyMs = RestoreMs + HideApplyMs;
+        if (consumer.BeginRetained(reason, _retained.token, opticHold, in ctx, ref Rejection) != ResultConsumer.Outcome.Decode)
             return;
-        }
-        if (_lastConsumed != _retained.token)
-        {
-            if (_holdNewOcclusion)
-            {
-                Rejected++;
-                if (reason != "")
-                    IncrementalPoseResults++;
-            }
-            else
-                Accepted++;
-            _lastConsumed = _retained.token;
-        }
-        // An older moving-camera sample may reveal geometry, but cannot
-        // admit or apply a new hide. Existing suppression, packed states,
-        // queues and proof history survive normal walking and turning.
-        double priorRestore = RestoreMs;
         ValidateCoverageResult(_retained);
         TraceFrameBegin(_retained);
-        ConsumeData(_retained.data, EffectiveDebugVisible);
-        RestoreMs += priorRestore;
-        ApplyMs += priorRestore;
-        _applied = true;
-    }
-    private void ConsumeData(uint[] data, bool debugVisible)
-    {
-        Metrics?.ObserveFrame(Time.frameCount);
-        long beforeHides = HideTransitions;
-        long beforeRestores = RestoreTransitions;
-        long start = Stopwatch.GetTimestamp();
-        ClearConsumerPhases();
-        if (_classificationInvalid)
-            ResetClassification();
-        SyncBehindSetting(debugVisible);
-        EnsureClassificationCache();
-        bool freshSample = _retained == null || _admissionToken != _retained.token;
-        _validConfirmationSample = freshSample && !_holdNewOcclusion;
-        bool completedObservation = freshSample && ObserveFullQueryConsume(_validConfirmationSample);
-        // The optic renders with its own TAA through the same postprocessing statics; keep the
-        // FPS camera's confirmation policy while it is live instead of adopting optic values.
-        if (!_opticLive)
-            EffectiveConfirmationQueries = Math.Max(1, JitterConfirmation.RequiredFor(_settings));
-        ConfirmationVisits = 0;
-        if (_reconfirmDesired)
-        {
-            // A rejected pose breaks the temporal proof, not registry
-            // membership. Reconfirm only previously occluded candidates;
-            // leave packed state/frustum counts and visible lanes intact.
-            foreach (int index in _desired)
-            {
-                var e = _entries[index];
-                RemoveWaiting(index);
-                e.admitted = false;
-                e.occludedSamples = 0;
-                AddWaiting(index);
-            }
-            _reconfirmDesired = false;
-        }
-        // Tokens identify accepted samples; gaps never count as additional evidence.
-        if (freshSample)
-            _admissionToken = _retained == null ? -1 : _retained.token;
-        PrepareTinyHoleStability(debugVisible);
-        DecodeSetupMs = MillisecondsSince(start);
-        long phaseStart = Stopwatch.GetTimestamp();
-        UpdateVisibilityCache(data);
-        CopyFrustumCounts();
-        PackedScanMs = MillisecondsSince(phaseStart);
-        ChangedRenderers = _deltaCache.RawChangedCount;
-        ActionableRenderers = 0;
-        ScannedWords = _deltaCache.ScannedWords;
-        DecodedWords = _deltaCache.ExaminedWords;
-        ExternalRetries = 0;
-        int count = 0;
-        phaseStart = Stopwatch.GetTimestamp();
-        // Detailed reasons are observed only during an explicitly armed trace.
-        if (_trace != null)
-            for (int i = 0; i < _entries.Count; i++)
-                if (_boxes[i].valid == 1 && TryPacketRaw(_retained, i, out int traceRaw))
-                    TraceClassification(i, (byte)traceRaw);
-        DiagnosticDecodeMs = MillisecondsSince(phaseStart);
-        phaseStart = Stopwatch.GetTimestamp();
-        PcFollowBeginConsume(debugVisible);
-        for (int change = 0; change < _deltaCache.ChangedCount; change++)
-        {
-            int i = _deltaCache.ChangedIndices[change];
-            if (i >= _entries.Count || _boxes[i].valid != 1)
-                continue;
-            ActionableRenderers++;
-            var e = _entries[i];
-            byte state = _deltaCache.CurrentStates[change];
-            e.lastState = state;
-            if (e.pcFollow && !debugVisible)
-                PcFollowTransition(i, e, state);
-            bool behindFar = false;
-            bool revealBehind = false;
-            if (_behindActive)
-            {
-                bool behindHold = state == 3 && _deltaCache.IsBehindHold(i);
-                behindFar = behindHold && _deltaCache.IsBehindFar(i);
-                if (e.behindHide)
-                {
-                    if (state == 1)
-                        ConvertBehindHide(i, e);
-                    else
-                        revealBehind = !behindHold;
-                }
-            }
-            if (state == 1)
-            {
-                AddDesired(i);
-                if (e.owned)
-                {
-                    e.admitted = true;
-                    RemoveWaiting(i);
-                }
-                else if (!e.admitted)
-                    AddWaiting(i);
-                else
-                    QueueHide(i);
-            }
-            else if (state == 3 && e.owned && !revealBehind)
-            {
-                // A forced metadata revisit must preserve the same held
-                // ownership invariant as a filtered outside transition.
-                // A behind hide stays out of desired/admitted/held state: it has no occlusion proof.
-                if (!e.behindHide)
-                {
-                    AddDesired(i);
-                    e.admitted = true;
-                    RemoveWaiting(i);
-                    CancelHide(i);
-                    RemoveRetry(i);
-                }
-            }
-            else
-            {
-                if (e.pending)
-                    CancelHide(i);
-                if (e.desired)
-                    RemoveDesired(i);
-                if (e.retry)
-                    RemoveRetry(i);
-                if (e.waiting)
-                    RemoveWaiting(i);
-                e.occludedSamples = 0;
-                e.admitted = false;
-                // Leaving the query frustum is not evidence of visibility.
-                // Keep an existing hide until a visible/uncertain result;
-                // cancel future hides and admission for offscreen candidates.
-                // A behind hide is the exception: it reveals as soon as its lane is no longer behind.
-                if (e.owned && (state != 3 || revealBehind))
-                    _applyQueue[count++] = -i - 1;
-            }
-            if (_behindActive)
-                BehindObserve(i, e, state, behindFar, data);
-            SyncAuditLane(i);
-        }
-        ClassificationMs = MillisecondsSince(phaseStart);
-        var metrics = Metrics;
-        if (metrics != null)
-        {
-            metrics.Duration(RuntimeMetrics.Counter.SetupMs, DecodeSetupMs);
-            metrics.Duration(RuntimeMetrics.Counter.ScanMs, PackedScanMs);
-            metrics.Duration(RuntimeMetrics.Counter.ClassificationMs, ClassificationMs);
-            metrics.Duration(RuntimeMetrics.Counter.DiagnosticDecodeMs, DiagnosticDecodeMs);
-            metrics.Add(RuntimeMetrics.Counter.ActionableChanges, ActionableRenderers);
-        }
-        metrics?.Add(RuntimeMetrics.Counter.SetupCalls);
-        metrics?.Add(RuntimeMetrics.Counter.ScanCalls);
-        metrics?.Add(RuntimeMetrics.Counter.ClassificationCalls);
-        metrics?.Add(RuntimeMetrics.Counter.DiagnosticDecodeCalls);
-        if (completedObservation)
-            _confirmationClock++;
-        DrainTimedConfirmations();
-        DecodeMs = MillisecondsSince(start);
-        start = Stopwatch.GetTimestamp();
-        metrics?.Duration(RuntimeMetrics.Counter.DecodeMs, DecodeMs);
-        metrics?.Add(RuntimeMetrics.Counter.DecodeCalls);
-        for (int i = 0; i < count; i++)
-        {
-            int restored = -_applyQueue[i] - 1;
-            Restore(restored);
-            if (!debugVisible)
-                PcFollowAfterRestore(restored);
-        }
-        RestoreMs = MillisecondsSince(start);
-        Metrics?.Duration(RuntimeMetrics.Counter.RestoreMs, RestoreMs);
-        Metrics?.Add(RuntimeMetrics.Counter.RestoreCalls);
-        ApplyTimedSuppression(debugVisible);
-        ApplyMs = MillisecondsSince(start);
-        LastNewHides = (int)(HideTransitions - beforeHides);
-        LastNewRestores = (int)(RestoreTransitions - beforeRestores);
-        ApplyOperations = LastNewHides + LastNewRestores;
+        var sample = SampleOf(_retained);
+        consumer.DecodeRetained(_retained.data, in sample, in ctx, _trace == null ? null : _traceLane ??= TraceRetainedLane);
     }
     private void PreCull(Camera c)
     {
@@ -1723,7 +808,7 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
             return;
         long start = Stopwatch.GetTimestamp();
         var metrics = Metrics;
-        metrics?.CameraVisit(c, c == _camera ? 0 : 1, _owned.Count);
+        metrics?.CameraVisit(c, c == _camera ? 0 : 1, Ledger.OwnedCount);
         long beforeHides = HideTransitions;
         long beforeRestores = RestoreTransitions;
         if (c == _camera)
@@ -1743,13 +828,11 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
             if (c == _camera)
                 metrics?.Add(RuntimeMetrics.Counter.ConsumeFrozen);
             if (c == _camera)
-                ClearConsumerPhases();
+                Consumer.ClearPhases();
             if (c == _camera)
             {
-                LastNewHides = (int)(HideTransitions - beforeHides);
-                LastNewRestores = (int)(RestoreTransitions - beforeRestores);
-                ApplyOperations = LastNewHides + LastNewRestores;
-                ConsumeMs = _dynamicEntries != null && _dynamicEntries.Count > 0 ? MillisecondsSince(start) : 0;
+                Consumer.RecordTransitions(beforeHides, beforeRestores);
+                ConsumeMs = Registry.DynamicCount > 0 ? MillisecondsSince(start) : 0;
                 OverlayConsumeMs += ConsumeMs;
                 if (metrics != null)
                 {
@@ -1767,10 +850,7 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
             return;
         }
         ObserveOpticLive();
-        GameplayCallbacks++;
-        ClearConsumerPhases();
-        DecodeMs = ApplyMs = 0;
-        ApplyOperations = ChangedRenderers = DecodedWords = ExternalRetries = ExternalDisabledChecks = ConfirmationVisits = 0;
+        Consumer.BeginGameplayCallback();
         try
         {
             // Unrelated cameras see restored geometry; supported optics use
@@ -1778,23 +858,22 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
             if (!_host.EngineLive || _host.Mode != TestMode.D)
             {
                 if (!_diagnosticInactive && _host.EngineLive && DiagnosticAvailable)
-                    ReportDiagnostic("ConsumeInactive restore: EngineLive=" + _host.EngineLive + " SuppressionMode=" + (_host.Mode == TestMode.D) + " owned=" + _owned.Count);
+                    ReportDiagnostic("ConsumeInactive restore: EngineLive=" + _host.EngineLive + " SuppressionMode=" + (_host.Mode == TestMode.D) + " owned=" + Ledger.OwnedCount);
                 _diagnosticInactive = true;
                 metrics?.Add(RuntimeMetrics.Counter.ConsumeInactive);
-                RestoreAllMeasured();
-                ApplyMs = RestoreMs;
+                Consumer.RestoreAllApplied();
                 return;
             }
             _diagnosticInactive = false;
             SyncDecalPolicy();
-            SyncBehindSetting(EffectiveDebugVisible);
+            Consumer.SyncBehindSetting(EffectiveDebugVisible);
             // SSAA changes the shared native cycle for TAA/DLSS/FSR and render scale.
             // A new jitter position set restarts proof; a repeat-count change does not.
             // While the optic (own TAA, shared statics) is live the FPS policy is held.
             if (!_opticLive && !RefreshConfirmationPolicy(JitterConfirmation.NativePhases(), JitterConfirmation.NativeCycleFrames(), JitterConfirmation.RequiredFor(_settings)))
                 return;
             Slot newest = null;
-            int floor = Math.Max(_lastConsumed, _retained == null ? -1 : _retained.token);
+            int floor = Math.Max(Consumer.LastConsumedToken, _retained == null ? -1 : _retained.token);
             foreach (var s in _slots)
                 if (s != _retained && s.ready)
                 {
@@ -1822,7 +901,7 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
             if (_retained == null)
             {
                 metrics?.Add(RuntimeMetrics.Counter.ConsumeAwaitingResult);
-                _holdNewOcclusion = true;
+                Consumer.HoldUntilFreshResult();
                 Rejection = "awaiting result; visibility retained";
                 return;
             }
@@ -1852,9 +931,7 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
             OverlayConsumeMs += ConsumeMs;
             metrics?.Duration(RuntimeMetrics.Counter.ConsumeMs, ConsumeMs);
             metrics?.Add(RuntimeMetrics.Counter.ConsumeCalls);
-            LastNewHides = (int)(HideTransitions - beforeHides);
-            LastNewRestores = (int)(RestoreTransitions - beforeRestores);
-            ApplyOperations = LastNewHides + LastNewRestores;
+            Consumer.RecordTransitions(beforeHides, beforeRestores);
         }
     }
     private void Read(Slot slot, AsyncGPUReadbackRequest request)
@@ -1924,39 +1001,6 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
             metrics?.Add(RuntimeMetrics.Counter.CallbackCalls);
         }
     }
-    private void Audit()
-    {
-        if (Time.unscaledTime < _nextAudit)
-            return;
-        _nextAudit = Time.unscaledTime + .25f;
-        int begin = _auditCursor;
-        int count = Math.Min(64, _entries.Count - begin);
-        for (int i = begin; i < begin + count; i++)
-        {
-            var e = _entries[i];
-            if (e.dynamic || e.retired)
-                continue;
-            uint value = e.renderer == null ? 20u : e.renderer.localToWorldMatrix != e.matrix ? 22u : EligibleNow(e) ? 1u : 0u;
-            if (value == 1)
-                _eligibleLayerMask |= 1 << e.renderer.gameObject.layer;
-            if (value == 22)
-            {
-                PromoteDynamic(i);
-                continue;
-            }
-            if (_boxes[i].valid != value)
-            {
-                InvalidateEntry(i);
-                if (_boxes[i].valid == 1)
-                    Eligible[e.kind]--;
-                if (value == 1)
-                    Eligible[e.kind]++;
-                _boxes[i].valid = value;
-                MarkBoundsDirty(i);
-            }
-        }
-        _auditCursor = (begin + count) % _entries.Count;
-    }
     private void PreRender(Camera c)
     {
         var metrics = Metrics;
@@ -2009,19 +1053,20 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
         }
         _watch.Restart();
         Slot slot = null;
-        metrics?.CameraVisit(c, 2, _owned.Count);
+        metrics?.CameraVisit(c, 2, Ledger.OwnedCount);
         try
         {
-            if (c.pixelWidth != _width || c.pixelHeight != _height || c.cullingMask != _mask || _detailMode > 0 && DetailDisplaySize() != _detailOutputSize)
+            var coverage = Boxes.Coverage;
+            if (c.pixelWidth != _width || c.pixelHeight != _height || c.cullingMask != _mask || coverage.DetailMode > 0 && DetailDisplaySize() != coverage.DetailOutputSize)
             {
                 if (DiagnosticAvailable)
                 {
-                    var display = _detailMode > 0 ? DetailDisplaySize() : _detailOutputSize;
+                    var display = coverage.DetailMode > 0 ? DetailDisplaySize() : coverage.DetailOutputSize;
                     ReportDiagnostic("PreRender camera layout restore:" +
                         (c.pixelWidth != _width ? " pixelWidth=" + _width + "->" + c.pixelWidth : "") +
                         (c.pixelHeight != _height ? " pixelHeight=" + _height + "->" + c.pixelHeight : "") +
                         (c.cullingMask != _mask ? " cullingMask=0x" + _mask.ToString("X8") + "->0x" + c.cullingMask.ToString("X8") : "") +
-                        (_detailMode > 0 && display != _detailOutputSize ? " DetailDisplaySize=" + _detailOutputSize + "->" + display : "") + " owned=" + _owned.Count);
+                        (coverage.DetailMode > 0 && display != coverage.DetailOutputSize ? " DetailDisplaySize=" + coverage.DetailOutputSize + "->" + display : "") + " owned=" + Ledger.OwnedCount);
                 }
                 _invalid = true;
                 Rejection = "camera layout";
@@ -2031,7 +1076,7 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
             }
             SyncDecalPolicy();
             _lastQuery = Time.frameCount;
-            Audit();
+            Audit.Audit();
             FlushBounds();
             _timing?.Drain();
             foreach (var s in _slots)
@@ -2128,22 +1173,23 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
         cb.SetComputeVectorParam(_shader, CameraPositionId, slot.position);
         cb.SetComputeFloatParam(_shader, NearPlaneId, slot.sourceNear);
         cb.SetComputeFloatParam(_shader, DepthBiasId, slot.sourceBias);
-        cb.SetComputeFloatParam(_shader, DepthBiasMaxMetresId, _depthBiasMaxMetres);
+        var coverage = Boxes.Coverage;
+        cb.SetComputeFloatParam(_shader, DepthBiasMaxMetresId, coverage.DepthBiasMaxMetres);
         cb.SetComputeVectorParam(_shader, DepthProjectionId, slot.sourceDepthProjection);
         cb.SetComputeMatrixParam(_shader, RasterVpId, slot.sourceRasterVP);
-        cb.SetComputeIntParam(_shader, DetailModeId, _detailMode);
-        cb.SetComputeVectorParam(_shader, DetailOutputSizeId, new Vector4(_detailOutputSize.x, _detailOutputSize.y, 0, 0));
-        cb.SetComputeFloatParam(_shader, DetailMinDistanceId, _detailDistance);
-        cb.SetComputeFloatParam(_shader, DetailMaxDiameterId, _detailDiameter);
-        cb.SetComputeFloatParam(_shader, DetailMaxVisibleAreaId, _detailVisibleArea);
-        cb.SetComputeFloatParam(_shader, DetailBoundsScaleId, _boxScale);
-        cb.SetComputeFloatParam(_shader, DetailBoundsPaddingId, _boxPadding);
-        cb.SetComputeFloatParam(_shader, DetailStaticBoundsPaddingId, _staticBoxPadding);
+        cb.SetComputeIntParam(_shader, DetailModeId, coverage.DetailMode);
+        cb.SetComputeVectorParam(_shader, DetailOutputSizeId, new Vector4(coverage.DetailOutputSize.x, coverage.DetailOutputSize.y, 0, 0));
+        cb.SetComputeFloatParam(_shader, DetailMinDistanceId, coverage.DetailDistance);
+        cb.SetComputeFloatParam(_shader, DetailMaxDiameterId, coverage.DetailDiameter);
+        cb.SetComputeFloatParam(_shader, DetailMaxVisibleAreaId, coverage.DetailVisibleArea);
+        cb.SetComputeFloatParam(_shader, DetailBoundsScaleId, coverage.BoxScale);
+        cb.SetComputeFloatParam(_shader, DetailBoundsPaddingId, coverage.BoxPadding);
+        cb.SetComputeFloatParam(_shader, DetailStaticBoundsPaddingId, coverage.StaticBoxPadding);
         BindDecalPolicy(cb, false);
         BindNearZone(cb, slot, false);
         BindBehind(cb, slot, false);
         cb.SetComputeTextureParam(_shader, kernel, FullDepthId, sourceDepth);
-        cb.SetComputeFloatParam(_shader, SmallCullDistanceId, _smallDistanceEnabled ? _smallDistance : 0);
+        cb.SetComputeFloatParam(_shader, SmallCullDistanceId, coverage.SmallDistanceEnabled ? coverage.SmallDistance : 0);
         cb.SetComputeBufferParam(_shader, kernel, BoxesId, _bounds);
         cb.SetComputeBufferParam(_shader, kernel, DepthInfoId, _info);
         cb.SetComputeBufferParam(_shader, kernel, CompactId, slot.buffer);
@@ -2151,7 +1197,7 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
         for (int i = 0; i < 13; i++)
             cb.SetComputeTextureParam(_shader, kernel, HizIds[i], _levels[Math.Min(i, _levels.Count - 1)]);
         FlushHeldMask(cb);
-        cb.SetComputeBufferParam(_shader, kernel, HeldMaskId, _heldMask);
+        HeldMask.Bind(cb, _shader, kernel);
         // TestCompact runs one box per thread (four adjacent threads build one packed word); MergeOptic keeps one thread per packed word.
         int packedWords = (slot.sourceBoxCount + 3) / 4;
         cb.DispatchCompute(_shader, kernel, (packedWords * 4 + 63) / 64, 1, 1);
@@ -2171,7 +1217,7 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
     {
         if (!_disposed && !_invalid && c == _camera && !Frozen)
         {
-            Metrics?.CameraVisit(c, 3, _owned.Count);
+            Metrics?.CameraVisit(c, 3, Ledger.OwnedCount);
             _renderCommands?.Clear();
         }
     }
@@ -2190,10 +1236,10 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
         if (_disposed)
             return;
         _disposed = true;
-        ReleaseAllDisabledLods();
+        DisabledLods.ReleaseAll();
         if (_committed || !_preparing)
             RestoreAll();
-        UnbindPcDetailHooks();
+        _pc?.UnbindHoldObserver(GateHoldTracker);
         _coverageLifecycle?.Dispose();
         _coverageLifecycle = null;
         if (_committed || !_preparing)
@@ -2234,11 +1280,7 @@ internal sealed partial class VisibilityEngine : IDisposable, IPcGateHoldObserve
         _info = null;
         _axesBounds?.Release();
         _axesBounds = null;
-        _heldMask?.Release();
-        _heldMask = null;
-        _heldBits = null;
-        _heldDirtyMin = int.MaxValue;
-        _heldDirtyMax = -1;
+        HeldMask.Release();
         _previousVisibility?.Release();
         _previousVisibility = null;
         ReleaseActorMask();

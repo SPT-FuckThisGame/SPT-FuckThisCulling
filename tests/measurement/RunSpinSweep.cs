@@ -47,12 +47,32 @@ string Gpu(object timing){if(timing==null)return ",,";if(tHiz==null){var tt=timi
 var state=new Dictionary<string,object>{{"active",true},{"status","placing"},{"phase",""},{"frames",0},{"dir",dir},{"error",""}};
 AppDomain.CurrentDomain.SetData(key,state);
 // Cached reflection: resolved once per engine instance.
-object cachedEngine=null;Func<string,object> get=null;
+object cachedEngine=null;Func<string,object> get=null;Func<int> eligibleTotal=null,hiddenTotal=null;
 void Bind(object e)
 {
-    cachedEngine=e;if(e==null){get=null;return;}
+    cachedEngine=e;if(e==null){get=null;eligibleTotal=null;hiddenTotal=null;return;}
     var et=e.GetType();var cache=new Dictionary<string,Func<object>>();
     get=n=>{if(!cache.TryGetValue(n,out var f)){var fi=et.GetField(n,F);var pi=fi==null?et.GetProperty(n,F):null;f=fi!=null?(Func<object>)(()=>fi.GetValue(e)):pi!=null?(()=>pi.GetValue(e)):(Func<object>)(()=>null);cache[n]=f;}return f();};
+    // Eligible total: the aac2d6a engine keeps per-kind counters in "Eligible"; later builds keep them in the registry of the engine's EngineCore (_core.Registry.EligibleCount(kind)).
+    eligibleTotal=null;
+    if(get("Eligible") is int[])eligibleTotal=()=>{var legacyEligible=(int[])get("Eligible");return legacyEligible[0]+legacyEligible[1]+legacyEligible[2];};
+    else
+    {
+        var core=get("_core");
+        if(core!=null)
+        {
+            var registry=core.GetType().GetProperty("Registry",F).GetValue(core,null);var eligibleCount=registry.GetType().GetMethod("EligibleCount",F);
+            eligibleTotal=()=>(int)eligibleCount.Invoke(registry,new object[]{0})+(int)eligibleCount.Invoke(registry,new object[]{1})+(int)eligibleCount.Invoke(registry,new object[]{2});
+        }
+    }
+    // Hidden total: the aac2d6a engine keeps the per-kind counters in "Suppressed"; later builds keep them in the SuppressionLedger and forward SuppressedCount(kind) on the engine.
+    hiddenTotal=null;
+    if(get("Suppressed") is int[])hiddenTotal=()=>{var legacySuppressed=(int[])get("Suppressed");return legacySuppressed[0]+legacySuppressed[1]+legacySuppressed[2];};
+    else
+    {
+        var suppressedCount=et.GetMethod("SuppressedCount",F,null,new[]{typeof(int)},null);
+        if(suppressedCount!=null)hiddenTotal=()=>(int)suppressedCount.Invoke(e,new object[]{0})+(int)suppressedCount.Invoke(e,new object[]{1})+(int)suppressedCount.Invoke(e,new object[]{2});
+    }
 }
 string V(object o)=>o==null?"":Convert.ToString(o,inv);
 var rng=new System.Random(seed);
@@ -96,7 +116,7 @@ tick=()=>
         var e=readEngine();if(!ReferenceEquals(e,cachedEngine))Bind(e);TracePump();
         var cam=Camera.main!=null?Camera.main.transform:null;
         int hidden=-1,eligible=-1;
-        if(get!=null){var sup=(int[])get("Suppressed");var el=(int[])get("Eligible");if(sup!=null)hidden=sup[0]+sup[1]+sup[2];if(el!=null)eligible=el[0]+el[1]+el[2];}
+        if(get!=null){if(hiddenTotal!=null)hidden=hiddenTotal();if(eligibleTotal!=null)eligible=eligibleTotal();}
         phaseFrame++;phaseTime+=step;
         switch(phase)
         {
@@ -137,7 +157,7 @@ tick=()=>
         rows.Append(Time.frameCount).Append(',').Append(Time.realtimeSinceStartup.ToString("F4",inv)).Append(',').Append(dt.ToString("F5",inv)).Append(',').Append(phase).Append(',').Append(patternIndex>=0&&patternIndex<patterns.Length?patterns[patternIndex]:"").Append(',')
             .Append(yaw.ToString("F2",inv)).Append(',').Append((cam!=null?cam.eulerAngles.y:-1f).ToString("F2",inv)).Append(',').Append(p.x.ToString("F3",inv)).Append(',').Append(p.y.ToString("F3",inv)).Append(',').Append(p.z.ToString("F3",inv)).Append(',').Append(e!=null?1:0).Append(',')
             .Append(hidden).Append(',').Append(eligible).Append(',').Append(V(get?.Invoke("HideTransitions"))).Append(',').Append(V(get?.Invoke("RestoreTransitions"))).Append(',').Append(V(get?.Invoke("StateWrites"))).Append(',')
-            .Append(V(get?.Invoke("LastNewHides"))).Append(',').Append(V(get?.Invoke("LastNewRestores"))).Append(',').Append(V(get?.Invoke("_pendingCount"))).Append(',').Append(V(get?.Invoke("BehindHiddenCount"))).Append(',').Append(V(get?.Invoke("BehindQueuedCount"))).Append(',')
+            .Append(V(get?.Invoke("LastNewHides"))).Append(',').Append(V(get?.Invoke("LastNewRestores"))).Append(',').Append(V(get?.Invoke("PendingHides"))).Append(',').Append(V(get?.Invoke("BehindHiddenCount"))).Append(',').Append(V(get?.Invoke("BehindQueuedCount"))).Append(',')
             .Append(V(get?.Invoke("ResultAge"))).Append(',').Append(V(get?.Invoke("ConsumeMs"))).Append(',').Append(V(get?.Invoke("ChangedRenderers"))).Append(',').Append(V(get?.Invoke("ActionableRenderers"))).Append(',').Append(Gpu(get?.Invoke("_timing"))).AppendLine();
         state["frames"]=(int)state["frames"]+1;
     }

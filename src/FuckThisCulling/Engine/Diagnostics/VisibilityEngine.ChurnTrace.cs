@@ -42,11 +42,11 @@ internal sealed partial class VisibilityEngine
             throw new InvalidOperationException("Export existing trace first");
         _trace = new TraceSession
         {
-            previous = Enumerable.Repeat((byte)255, _boxes.Length).ToArray(),
-            flips = new int[_boxes.Length],
-            identities = new int[_boxes.Length],
-            incarnations = new int[_boxes.Length],
-            mixed = new bool[_boxes.Length],
+            previous = Enumerable.Repeat((byte)255, Boxes.Capacity).ToArray(),
+            flips = new int[Boxes.Capacity],
+            identities = new int[Boxes.Capacity],
+            incarnations = new int[Boxes.Capacity],
+            mixed = new bool[Boxes.Capacity],
             label = label,
             target = Math.Min(256, Math.Max(8, frames))
         };
@@ -79,13 +79,14 @@ internal sealed partial class VisibilityEngine
         var t = _trace;
         if (t == null || t.frames.Count == 0 || t.frames.Count > t.target || t.token != _retained?.token)
             return;
-        var e = _entries[index];
-        if (t.identities[index] != e.rendererId || t.incarnations[index] != e.incarnation)
+        int rendererId = Registry.RendererId(index);
+        int incarnation = Registry.Incarnation(index);
+        if (t.identities[index] != rendererId || t.incarnations[index] != incarnation)
         {
             if (t.identities[index] != 0)
                 t.mixed[index] = true;
-            t.identities[index] = e.rendererId;
-            t.incarnations[index] = e.incarnation;
+            t.identities[index] = rendererId;
+            t.incarnations[index] = incarnation;
             t.previous[index] = 255;
         }
         byte previous = t.previous[index];
@@ -101,10 +102,10 @@ internal sealed partial class VisibilityEngine
                 index = index,
                 before = previous,
                 after = value,
-                rendererId = e.rendererId,
-                incarnation = e.incarnation,
-                version = e.version,
-                testedVersion = e.dynamic && _retained.entryVersions != null && (!_retained.coverageRecorded || _retained.versionSnapshotValid) ? _retained.entryVersions[index] : 0
+                rendererId = rendererId,
+                incarnation = incarnation,
+                version = Registry.Version(index),
+                testedVersion = Registry.IsDynamic(index) && _retained.entryVersions != null && (!_retained.coverageRecorded || _retained.versionSnapshotValid) ? _retained.entryVersions[index] : 0
             };
         else
             t.dropped++;
@@ -140,21 +141,21 @@ internal sealed partial class VisibilityEngine
         using (var writer = new StreamWriter(Path.Combine(directory, "renderers.csv")))
         {
             writer.WriteLine("index,flips,kind,pcOwned,name,path,shader,mesh,active,enabled,forceOff,shadowMode,matrixChanged,centerX,centerY,centerZ,extentX,extentY,extentZ,dynamic,version,loot,interactive,window,rendererId,identityChangedDuringTrace,incarnation");
-            foreach (int i in Enumerable.Range(0, _entries.Count).Where(i => t.flips[i] > 0).OrderByDescending(i => t.flips[i]))
+            foreach (int i in Enumerable.Range(0, Registry.Count).Where(i => t.flips[i] > 0).OrderByDescending(i => t.flips[i]))
             {
-                var e = _entries[i];
-                var r = e.renderer;
-                if (e.retired || r == null)
+                var r = Registry.Renderer(i);
+                if (Registry.IsRetired(i) || r == null)
                     continue;
                 var path = new List<string>();
                 for (var p = r.transform; p != null; p = p.parent)
                     path.Add(p.name);
                 path.Reverse();
-                writer.WriteLine(string.Join(",", i, t.flips[i], e.kind, e.pc ? 1 : 0, Csv(r.name), Csv(string.Join("/", path)),
+                var box = Boxes.Get(i);
+                writer.WriteLine(string.Join(",", i, t.flips[i], Registry.Kind(i), Registry.IsPc(i) ? 1 : 0, Csv(r.name), Csv(string.Join("/", path)),
                     Csv(string.Join(";", r.sharedMaterials.Select(m => m == null || m.shader == null ? "null" : m.shader.name))),
                     Csv(r.GetComponent<MeshFilter>()?.sharedMesh?.name), r.gameObject.activeInHierarchy ? 1 : 0, r.enabled ? 1 : 0, r.forceRenderingOff ? 1 : 0, r.shadowCastingMode,
-                    e.matrix != r.localToWorldMatrix ? 1 : 0, R(_boxes[i].center.x), R(_boxes[i].center.y), R(_boxes[i].center.z), R(_boxes[i].extent.x), R(_boxes[i].extent.y), R(_boxes[i].extent.z),
-                    e.dynamic ? 1 : 0, e.version, e.loot != null ? 1 : 0, e.interactive != null ? 1 : 0, e.window != null ? 1 : 0, e.rendererId, t.mixed[i] ? 1 : 0, e.incarnation));
+                    Registry.Matrix(i) != r.localToWorldMatrix ? 1 : 0, R(box.center.x), R(box.center.y), R(box.center.z), R(box.extent.x), R(box.extent.y), R(box.extent.z),
+                    Registry.IsDynamic(i) ? 1 : 0, Registry.Version(i), Registry.Loot(i) != null ? 1 : 0, Registry.Interactive(i) != null ? 1 : 0, Registry.Window(i) != null ? 1 : 0, Registry.RendererId(i), t.mixed[i] ? 1 : 0, Registry.Incarnation(i)));
             }
         }
         string summary = $"frames={t.frames.Count} uniqueFlippers={t.flips.Count(x => x > 0)} stateFlips={t.flips.Sum()} recorded={t.count} dropped={t.dropped} identityChangedSlots={t.mixed.Count(x => x)} directory={directory}";

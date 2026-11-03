@@ -19,6 +19,7 @@
 //   maxWallSeconds=<s>                      default 1200
 //   override.<setting name>=<value>   a PluginSettings entry name (a Plugin ConfigEntry field on the aac2d6a baseline), e.g. override.NearZoneDistance=0 (restored on finish; installed config is never saved)
 // One bounded arm per invocation, never another raid. No extra Camera.Render. Output: @@OUT@@/measurement/<label>/.
+// Engine layouts: renderer/kind/proxy/retired/rawBounds are read from VisibilityEngine.Entry on the aac2d6a baseline and from EngineCore.Registry (RendererRegistry.Renderer/Kind/IsProxy/IsRetired/RawBounds) on later builds.
 @@FIXTURE_KIT@@
 const string root="@@OUT@@/measurement";
 const string argsPath=root+"/motion-sweep.args";
@@ -158,6 +159,13 @@ Func<T> FieldReader<T>(FieldInfo field,object owner){
     var access=System.Linq.Expressions.Expression.Field(field.IsStatic?null:System.Linq.Expressions.Expression.Constant(owner,field.DeclaringType),field);
     return System.Linq.Expressions.Expression.Lambda<Func<T>>(System.Linq.Expressions.Expression.Convert(access,typeof(T))).Compile();
 }
+// The aac2d6a engine keeps the hide/restore transition counters as fields; later builds forward them from RendererSuppression as get-only properties.
+Func<long> CounterReader(Type owningType,string name,object owner){
+    var counterField=owningType.GetField(name,flags);
+    if(counterField!=null)return FieldReader<long>(counterField,owner);
+    var counterGetter=owningType.GetProperty(name,flags)?.GetGetMethod(true)??throw new MissingMemberException(owningType.FullName,name);
+    return (Func<long>)Delegate.CreateDelegate(typeof(Func<long>),owner,counterGetter);
+}
 var api=KitPluginApi(assembly);var type=plugin.GetType();
 var benchmark=KitApiGet<Func<object,object>>(api,"benchmark")(plugin);
 if(benchmark==null)throw new InvalidOperationException("Actual Plugin Awake incomplete");
@@ -167,14 +175,21 @@ if(benchmarkActive()||readMetrics()!=null)throw new InvalidOperationException("B
 var setMode=KitApiGet<Func<object,Action<int>>>(api,"setMode")(plugin);
 var readMode=KitApiGet<Func<object,Func<int>>>(api,"readMode")(plugin);
 var engineType=KitApiGet<Type>(api,"engineType");var readEngine=KitApiGet<Func<object,Func<object>>>(api,"readEngine")(plugin);
-var entryType=engineType.GetNestedType("Entry",flags);if(entryType==null)throw new MissingMemberException("VisibilityEngine.Entry absent");
+// aac2d6a keeps per-slot state on a nested Entry and the engine's _entries list; builds after WP2.7 have neither (null here), their slot count is the registry's Count.
+var entryType=engineType.GetNestedType("Entry",flags);
 Func<object,T> EntryReader<T>(string fieldName){
     var field=entryType.GetField(fieldName,flags);if(field==null)throw new MissingFieldException("Entry."+fieldName+" absent in this build");
     var param=System.Linq.Expressions.Expression.Parameter(typeof(object),"entry");
     return System.Linq.Expressions.Expression.Lambda<Func<object,T>>(System.Linq.Expressions.Expression.Convert(System.Linq.Expressions.Expression.Field(System.Linq.Expressions.Expression.Convert(param,entryType),field),typeof(T)),param).Compile();
 }
-var entryRenderer=EntryReader<MeshRenderer>("renderer");var entryKind=EntryReader<int>("kind");var entryProxy=EntryReader<bool>("proxy");
-var entryDisabledHide=EntryReader<bool>("disabledHide");var entryRetired=EntryReader<bool>("retired");var entryBounds=EntryReader<Bounds>("rawBounds");
+// aac2d6a keeps the slot identity (renderer/kind/proxy/retired/rawBounds) on Entry; later builds moved it to EngineCore.Registry, bound per engine instance at arm time (slot* readers).
+bool entryLayout=entryType?.GetField("renderer",flags)!=null;
+Func<object,MeshRenderer> entryRenderer=null;Func<object,int> entryKind=null;Func<object,bool> entryProxy=null,entryRetired=null;Func<object,Bounds> entryBounds=null;
+if(entryLayout){entryRenderer=EntryReader<MeshRenderer>("renderer");entryKind=EntryReader<int>("kind");entryProxy=EntryReader<bool>("proxy");entryRetired=EntryReader<bool>("retired");entryBounds=EntryReader<Bounds>("rawBounds");}
+// aac2d6a keeps disabledHide on Entry; later builds keep it in the engine's SuppressionLedger, bound per engine instance at arm time (slotDisabledHide).
+Func<object,bool> entryDisabledHide=entryType?.GetField("disabledHide",flags)!=null?EntryReader<bool>("disabledHide"):null;
+Func<int,bool> slotDisabledHide=null;
+Func<int,MeshRenderer> slotRenderer=null;Func<int,int> slotKind=null;Func<int,bool> slotProxy=null,slotRetired=null;Func<int,Bounds> slotBounds=null;
 var config=type.BaseType.GetProperty("Config",flags).GetValue(plugin,null);var saveProperty=config.GetType().GetProperty("SaveOnConfigSet");
 if((bool)saveProperty.GetValue(config,null))throw new InvalidOperationException("Loader Config.SaveOnConfigSet must already be false");
 var readSave=System.Linq.Expressions.Expression.Lambda<Func<bool>>(System.Linq.Expressions.Expression.Property(System.Linq.Expressions.Expression.Constant(config),saveProperty)).Compile();
@@ -234,7 +249,7 @@ foreach(var setting in configFields)metadata.AppendLine("installedPolicy."+setti
 // ---- per-frame state -----------------------------------------------------------------------------------------------------------
 var state=new Dictionary<string,object>{{"active",true},{"status","arming"},{"owner","MotionSweep"},{"label",label},{"classification","editor-real-map-no-bots-motion-sweep"},{"directory",directory},{"metadataPath",metadataPath},{"error",""},{"reason",""}};
 var priorCapture=AppDomain.CurrentDomain.GetData("FuckThisCulling.MeasurementCapture");
-object expectedEngine=null;List<int> ownedList=null;System.Collections.IList entryList=null;
+object expectedEngine=null;Func<int> ownedCountNow=null;Func<int,int> ownedAtNow=null;System.Collections.IList entryList=null;Func<int> slotCountNow=null;
 Func<bool> engineInvalid=null,gateOff=null,opticLiveNow=null;Func<bool>[] policyGuards=null;Func<int> readAge=null;Func<long> readHides=null,readRestores=null,readSubmitted=null,readAccepted=null,readRejected=null;Func<string> readRejection=null;Func<Camera> readOpticCamera=null;
 int phase=0,poseFrames=0,lastPoseFrame=-1,lastPostFrame=-1,firstPoseFrame=-1,scriptStartPose=-1,scriptFrame=-1,currentSegment=-1,segmentFrame=0,settleStartPose=-1,rows=0;bool settled=false;
 long warmupStart=0,endQpc=0,originQpc=0;double frequency=System.Diagnostics.Stopwatch.Frequency;
@@ -271,7 +286,7 @@ void CloseEpisode(int index,int row,int kind){
     int latF=kind==0?row-startRow:-1;double latM=kind==0?cumMs[row]-cumMs[startRow]:-1;
     if(kind==0){episodesRevealedTotal++;if(rowMeasured[startRow])latencyFrames.Add(latF);}else if(kind==1)episodesResolvedTotal++;else if(kind==2)episodesIdentityTotal++;else episodesStoppedTotal++;
     int flagsBits=epFlags[index];
-    episodesSb.Append(episodeSerial++).Append(',').Append(index).Append(',').Append(r==null?0:r.GetInstanceID()).Append(',').Append(CsvText(r==null?"destroyed":r.name)).Append(',').Append(r==null?-1:entryKind(entryList[index])).Append(',').Append((flagsBits&32)!=0?1:0).Append(',')
+    episodesSb.Append(episodeSerial++).Append(',').Append(index).Append(',').Append(r==null?0:r.GetInstanceID()).Append(',').Append(CsvText(r==null?"destroyed":r.name)).Append(',').Append(r==null?-1:slotKind(index)).Append(',').Append((flagsBits&32)!=0?1:0).Append(',')
         .Append(startRow).Append(',').Append(rowFrames[startRow]).Append(',').Append(rowScriptFrames[startRow]).Append(',').Append(epSegment[index]<0?"warmup":segNames[order[epSegment[index]]]).Append(',').Append(rowMeasured[startRow]?1:0).Append(',')
         .Append(row).Append(',').Append(rowFrames[Math.Min(row,rowFrames.Count-1)]).Append(',').Append(kindNames[kind]).Append(',').Append(latF).Append(',').Append(latM<0?"-1":number(latM)).Append(',').Append(epVisible[index]).Append(',').Append(row-startRow).Append(',')
         .Append((flagsBits&64)!=0?"hide-created":"became-visible").Append(',').Append(Math.Max(0,startRow-ownedSince[index])).Append(',').Append(number(epDistance[index])).Append(',').Append((flagsBits&1)!=0?1:0).Append(',').Append((flagsBits&2)!=0?1:0).Append(',').Append((flagsBits&4)!=0?1:0).Append(',').Append((flagsBits&8)!=0?1:0).Append(',')
@@ -358,7 +373,7 @@ pre=cam=>{
             if(poseFrames>=maxRows){request("row safety cap");return;}
             commandedYaw=float.NaN;
             if(phase==0){
-                int ownedNow=ownedList.Count;ownedHistory.Enqueue(ownedNow);while(ownedHistory.Count>settleStableFrames)ownedHistory.Dequeue();
+                int ownedNow=ownedCountNow();ownedHistory.Enqueue(ownedNow);while(ownedHistory.Count>settleStableFrames)ownedHistory.Dequeue();
                 bool ready=false;
                 if(poseFrames>=warmupFrames){
                     if(settleStartPose<0)settleStartPose=poseFrames;
@@ -395,13 +410,13 @@ post=cam=>{
         if(rows>=maxRows){request("row safety cap");return;}
         lastPostFrame=Time.frameCount;int row=rows;bool measured=phase==1;double frameMsNow=Time.unscaledDeltaTime*1000.0;
         cumMs.Add((row==0?0.0:cumMs[row-1])+frameMsNow);rowFrames.Add(Time.frameCount);rowScriptFrames.Add(measured?scriptFrame:-1);rowMeasured.Add(measured);
-        Ensure(entryList.Count+1);
+        Ensure(slotCountNow()+1);
         int stampId=row+1;int newHides=0,reveals=0,newEpisodes=0,closedRevealed=0,closedResolved=0,age=readAge();
-        // Ownership diff over the engine's owned list.
-        int ownedCount=ownedList.Count;
+        // Ownership diff over the engine's owned slots.
+        int ownedCount=ownedCountNow();
         for(int k=0;k<ownedCount;k++){
-            int index=ownedList[k];if(index>=capacity)Ensure(index+1);
-            stamp[index]=stampId;var rend=entryRenderer(entryList[index]);
+            int index=ownedAtNow(k);if(index>=capacity)Ensure(index+1);
+            stamp[index]=stampId;var rend=slotRenderer(index);
             if(ownedSince[index]<0||!ReferenceEquals(trackedRenderer[index],rend)){
                 if(ownedSince[index]>=0&&epStart[index]>=0){CloseEpisode(index,row,2);openEpisodes.Remove(index);}
                 ownedSince[index]=row;trackedRenderer[index]=rend;newHides++;
@@ -413,7 +428,7 @@ post=cam=>{
             reveals++;ownedSince[index]=-1;
             if(epStart[index]>=0){CloseEpisode(index,row,0);openEpisodes.Remove(index);closedRevealed++;}
         }
-        previousOwned.Clear();for(int k=0;k<ownedCount;k++)previousOwned.Add(ownedList[k]);
+        previousOwned.Clear();for(int k=0;k<ownedCount;k++)previousOwned.Add(ownedAtNow(k));
         totalHides+=newHides;totalReveals+=reveals;
         // Truth: hidden renderers visible by line of sight.
         int aimingNow=-1;try{var fcNow=player.HandsController as EFT.Player.FirearmController;aimingNow=fcNow==null?-1:(fcNow.IsAiming?1:0);}catch{}
@@ -428,9 +443,9 @@ post=cam=>{
             if(opticOn){GeometryUtility.CalculateFrustumPlanes(opticCam.nonJitteredProjectionMatrix*opticCam.worldToCameraMatrix,opticPlanes);opticPosition=opticCam.transform.position;}
             int candidateCount=0;
             for(int k=0;k<ownedCount;k++){
-                int index=ownedList[k];var entryObject=entryList[index];
-                var rend=trackedRenderer[index];if(rend==null||entryRetired(entryObject)||entryProxy(entryObject))continue;
-                var box=entryBounds(entryObject);if(box.size.sqrMagnitude<=0f)continue;
+                int index=ownedAtNow(k);
+                var rend=trackedRenderer[index];if(rend==null||slotRetired(index)||slotProxy(index))continue;
+                var box=slotBounds(index);if(box.size.sqrMagnitude<=0f)continue;
                 float distance=float.MaxValue;
                 if(GeometryUtility.TestPlanesAABB(fpsPlanes,box)){float d=(box.ClosestPoint(fpsPosition)-fpsPosition).magnitude;if(d<=oracleMaxDistance)distance=d;}
                 if(opticOn&&GeometryUtility.TestPlanesAABB(opticPlanes,box)){float d=(box.ClosestPoint(opticPosition)-opticPosition).magnitude;if(d<=oracleMaxDistance&&d<distance)distance=d;}
@@ -441,7 +456,7 @@ post=cam=>{
             if(candidateCount>1)Array.Sort(candKey,candIndex,0,candidateCount);
             evaluated=Math.Min(candidateCount,maxCandidates);if(candidateCount>evaluated)candidateOverflowFrames++;
             for(int k=0;k<evaluated;k++){
-                int index=candIndex[k];var entryObject=entryList[index];var box=entryBounds(entryObject);
+                int index=candIndex[k];var box=slotBounds(index);
                 int clearFps=0,clearOptic=0;bool visFps=false,visOptic=false;
                 if(GeometryUtility.TestPlanesAABB(fpsPlanes,box)&&(box.ClosestPoint(fpsPosition)-fpsPosition).magnitude<=oracleMaxDistance){clearFps=countClear(fpsPosition,box,pointCap);visFps=clearFps>=minClearPoints;}
                 if(!visFps&&opticOn&&GeometryUtility.TestPlanesAABB(opticPlanes,box)&&(box.ClosestPoint(opticPosition)-opticPosition).magnitude<=oracleMaxDistance){clearOptic=countClear(opticPosition,box,pointCap);visOptic=clearOptic>=minClearPoints;}
@@ -451,7 +466,7 @@ post=cam=>{
                 if(epStart[index]<0){
                     epStart[index]=row;epLastVis[index]=row;epVisible[index]=1;epClear[index]=clearMax;epAgeStart[index]=age;epAgeMax[index]=age;epSegment[index]=measured?currentSegment:-1;epDistance[index]=candKey[k];
                     epRotRate[index]=haveLastCamera?Quaternion.Angle(lastCameraRotation,camera.transform.rotation):0f;
-                    epFlags[index]=(visFps?1:0)|(visOptic?2:0)|(opticOn?4:0)|(aimingNow==1?8:0)|(entryDisabledHide(entryObject)?32:0)|(row-ownedSince[index]<=1?64:0);
+                    epFlags[index]=(visFps?1:0)|(visOptic?2:0)|(opticOn?4:0)|(aimingNow==1?8:0)|(slotDisabledHide(index)?32:0)|(row-ownedSince[index]<=1?64:0);
                     openEpisodes.Add(index);newEpisodes++;
                 }else{epLastVis[index]=row;epVisible[index]++;if(clearMax>epClear[index])epClear[index]=clearMax;}
             }
@@ -494,7 +509,7 @@ tick=()=>{
         if(EditorApplication.isPaused){request("external pause");return;}
     }catch(Exception ex){failure=ex.ToString();request("control error");}
 };
-state["statusReader"]=new Func<string>(()=>"status="+state["status"]+" active="+state["active"]+" label="+label+" phase="+phase+" mode="+(plugin==null?-1:readMode())+" rows="+rows+" poseFrames="+poseFrames+" settled="+settled+" scriptFrame="+scriptFrame+"/"+totalFrames+" segment="+(currentSegment<0?"none":segNames[order[currentSegment]])+" owned="+(ownedList==null?-1:ownedList.Count)+" openEpisodes="+openEpisodes.Count+" episodes="+episodeSerial+" revealed="+episodesRevealedTotal+" missedRendererFrames="+totalMissedFrames+" reason="+state["reason"]+" error="+state["error"]+" directory="+directory);
+state["statusReader"]=new Func<string>(()=>"status="+state["status"]+" active="+state["active"]+" label="+label+" phase="+phase+" mode="+(plugin==null?-1:readMode())+" rows="+rows+" poseFrames="+poseFrames+" settled="+settled+" scriptFrame="+scriptFrame+"/"+totalFrames+" segment="+(currentSegment<0?"none":segNames[order[currentSegment]])+" owned="+(ownedCountNow==null?-1:ownedCountNow())+" openEpisodes="+openEpisodes.Count+" episodes="+episodeSerial+" revealed="+episodesRevealedTotal+" missedRendererFrames="+totalMissedFrames+" reason="+state["reason"]+" error="+state["error"]+" directory="+directory);
 state["requestStop"]=new Action(()=>{stopRequested=true;});state["restore"]=restore;state["preCull"]=pre;state["postRender"]=post;state["editorTick"]=tick;
 AppDomain.CurrentDomain.SetData("FuckThisCulling.MeasurementMotionSweep",state);
 // Compatibility exclusion lease: capture runner, disposal and capture status readers must also see this control.
@@ -510,14 +525,45 @@ try{
     var gate=KitApiGet<Func<object,object>>(api,"readGate")(plugin);
     gateOff=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),gate,gate.GetType().GetProperty("IsOff",flags).GetGetMethod(true));
     if(engineInvalid()||!gateOff())throw new InvalidOperationException("Mode D did not establish the actual geometry gate");
-    ownedList=(List<int>)engineType.GetField("_owned",flags).GetValue(expectedEngine);entryList=(System.Collections.IList)engineType.GetField("_entries",flags).GetValue(expectedEngine);
-    if(ownedList==null||entryList==null)throw new MissingFieldException("Engine owned/entries lists absent");
+    entryList=(System.Collections.IList)engineType.GetField("_entries",flags)?.GetValue(expectedEngine);
+    // Owned slots: aac2d6a keeps them in the engine's _owned list; later builds keep them in the SuppressionLedger of the engine's EngineCore (_core.Ledger OwnedCount/OwnedAt).
+    var legacyOwnedField=engineType.GetField("_owned",flags);
+    if(legacyOwnedField!=null)
+    {
+        var legacyOwned=(List<int>)legacyOwnedField.GetValue(expectedEngine);
+        ownedCountNow=()=>legacyOwned.Count;ownedAtNow=ownedPosition=>legacyOwned[ownedPosition];slotDisabledHide=i=>entryDisabledHide(entryList[i]);
+    }
+    else
+    {
+        var ledgerCoreObject=engineType.GetField("_core",flags)?.GetValue(expectedEngine)??throw new MissingFieldException("VisibilityEngine._owned and _core both absent");
+        var ledgerObject=ledgerCoreObject.GetType().GetProperty("Ledger",flags).GetValue(ledgerCoreObject,null);var ledgerType=ledgerObject.GetType();
+        MethodInfo LedgerMethod(string methodName)=>ledgerType.GetMethod(methodName,flags)??throw new MissingMethodException(ledgerType.FullName,methodName);
+        ownedCountNow=(Func<int>)Delegate.CreateDelegate(typeof(Func<int>),ledgerObject,ledgerType.GetProperty("OwnedCount",flags).GetGetMethod(true));
+        ownedAtNow=(Func<int,int>)Delegate.CreateDelegate(typeof(Func<int,int>),ledgerObject,LedgerMethod("OwnedAt"));
+        slotDisabledHide=(Func<int,bool>)Delegate.CreateDelegate(typeof(Func<int,bool>),ledgerObject,LedgerMethod("DisabledHide"));
+    }
+    // Slot identity readers: aac2d6a keeps renderer/kind/proxy/retired/rawBounds on Entry; later builds keep them in the registry of the engine's EngineCore (_core.Registry).
+    if(entryLayout){slotRenderer=i=>entryRenderer(entryList[i]);slotKind=i=>entryKind(entryList[i]);slotProxy=i=>entryProxy(entryList[i]);slotRetired=i=>entryRetired(entryList[i]);slotBounds=i=>entryBounds(entryList[i]);slotCountNow=()=>entryList.Count;}
+    else
+    {
+        var slotCoreObject=engineType.GetField("_core",flags)?.GetValue(expectedEngine)??throw new MissingFieldException("VisibilityEngine._core absent and Entry carries no slot identity");
+        var slotRegistryTarget=slotCoreObject.GetType().GetProperty("Registry",flags).GetValue(slotCoreObject,null);var slotRegistryType=slotRegistryTarget.GetType();
+        MethodInfo RegistryMethod(string methodName)=>slotRegistryType.GetMethod(methodName,flags)??throw new MissingMethodException(slotRegistryType.FullName,methodName);
+        slotRenderer=(Func<int,MeshRenderer>)Delegate.CreateDelegate(typeof(Func<int,MeshRenderer>),slotRegistryTarget,RegistryMethod("Renderer"));
+        var slotKindByte=(Func<int,byte>)Delegate.CreateDelegate(typeof(Func<int,byte>),slotRegistryTarget,RegistryMethod("Kind"));slotKind=i=>slotKindByte(i);
+        slotProxy=(Func<int,bool>)Delegate.CreateDelegate(typeof(Func<int,bool>),slotRegistryTarget,RegistryMethod("IsProxy"));
+        slotRetired=(Func<int,bool>)Delegate.CreateDelegate(typeof(Func<int,bool>),slotRegistryTarget,RegistryMethod("IsRetired"));
+        slotBounds=(Func<int,Bounds>)Delegate.CreateDelegate(typeof(Func<int,Bounds>),slotRegistryTarget,RegistryMethod("RawBounds"));
+        slotCountNow=(Func<int>)Delegate.CreateDelegate(typeof(Func<int>),slotRegistryTarget,slotRegistryType.GetProperty("Count",flags).GetGetMethod(true));
+    }
+    if(ownedCountNow==null||slotCountNow==null)throw new MissingFieldException("Engine owned list/slot count absent");
     readAge=FieldReader<int>(engineType.GetField("ResultAge",flags),expectedEngine);readRejection=FieldReader<string>(engineType.GetField("Rejection",flags),expectedEngine);
-    readHides=FieldReader<long>(engineType.GetField("HideTransitions",flags),expectedEngine);readRestores=FieldReader<long>(engineType.GetField("RestoreTransitions",flags),expectedEngine);
-    readSubmitted=FieldReader<long>(engineType.GetField("Submitted",flags),expectedEngine);readAccepted=FieldReader<long>(engineType.GetField("Accepted",flags),expectedEngine);readRejected=FieldReader<long>(engineType.GetField("Rejected",flags),expectedEngine);
+    readHides=CounterReader(engineType,"HideTransitions",expectedEngine);readRestores=CounterReader(engineType,"RestoreTransitions",expectedEngine);
+    // Accepted/Rejected are engine fields on aac2d6a and forwarders to the ResultConsumer on later builds; CounterReader binds either.
+    readSubmitted=FieldReader<long>(engineType.GetField("Submitted",flags),expectedEngine);readAccepted=CounterReader(engineType,"Accepted",expectedEngine);readRejected=CounterReader(engineType,"Rejected",expectedEngine);
     opticLiveNow=FieldReader<bool>(engineType.GetField("_opticLive",flags),expectedEngine);readOpticCamera=FieldReader<Camera>(engineType.GetField("_opticCamera",flags),expectedEngine);
     lastHides=readHides();lastRestores=readRestores();lastSubmitted=readSubmitted();lastAccepted=readAccepted();lastRejected=readRejected();
-    Ensure(entryList.Count+256);
+    Ensure(slotCountNow()+256);
     var guards=new List<Func<bool>>();
     foreach(var setting in configFields){
         var entry=setting.entry;var valueProperty=setting.type.GetProperty("Value");var current=valueProperty.GetValue(entry,null);
@@ -526,7 +572,7 @@ try{
     }
     policyGuards=guards.ToArray();
     if(!ownershipValid())throw new InvalidOperationException("Arm ownership/policy validation failed");
-    metadata.AppendLine("engine.entries="+entryList.Count).AppendLine("engine.ownedAtArm="+ownedList.Count);
+    metadata.AppendLine("engine.entries="+slotCountNow()).AppendLine("engine.ownedAtArm="+ownedCountNow());
     Camera.onPostRender+=post;EditorApplication.update+=tick;
     originQpc=System.Diagnostics.Stopwatch.GetTimestamp();
     System.IO.File.WriteAllText(metadataPath,metadata.ToString());

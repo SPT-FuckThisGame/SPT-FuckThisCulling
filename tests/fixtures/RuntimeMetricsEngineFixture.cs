@@ -46,7 +46,7 @@ foreach(var a in new[]{baseline,current})
     var debug=a.GetCustomAttributes(typeof(System.Diagnostics.DebuggableAttribute),false).Cast<System.Diagnostics.DebuggableAttribute>().FirstOrDefault();
     Check(debug==null||!debug.IsJITOptimizerDisabled,"timed image is not JIT-optimization-disabled: "+a.FullName);
 }
-var measurement=current.GetType("FuckThisCulling.Diagnostics.RuntimeMeasurement",true);var metrics=current.GetType("FuckThisCulling.Diagnostics.RuntimeMetrics",true);var currentEngine=current.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
+var measurement=current.GetType("FuckThisCulling.Diagnostics.RuntimeMeasurement",true);var metrics=current.GetType("FuckThisCulling.Diagnostics.RuntimeMetrics",true);
 var active=measurement.GetProperty("Active",statics);Check(active.GetValue(null)==null,"refuse to disturb another capture in this assembly");
 // Also refuse an active capture in another loaded copy (either layout: the kit reads RuntimeMeasurement.Active or the aac2d6a Plugin field); never overwrite another session's static pointer.
 foreach(var a in AppDomain.CurrentDomain.GetAssemblies()){var reader=KitPluginActive(a);if(reader!=null)Check(reader()==null,"no existing capture in loaded "+a.FullName);}
@@ -93,6 +93,18 @@ object Engine(Assembly a,int capacity,int stable)
     KitSet(e,"_boxes",Array.CreateInstance(et.GetNestedType("Box",BindingFlags.NonPublic),capacity));KitSet(e,"_applyQueue",new int[capacity]);KitSet(e,"_slots",Array.CreateInstance(et.GetNestedType("Slot",BindingFlags.NonPublic),3));KitSet(e,"_deltaCache",Activator.CreateInstance(a.GetType(ns+"Engine.VisibilityDeltaCache"),flags,null,new object[]{capacity},null));return e;
 }
 void Release(object e){KitRestoreAll(e);engines.Remove(e);}
+// The installed baseline image predates the registry extraction: its engine keeps registry state on Entry and in _boxes, so that arm reads them directly.
+bool Legacy(object e)=>!ReferenceEquals(e.GetType().Assembly,current);
+int Register(object e,Renderer r)
+{
+    if(!Legacy(e))return KitRegister(e,r);
+    KitCall(e,"AddCandidate",r,r.GetComponent<MeshFilter>(),r.sharedMaterials);return (int)((System.Collections.IDictionary)KitGet(e,"_rendererIndex"))[r];
+}
+int Version(object e,int slot)=>Legacy(e)?(int)KitGet(((System.Collections.IList)KitGet(e,"_entries"))[slot],"version"):KitVersion(e,slot);
+// Ownership: the baseline image keeps the flag on Entry; the current image keeps it in the SuppressionLedger.
+bool OwnedSlot(object e,int slot)=>Legacy(e)?(bool)KitGet(((System.Collections.IList)KitGet(e,"_entries"))[slot],"owned"):KitOwned(e,slot);
+// The background-audit state (cursor, phase time): the baseline image keeps it on the engine, the current image on EngineCore.Audit (CoverageAudit).
+object AuditOf(object e)=>Legacy(e)?e:KitAudit(e);
 var coreEvents=new System.Text.StringBuilder("capture,step,forced,shadowHidden,owned,pending,waiting,desired,hides,restores,stateWrites\n");
 var auditFrames=new System.Text.StringBuilder("round,warmup,order,arm,frame,envelopeMs,auditPhaseMs,visits,cheap,bounds,invalidations,restorations,gc0,gc1,gc2,trace\n");
 var auditSamples=new System.Text.StringBuilder("round,warmup,order,arm,envelopeMs,auditPhaseMs,gc0,gc1,gc2\n");
@@ -111,27 +123,28 @@ try
     string[] offTrace=null;
     for(int enabled=0;enabled<2;enabled++)
     {
-        var e=Engine(current,4,2);KitRegister(e,detail);var entries=(System.Collections.IList)KitGet(e,"_entries");var entry=entries[0];var gate=KitGet(e,"_pc");
+        var e=Engine(current,4,2);KitRegister(e,detail);var gate=KitGet(e,"_pc");
         // Match ShadowPolicyCpuFixture's post-discovery group pattern; no PC worker/static mutation.
         var group=Activator.CreateInstance(gate.GetType().GetNestedType("ShadowLodGroup",BindingFlags.NonPublic),true);((HashSet<Renderer>)KitGet(group,"Details")).Add(detail);((HashSet<Renderer>)KitGet(group,"Shadows")).Add(shadow);((System.Collections.IList)KitGet(gate,"ShadowGroups")).Add(group);KitCall(e,"InitializeShadowLods");
-        var consume=(Action<object,uint[],bool>)Bind(currentEngine.GetMethod("ConsumeData",flags),typeof(Action<object,uint[],bool>));var pump=(Action<object,bool>)Bind(currentEngine.GetMethod("PumpSuppression",flags),typeof(Action<object,bool>));
+        // The consumer owns the packed consume and the suppression pump: bind them per engine (the kit builds the retained sample and context), keeping this fixture's call shape.
+        var (consumeData,pumpData)=KitConsumeFns(e);var consume=(Action<object,uint[],bool>)((_,words,debug)=>consumeData(words,debug));var pump=(Action<object,bool>)((_,debug)=>pumpData(debug));
         var trace=new List<string>();var data=new uint[5];object session=null;int queued=0,cancelled=0,dequeued=0,applied=0,admissions=0;long ageSum=0;
         if(enabled!=0){ownedCapture=start(run+"/core-on.csv",provenance+";scope=core actual consumer/confirmation/queue/shadow",null);session=ownedCapture;}
         void Event(string step)
         {
-            string state=string.Join(",",detail.forceRenderingOff?1:0,(!shadow.enabled||shadow.forceRenderingOff)?1:0,KitOwned(e,0)?1:0,KitPendingCount(e),((List<int>)KitGet(e,"_waiting")).Count,((List<int>)KitGet(e,"_desired")).Count,KitStat(e,"HideTransitions"),KitStat(e,"RestoreTransitions"),KitStat(e,"StateWrites"));trace.Add(step+":"+state);coreEvents.AppendLine(enabled+","+step+","+state);
+            string state=string.Join(",",detail.forceRenderingOff?1:0,(!shadow.enabled||shadow.forceRenderingOff)?1:0,KitOwned(e,0)?1:0,KitPendingCount(e),KitWaitingCount(e),KitDesiredCount(e),KitStat(e,"HideTransitions"),KitStat(e,"RestoreTransitions"),KitStat(e,"StateWrites"));trace.Add(step+":"+state);coreEvents.AppendLine(enabled+","+step+","+state);
         }
         void Packet(uint lane,bool stall)
         {
             // Exhaust only the APPLY budget, not confirmation admissions, to observe a real queued hide.
-            KitSet(e,"_budgetFrame",Time.frameCount);KitSet(e,"_hideAttempts",stall?256:0);KitSet(e,"_confirmationAdmissions",0);data[4]=lane;consume(e,data,false);
+            KitSet(KitScheduler(e),"_budgetFrame",Time.frameCount);KitSet(KitScheduler(e),"_hideAttempts",stall?256:0);KitSet(KitConfirmation(e),"_confirmationAdmissions",0);data[4]=lane;consume(e,data,false);
         }
         Packet(0,false);Event("visible");Check(!detail.forceRenderingOff,"initial visible renderer");
         Packet(1,true);Event("confirmation-one");Check(KitWaiting(e,0)&&!KitAdmitted(e,0)&&!detail.forceRenderingOff,"first sample must wait");
         Packet(1,true);queued++;admissions++;Event("queued-cancel-target");Check(KitPending(e,0)&&!detail.forceRenderingOff,"second sample queues without native write when apply budget exhausted");
         Packet(0,true);cancelled++;Event("cancelled-visible");Check(!KitPending(e,0)&&!KitDesired(e,0)&&!detail.forceRenderingOff,"visible packet cancels queued hide without ownership");
         Packet(1,true);Packet(1,true);queued++;admissions++;Event("queued-apply-target");
-        int queuedFrame=Time.frameCount;const int configuredAge=7;if(session!=null)observe(session,queuedFrame+configuredAge);KitSet(e,"_hideAttempts",0);pump(e,false);dequeued++;applied++;ageSum+=configuredAge;Event("native-hide");
+        int queuedFrame=Time.frameCount;const int configuredAge=7;if(session!=null)observe(session,queuedFrame+configuredAge);KitSet(KitScheduler(e),"_hideAttempts",0);pump(e,false);dequeued++;applied++;ageSum+=configuredAge;Event("native-hide");
         // ObserveFrame supplies deliberately configured age metadata only; Unity does not advance.
         // These 7/3-frame age assertions are not measured latency or a claim about real frame cadence.
         // Fixture gate has no Owned/details membership (detail is only in the shadow group) so the detail keeps forceRenderingOff;
@@ -139,11 +152,11 @@ try
         Check(detail.forceRenderingOff&&detail.enabled&&!shadow.enabled&&!shadow.forceRenderingOff&&KitOwned(e,0),"actual Pump writes detail (forceRenderingOff) and linked shadow (enabled=false) only after confirmation and dequeue");
         // RestoreAll preserves desired proof; Pump itself must count and perform the desired requeue.
         KitRestoreAll(e);Event("restore-all");Check(!detail.forceRenderingOff&&detail.enabled&&shadow.enabled&&!shadow.forceRenderingOff,"restore-all reveals native flags (detail forceRenderingOff cleared, shadow enabled restored)");
-        int desiredBefore=((List<int>)KitGet(e,"_desired")).Count;Check(desiredBefore==1,"desired membership retained for real reapply");
+        int desiredBefore=KitDesiredCount(e);Check(desiredBefore==1,"desired membership retained for real reapply");
         long visits=session==null?0:Total(session,"DesiredRequeueVisits"),passes=session==null?0:Total(session,"DesiredRequeuePasses");
-        if(session!=null)observe(session,queuedFrame+10);KitSet(e,"_hideAttempts",256);pump(e,false);queued++;Event("desired-requeued");Check(KitPending(e,0)&&!detail.forceRenderingOff,"Pump requeues desired proof with no direct QueueHide call");
+        if(session!=null)observe(session,queuedFrame+10);KitSet(KitScheduler(e),"_hideAttempts",256);pump(e,false);queued++;Event("desired-requeued");Check(KitPending(e,0)&&!detail.forceRenderingOff,"Pump requeues desired proof with no direct QueueHide call");
         if(session!=null)Check(Total(session,"DesiredRequeueVisits")-visits==desiredBefore&&Total(session,"DesiredRequeuePasses")-passes==1,"desired requeue counters equal observed list visit/pass");
-        if(session!=null)observe(session,queuedFrame+13);KitSet(e,"_hideAttempts",0);pump(e,false);dequeued++;applied++;ageSum+=3;Event("desired-native-hide");
+        if(session!=null)observe(session,queuedFrame+13);KitSet(KitScheduler(e),"_hideAttempts",0);pump(e,false);dequeued++;applied++;ageSum+=3;Event("desired-native-hide");
         Packet(0,false);Event("visible-restored");Check(!detail.forceRenderingOff&&detail.enabled&&shadow.enabled&&!shadow.forceRenderingOff&&!KitOwned(e,0),"visible packed lane restores detail and shadow immediately");
         Check(KitStat(e,"HideTransitions")==applied&&KitStat(e,"RestoreTransitions")==applied,"native ownership events independently conserve hide/restore");
         if(session!=null)
@@ -153,7 +166,7 @@ try
             Check(Total(session,"QueueAdmissionAgeFrames")==ageSum&&Total(session,"QueueApplicationAgeFrames")==ageSum&&Total(session,"QueueAdmissionAgeSamples")==dequeued&&Total(session,"QueueApplicationAgeSamples")==applied&&Total(session,"QueueAgeUnknown")==0,"configured 7/3 frame ages count at actual Pump admission/application");
             Check(Total(session,"ConfirmationAdmissions")==admissions&&Total(session,"ProofAdmissionAgeSamples")==admissions&&Total(session,"ProofAdmissionAgeFrames")==0&&Total(session,"ProofAdmissionAgeUnknown")==0,"actual confirmations have two paused-Editor zero-frame proofs, not fabricated live-frame latency");
             long transitions=KitStat(e,"HideTransitions")+KitStat(e,"RestoreTransitions");
-            Check(Total(session,"ShadowOwnershipTransitions")==transitions&&Total(session,"ShadowOwnershipFanout")==transitions&&Total(session,"ShadowGroupTransitions")==transitions&&Total(session,"ShadowGroupFanout")==transitions&&Total(session,"ShadowRendererTransitions")==transitions&&Total(session,"ShadowWrites")==transitions&&transitions==KitStat(e,"ShadowLodWrites"),"one actual linked detail/shadow membership conserves ownership/group/renderer/fanout/native-write events");
+            Check(Total(session,"ShadowOwnershipTransitions")==transitions&&Total(session,"ShadowOwnershipFanout")==transitions&&Total(session,"ShadowGroupTransitions")==transitions&&Total(session,"ShadowGroupFanout")==transitions&&Total(session,"ShadowRendererTransitions")==transitions&&Total(session,"ShadowWrites")==transitions&&transitions==Convert.ToInt64(KitGet(KitShadows(e),"ShadowLodWrites")),"one actual linked detail/shadow membership conserves ownership/group/renderer/fanout/native-write events");
             sample(Time.frameCount,3,e,double.NaN);stop(null);ownedCapture=null;
         }
         if(enabled==0)offTrace=trace.ToArray();else Check(offTrace.SequenceEqual(trace),"recorder on/off has identical every-step native flags, queues, proof membership and ownership/write counts");
@@ -164,21 +177,21 @@ try
     var body=world[6].gameObject.AddComponent<Rigidbody>();body.isKinematic=true;body.useGravity=false;world[7].gameObject.AddComponent<Animator>();
     string[] arms={"installed-baseline","current-off","current-on"};
     var auditAssemblies=new[]{baseline,current,current};var refresh=new Action<object>[3];var resetFrame=new Action<object,int>[3];var auditMs=new Func<object,double>[3];
-    for(int arm=0;arm<3;arm++){var et=auditAssemblies[arm].GetType(auditAssemblies[arm].GetName().Name+".Engine.VisibilityEngine",true);refresh[arm]=(Action<object>)Bind(et.GetMethod("RefreshCoverage",flags),typeof(Action<object>));resetFrame[arm]=IntSetter(et,"_coverageFrame");auditMs[arm]=DoubleGetter(et,"_coverageAuditMs");}
+    for(int arm=0;arm<3;arm++){var et=auditAssemblies[arm].GetType(auditAssemblies[arm].GetName().Name+".Engine.VisibilityEngine",true);refresh[arm]=(Action<object>)Bind(et.GetMethod("RefreshCoverage",flags),typeof(Action<object>));resetFrame[arm]=IntSetter(et,"_coverageFrame");auditMs[arm]=DoubleGetter(arm==0?et:auditAssemblies[arm].GetType(auditAssemblies[arm].GetName().Name+".Engine.CoverageAudit",true),"_coverageAuditMs");}
     // Untimed scope controls use actual eligibility/native pending validation, never counter injection.
     {
         var inactive=Cube("scoped inactive");var accepted=Cube("scoped accepted");var e=Engine(current,4,1);
         foreach(var r in new[]{world[6],world[7],inactive,accepted})KitRegister(e,r);
-        inactive.gameObject.SetActive(false);var entries=(System.Collections.IList)KitGet(e,"_entries");
-        Check(ReferenceEquals(KitGet(entries[0],"body"),body)&&ReferenceEquals(KitGet(entries[1],"animator"),world[7].GetComponent<Animator>())&&!inactive.gameObject.activeInHierarchy,"scoped reasons derive from real Rigidbody/Animator/inactive native fixture objects");
+        inactive.gameObject.SetActive(false);
+        Check(ReferenceEquals(KitCall(KitRegistry(e),"Body",0),body)&&ReferenceEquals(KitCall(KitRegistry(e),"Animator",1),world[7].GetComponent<Animator>())&&!inactive.gameObject.activeInHierarchy,"scoped reasons derive from real Rigidbody/Animator/inactive native fixture objects");
         string[] scopedNames=Enum.GetNames(counterType).Where(n=>n.StartsWith("BackgroundAudit",StringComparison.Ordinal)).ToArray();
         long ExpectedScoped(string name)=>name=="BackgroundAuditEligibilityCoverage"||name=="BackgroundAuditCoverageUnknownDriver"?2:name=="BackgroundAuditEligibilityInactive"||name=="BackgroundAuditEligibilityAccepted"?1:0;
         ownedCapture=start(run+"/audit-scoped-controls.csv",provenance+";scope=real outside eligibility/pending controls then background-only batches;untimed",null);var session=ownedCapture;
         void OutsideEligibility()
         {
-            for(int i=0;i<4;i++)Check((bool)KitCall(e,"EligibleNow",entries[i])==(i==3),"real outside eligibility reflects native object "+i);
+            for(int i=0;i<4;i++)Check((bool)KitCall(KitLifecycle(e),"EligibleNow",i)==(i==3),"real outside eligibility reflects native object "+i);
         }
-        OutsideEligibility();Check(!(bool)KitCall(e,"ValidatePendingGeometry",0),"real outside pending validation rejects unknown Rigidbody");
+        OutsideEligibility();Check(!(bool)KitCall(KitLifecycle(e),"ValidatePendingGeometry",0),"real outside pending validation rejects unknown Rigidbody");
         Check(Total(session,"CoverageUnknownDriver")==3&&Total(session,"EligibilityCoverage")==3&&Total(session,"EligibilityInactive")==1&&Total(session,"EligibilityAccepted")==1&&Total(session,"AuditIneligible")==1,"outside native eligibility and pending work advance only ordinary global reasons");
         foreach(string name in scopedNames)Check(Total(session,name)==0,"outside calls excluded before any background audit: "+name);
         for(int batch=1;batch<=2;batch++)
@@ -202,11 +215,14 @@ try
         {
             int arm=(round+order)%3;string label=arms[arm];var a=auditAssemblies[arm];
             for(int i=0;i<count;i++){world[i].enabled=true;world[i].forceRenderingOff=false;world[i].transform.position=positions[i];world[i].ResetBounds();world[i].ResetLocalBounds();}
-            var e=Engine(a,count,1);for(int i=0;i<count;i++)KitRegister(e,world[i]);
-            var entries=(System.Collections.IList)KitGet(e,"_entries");var boxes=(Array)KitGet(e,"_boxes");var versions=new int[count];for(int i=0;i<count;i++)versions[i]=KitVersion(e,i);
-            Check((uint)KitGet(boxes.GetValue(6),"valid")==0&&(uint)KitGet(boxes.GetValue(7),"valid")==0,"unknown Rigidbody and Animator are natively ineligible before packet admission");
+            var e=Engine(a,count,1);for(int i=0;i<count;i++)Register(e,world[i]);
+            var legacyBoxes=Legacy(e)?(Array)KitGet(e,"_boxes"):null;var queryBoxes=Legacy(e)?null:KitBoxes(e);var versions=new int[count];for(int i=0;i<count;i++)versions[i]=Version(e,i);
+            uint BoxValid(int slot)=>legacyBoxes!=null?(uint)KitGet(legacyBoxes.GetValue(slot),"valid"):(uint)KitCall(queryBoxes,"Valid",slot);
+            Check(BoxValid(6)==0&&BoxValid(7)==0,"unknown Rigidbody and Animator are natively ineligible before packet admission");
             var packet=new uint[4+(count+3)/4];packet[4]=1u|1u<<8;
-            var consume=(Action<object,uint[],bool>)Bind(e.GetType().GetMethod("ConsumeData",flags),typeof(Action<object,uint[],bool>));consume(e,packet,false);
+            // The baseline image's engine still carries ConsumeData; the current image's consumer takes it through the kit.
+            if(Legacy(e)){var consume=(Action<object,uint[],bool>)Bind(e.GetType().GetMethod("ConsumeData",flags),typeof(Action<object,uint[],bool>));consume(e,packet,false);}
+            else KitConsume(e,packet,false);
             Check(world[0].forceRenderingOff&&world[1].forceRenderingOff&&!world[6].forceRenderingOff&&!world[7].forceRenderingOff,"actual packed consumer sets two active proofs and keeps unknown drivers drawn");
             // Clear cold bookkeeping-only reapply before recording. No direct ownership or metric injection.
             var expectedOwned=new bool[count];expectedOwned[0]=expectedOwned[1]=true;var dirty=new bool[count];var expectedValid=Enumerable.Repeat(1u,count).ToArray();expectedValid[6]=expectedValid[7]=0;
@@ -232,12 +248,12 @@ try
                 resetFrame[arm](e,-1);refresh[arm](e);
                 double elapsed=(System.Diagnostics.Stopwatch.GetTimestamp()-started)*(1000.0/System.Diagnostics.Stopwatch.Frequency);
                 gc0=GC.CollectionCount(0)-gc0;gc1=GC.CollectionCount(1)-gc1;gc2=GC.CollectionCount(2)-gc2;
-                double phase=auditMs[arm](e);envelopeSum+=elapsed;phaseSum+=phase;gcSum0+=gc0;gcSum1+=gc1;gcSum2+=gc2;
+                double phase=auditMs[arm](AuditOf(e));envelopeSum+=elapsed;phaseSum+=phase;gcSum0+=gc0;gcSum1+=gc1;gcSum2+=gc2;
                 Check(!(bool)KitGet(e,"_invalid")&&(int)KitGet(e,"CoverageAuditChecks")==budget,label+" fixed visit count; nonbinding ceiling must not truncate");
                 Check((int)KitGet(e,"CoverageAuditCheapChecks")==cheap&&(int)KitGet(e,"CoverageAuditBoundsReads")==budget-cheap,label+" native cheap/bounds visit oracle");
                 Check((long)KitGet(e,"CoverageInvalidations")==invalidations&&(long)KitGet(e,"CoverageRestorations")==restorations,label+" actual invalidation/restoration outcomes");
-                for(int i=0;i<count;i++)Check(KitVersion(e,i)==versions[i]&&KitOwned(e,i)==expectedOwned[i]&&world[i].forceRenderingOff==expectedOwned[i]&&(uint)KitGet(boxes.GetValue(i),"valid")==expectedValid[i],label+" exact renderer/version/validity oracle at "+frame+"/"+i);
-                string state=string.Join(";",invalidations,restorations,KitGet(e,"_refreshCursor"),KitStat(e,"StateWrites"),KitStat(e,"HideTransitions"),KitStat(e,"RestoreTransitions"),string.Join("",Enumerable.Range(0,8).Select(i=>world[i].forceRenderingOff?"1":"0")));trace.Add(state);
+                for(int i=0;i<count;i++)Check(Version(e,i)==versions[i]&&OwnedSlot(e,i)==expectedOwned[i]&&world[i].forceRenderingOff==expectedOwned[i]&&BoxValid(i)==expectedValid[i],label+" exact renderer/version/validity oracle at "+frame+"/"+i);
+                string state=string.Join(";",invalidations,restorations,KitGet(AuditOf(e),"_refreshCursor"),KitStat(e,"StateWrites"),KitStat(e,"HideTransitions"),KitStat(e,"RestoreTransitions"),string.Join("",Enumerable.Range(0,8).Select(i=>world[i].forceRenderingOff?"1":"0")));trace.Add(state);
                 auditFrames.AppendLine(string.Join(",",round,round<warmupRounds?1:0,order,label,frame,N(elapsed),N(phase),budget,cheap,budget-cheap,invalidations,restorations,gc0,gc1,gc2,state));
             }
             Check(invalidations==4&&restorations==1&&world[1].forceRenderingOff,"out-of-proof move/custom bounds/disable/re-enable rebuild; within-proof move retains native ownership");

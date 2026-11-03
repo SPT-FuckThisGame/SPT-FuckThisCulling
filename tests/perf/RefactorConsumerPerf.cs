@@ -1,6 +1,6 @@
 // CPU consumer microbenchmark (refactor plan 4.3): the same ConsumeData path on the frozen baseline DLL and the current DLL.
-// 20,000 owned lanes, a deterministic 5% of lanes (40 clusters x 25 lanes) change state per consume, 2,000 timed consumes per run,
-// 9 runs alternating baseline/current order. Synthetic packed visibility through the GPU word-mask path; no rendering, no native writes.
+// 20,000 owned lanes, a deterministic 5% of lanes (40 clusters x 25 lanes) change state per consume, 2,000 timed consumes per run (40 contiguous batches of 50,
+// one Stopwatch pair per batch, per-consume time = batch ticks / 50; packets are prepared untimed), 9 runs alternating baseline/current order. Synthetic packed visibility through the GPU word-mask path; no rendering, no native writes.
 // Run: pwsh ./scripts/Invoke-Bridge.ps1 -Snippet tests/perf/RefactorConsumerPerf.cs -Baseline artifacts/baseline/aac2d6a/FuckThisCulling.dll
 // Result line 1: REFACTOR_CONSUMER_PERF ratio=<current/baseline median> baselineMedianUs=<..> currentMedianUs=<..> gc0Delta=<..> monoGrowth=<..> result=<PASS|FAIL>
 // PASS iff ratio <= 1.05, the current runs' GC.CollectionCount(0) never changes inside a timed loop and Profiler.GetMonoUsedSizeLong()
@@ -9,7 +9,7 @@
 if(EditorApplication.isPlaying||!EditorApplication.isPaused)throw new Exception("Refactor consumer perf requires already-paused Edit mode.");
 @@FIXTURE_KIT@@
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
-const int lanes=20000,consumes=2000,warmupConsumes=64,runs=9,clusters=40,clusterLength=25,clusterSpan=lanes/clusters; // clusters*clusterLength = 1000 lanes = 5%
+const int lanes=20000,consumes=2000,batchSize=50,batches=consumes/batchSize,warmupConsumes=64,runs=9,clusters=40,clusterLength=25,clusterSpan=lanes/clusters; // clusters*clusterLength = 1000 lanes = 5%
 const double limit=1.05,budgetSeconds=125;
 var invariant=System.Globalization.CultureInfo.InvariantCulture;
 var wall=System.Diagnostics.Stopwatch.StartNew();
@@ -88,24 +88,27 @@ Action<int> IntSetter(object owner,string field)
 }
 // ---- END FROZEN ------------------------------------------------------------------------------------------------------------------
 
-// Current world: the kit builds settings, host and engine; the lanes and packet layout use today's names (update with the refactor).
+// Current world: the kit builds settings, host and engine (its EngineCore registry opened and sealed at 20,000 slots); every lane is registered through the registry API
+// (KitInjectEntry places a renderer-less candidate of kind lane%3 with a valid query box) and the ledger records it as owned, matching the baseline's lanes. The timed loop reads nothing through the kit.
 (object engine,Action<uint[],bool> consume,Action<int> begin,Action resetChain,Func<long[]> probe) BuildCurrent(Assembly asm,(string name,object value)[] pins)
 {
     var settings=KitSettings(asm,pins);
     var engine=KitEngine(asm,lanes,settings,KitHost(asm,null,"D"),null);
-    var ownedList=(System.Collections.IList)KitGet(engine,"_owned");var suppressed=new int[3];
+    // No engine method owns 20,000 renderers without proof traffic, so the lanes are seeded through the ledger writer private to RendererSuppression (methods resolved once).
+    var writer=KitLedgerWriter(engine);var writerType=writer.GetType();
+    var setOwned=writerType.GetMethod("SetOwned",KitAll)??throw new MissingMethodException(writerType.FullName,"SetOwned");var addOwned=writerType.GetMethod("AddOwned",KitAll)??throw new MissingMethodException(writerType.FullName,"AddOwned");var incrementSuppressed=writerType.GetMethod("IncrementSuppressed",KitAll)??throw new MissingMethodException(writerType.FullName,"IncrementSuppressed");
     for(int lane=0;lane<lanes;lane++)
     {
         int slotIndex=KitInjectEntry(engine,null,lane%3);
         if(slotIndex!=lane)throw new Exception("Refactor consumer perf: unexpected slot "+slotIndex+" for lane "+lane);
-        var e=KitEntry(engine,slotIndex);KitSet(e,"owned",true);KitSet(e,"ownedIndex",lane);ownedList.Add(lane);suppressed[lane%3]++;
+        setOwned.Invoke(writer,new object[]{slotIndex,true});addOwned.Invoke(writer,new object[]{slotIndex});incrementSuppressed.Invoke(writer,new object[]{lane%3});
     }
-    KitSet(engine,"Suppressed",suppressed);
     var slot=KitNew(engine,"Slot");KitSet(slot,"queryProjection",Matrix4x4.identity);KitSet(engine,"_retained",slot);
     int compactWords=4+(lanes+3)/4,maskWords=(compactWords-4+31)/32;
-    KitSet(engine,"_compactWords",compactWords);KitSet(engine,"_dirtyMaskWords",maskWords);KitSet(engine,"_words",compactWords+1+maskWords);KitSet(engine,"_lastDecodedToken",-1);KitSet(engine,"_admissionToken",-1);
-    var consumeData=(Action<uint[],bool>)Delegate.CreateDelegate(typeof(Action<uint[],bool>),engine,engine.GetType().GetMethod("ConsumeData",BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic));
-    var setToken=IntSetter(slot,"token");var setBudget=IntSetter(engine,"_budgetFrame");var setLastDecoded=IntSetter(engine,"_lastDecodedToken");
+    KitSet(engine,"_compactWords",compactWords);KitSet(engine,"_dirtyMaskWords",maskWords);KitSet(engine,"_words",compactWords+1+maskWords);KitSet(KitConsumer(engine),"_lastDecodedToken",-1);KitSet(KitConfirmation(engine),"_admissionToken",-1);
+    // The consumer's ConsumeData, compiled once (no reflection or allocation per call): it copies the retained slot's sample and the engine-root context on every call, as the engine does.
+    var consumeData=KitConsumeFns(engine).consume;
+    var setToken=IntSetter(slot,"token");var setBudget=IntSetter(KitScheduler(engine),"_budgetFrame");var setLastDecoded=IntSetter(KitConsumer(engine),"_lastDecodedToken");
     return (engine,consumeData,token=>{setToken(token);setBudget(-1);},()=>setLastDecoded(-1),()=>new[]{KitStat(engine,"ChangedRenderers"),KitStat(engine,"ScanPath"),KitStat(engine,"StateWrites"),(long)KitOwnedCount(engine)});
 }
 
@@ -128,34 +131,45 @@ void Advance(uint[] data,int step)
         }
     }
 }
-long Step(Action<uint[],bool> consume,Action<int> begin,uint[] data,int[] counter,int step)
+// Prepares one consume's packet outside the timer: advances the working state, chains the previous token, and (for a batch) snapshots it into its own
+// packet array so a batch of consumes can be timed back to back. Returns the token begin() must install for that consume.
+int Prepare(uint[] data,int[] counter,int step,uint[] packet)
 {
     Advance(data,step);
     data[compact]=(uint)counter[0]; // the previous token: the chain the engine verifies before it trusts the mask
-    counter[0]++;begin(counter[0]);
-    long start=System.Diagnostics.Stopwatch.GetTimestamp();
-    consume(data,false);
-    return System.Diagnostics.Stopwatch.GetTimestamp()-start;
+    counter[0]++;
+    if(!ReferenceEquals(packet,data))Array.Copy(data,packet,words);
+    return counter[0];
 }
-// Returns {median us, mean us, gc0 delta, mono growth bytes} of one run. Setup, packet preparation, sorting and result formatting sit outside the GC window.
-double[] RunOnce(Action<uint[],bool> consume,Action<int> begin,Action resetChain,uint[] data,long[] ticks,int[] counter)
+// Returns {median us, mean us, gc0 delta, mono growth bytes} of one run; times are per consume (contiguous batch of batchSize consumes: ticks / batchSize).
+// Setup, packet preparation, sorting and result formatting sit outside the timer; preparation is allocation-free and sits inside the GC window.
+double[] RunOnce(Action<uint[],bool> consume,Action<int> begin,Action resetChain,uint[] data,uint[][] packets,int[] tokens,long[] ticks,int[] counter)
 {
     for(int w=4;w<compact;w++)data[w]=0x01010101u;
     Array.Clear(data,compact,masks+1);
     resetChain(); // the first consume of every run is a full resync, identical for both worlds
-    for(int step=0;step<warmupConsumes;step++)Step(consume,begin,data,counter,step);
+    for(int step=0;step<warmupConsumes;step++){begin(Prepare(data,counter,step,data));consume(data,false);}
     GC.Collect();GC.WaitForPendingFinalizers();GC.Collect();
     int gc0Before=GC.CollectionCount(0);long monoBefore=UnityEngine.Profiling.Profiler.GetMonoUsedSizeLong();
     long total=0;
-    for(int i=0;i<consumes;i++){long elapsed=Step(consume,begin,data,counter,warmupConsumes+i);ticks[i]=elapsed;total+=elapsed;}
+    for(int batch=0;batch<batches;batch++)
+    {
+        for(int k=0;k<batchSize;k++)tokens[k]=Prepare(data,counter,warmupConsumes+batch*batchSize+k,packets[k]);
+        long start=System.Diagnostics.Stopwatch.GetTimestamp();
+        for(int k=0;k<batchSize;k++){begin(tokens[k]);consume(packets[k],false);}
+        long elapsed=System.Diagnostics.Stopwatch.GetTimestamp()-start;
+        ticks[batch]=elapsed;total+=elapsed;
+    }
     int gc0Delta=GC.CollectionCount(0)-gc0Before;long monoGrowth=UnityEngine.Profiling.Profiler.GetMonoUsedSizeLong()-monoBefore;
     Array.Sort(ticks);
-    return new double[]{(ticks[consumes/2-1]+ticks[consumes/2])*.5*ticksToMicroseconds,(double)total/consumes*ticksToMicroseconds,gc0Delta,monoGrowth};
+    return new double[]{(ticks[batches/2-1]+ticks[batches/2])*.5/batchSize*ticksToMicroseconds,(double)total/consumes*ticksToMicroseconds,gc0Delta,monoGrowth};
 }
 
 var baseline=BuildBaseline(baselineAssembly,overrides);var current=BuildCurrent(currentAssembly,overrides);
 if(baseline.engine.GetType().Assembly!=baselineAssembly||KitGet(baseline.engine,"_host").GetType().Assembly!=baselineAssembly||current.engine.GetType().Assembly!=currentAssembly||KitGet(current.engine,"_host").GetType().Assembly!=currentAssembly)throw new Exception("Refactor consumer perf: assembly isolation");
-var baselineData=new uint[words];var currentData=new uint[words];var baselineTicks=new long[consumes];var currentTicks=new long[consumes];var baselineCounter=new int[1];var currentCounter=new int[1];
+var baselineData=new uint[words];var currentData=new uint[words];var baselineTicks=new long[batches];var currentTicks=new long[batches];var baselineCounter=new int[1];var currentCounter=new int[1];
+var baselinePackets=new uint[batchSize][];var currentPackets=new uint[batchSize][];for(int k=0;k<batchSize;k++){baselinePackets[k]=new uint[words];currentPackets[k]=new uint[words];}
+var baselineTokens=new int[batchSize];var currentTokens=new int[batchSize];
 var baselineMedians=new List<double>();var currentMedians=new List<double>();var baselineMeans=new List<double>();var currentMeans=new List<double>();
 var detail=new List<string>();long baselineGc0=0,currentGc0=0,baselineMono=long.MinValue,currentMono=long.MinValue;long[] baselineProbe=null,currentProbe=null;
 double loopStart=wall.Elapsed.TotalSeconds;
@@ -164,8 +178,8 @@ for(int run=0;run<runs;run++)
     bool baselineFirst=run%2==0;double[] baselineRun=null,currentRun=null;
     for(int turn=0;turn<2;turn++)
     {
-        if((turn==0)==baselineFirst)baselineRun=RunOnce(baseline.consume,baseline.begin,baseline.resetChain,baselineData,baselineTicks,baselineCounter);
-        else currentRun=RunOnce(current.consume,current.begin,current.resetChain,currentData,currentTicks,currentCounter);
+        if((turn==0)==baselineFirst)baselineRun=RunOnce(baseline.consume,baseline.begin,baseline.resetChain,baselineData,baselinePackets,baselineTokens,baselineTicks,baselineCounter);
+        else currentRun=RunOnce(current.consume,current.begin,current.resetChain,currentData,currentPackets,currentTokens,currentTicks,currentCounter);
     }
     if(run==0)
     {
@@ -190,6 +204,6 @@ var result="REFACTOR_CONSUMER_PERF ratio="+Number(ratio,"F4")+" baselineMedianUs
     +"\nlanes="+lanes+" changedLanesPerConsume="+(clusters*clusterLength)+" consumes="+consumes+" runs="+runs+" warmupConsumes="+warmupConsumes+" limit="+Number(limit,"F2")+" changedRenderers="+currentProbe[0]+" scanPath="+currentProbe[1]+" identical="+(identical?1:0)+" baseline="+baselineSha.Substring(0,8)+" current="+currentSha.Substring(0,8)
     +"\n"+string.Join("\n",detail)
     +"\nmedianOfMeansRatio="+Number(meanRatio,"F4")+" baselineGc0Delta="+baselineGc0+" baselineMonoGrowth="+baselineMono+" seconds="+Number(wall.Elapsed.TotalSeconds,"F1")
-    +"\nratio is the median over "+runs+" per-run medians (per-consume time, current/baseline); gc0Delta sums and monoGrowth maxes over the current runs only. identical=1 validates the harness only and is not equivalence or performance evidence. Editor CPU microbenchmark on synthetic packed data: no frame-time or client-performance claim.";
+    +"\nratio is the median over "+runs+" per-run medians (per-consume time = contiguous batch ticks / "+batchSize+", current/baseline; one sample per "+batchSize+" consumes, "+batches+" samples per run); gc0Delta sums and monoGrowth maxes over the current runs only. identical=1 validates the harness only and is not equivalence or performance evidence. Editor CPU microbenchmark on synthetic packed data: no frame-time or client-performance claim.";
 System.IO.File.WriteAllText("@@OUT@@/refactor-consumer-perf.txt",result);
 return result;

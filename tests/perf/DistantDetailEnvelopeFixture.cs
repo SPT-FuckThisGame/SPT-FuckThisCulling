@@ -18,7 +18,7 @@ try
     bundle=AssetBundle.LoadFromFile("@@ASSETS@@/fuckthisculling");Check(bundle!=null,"bundle load");
     var shader=bundle.LoadAsset<ComputeShader>("Assets/Editor/FuckThisCullingBuild/Visibility.compute");Check(shader!=null&&shader.HasKernel("TestCompact"),"new packaged compute");
     var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
-    var boxType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine",true).GetNestedType("Box",BindingFlags.NonPublic);Check(System.Runtime.InteropServices.Marshal.SizeOf(boxType)==32,"Box ABI32");
+    var boxType=assembly.GetType("FuckThisCulling.Engine.QueryBoxes",true).GetNestedType("Box",BindingFlags.NonPublic);Check(System.Runtime.InteropServices.Marshal.SizeOf(boxType)==32,"Box ABI32");
     var centerField=boxType.GetField("center",BindingFlags.Instance|BindingFlags.NonPublic);var extentField=boxType.GetField("extent",BindingFlags.Instance|BindingFlags.NonPublic);var validField=boxType.GetField("valid",BindingFlags.Instance|BindingFlags.NonPublic);var tagField=boxType.GetField("tag",BindingFlags.Instance|BindingFlags.NonPublic);
     var boxes=Array.CreateInstance(boxType,count);
     for(int i=0;i<count;i++)

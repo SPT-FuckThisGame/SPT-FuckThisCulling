@@ -16,42 +16,50 @@ object Engine(int capacity)
     var settings=KitSettings(a,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("KeepShadows",false),("CoverJitterCycle",false),("StableQueries",1),("BoundsScale",1.05f),("BoundsPadding",.75f),("StaticBoundsPadding",-1f),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f),("OrientedBounds",false),("DepthBiasMaxMetres",0f),("PreservedShadowMinDiameter",0f));
     KitSet(modPaths,"_pluginDir","@@OUT@@/coverage-trace-fixture");
     var created=KitEngine(a,capacity,settings,KitHost(a,null,"D"),null);
-    // An uninitialized engine would carry 0 here, not the inherited default.
-    KitSet(created,"_staticBoxPadding",-1f);return created;
+    return created;
+}
+// The registry record behind a slot: this fixture sets kind/dynamic directly, as it formerly did on the engine entry.
+object Rec(object engine,int slot)=>((System.Collections.IList)KitGet(KitRegistry(engine),"_records"))[slot];
+// Takes the box-policy capture through QueryBoxes.Capture with every value at its uncaptured default except the three the box policy reads.
+void Capture(object engine,float scale,float padding,float staticPadding)
+{
+    var capture=KitStatic(a.GetType("FuckThisCulling.Engine.QueryBoxes+CoverageCapture",true),"Uncaptured");
+    KitSet(capture,"BoxScale",scale);KitSet(capture,"BoxPadding",padding);KitSet(capture,"StaticBoxPadding",staticPadding);
+    var boxes=KitBoxes(engine);KitApiInvoke(boxes.GetType().GetMethod("Capture",BindingFlags.Instance|BindingFlags.NonPublic),boxes,new object[]{capture});
 }
 RenderTexture full=null,scaled=null;
 try
 {
     var engine=Engine(4);var cfg=KitSettingsOf(engine);var go=Cube("HiZ detail raw bounds fixture");var r=go.GetComponent<MeshRenderer>();
-    KitAddCandidate(engine,r);var e=KitEntry(engine,0);
-    KitSet(engine,"_boxScale",1.05f);KitSet(engine,"_boxPadding",.75f);KitSet(engine,"_boxSettingsCaptured",true);
+    KitAddCandidate(engine,r);var e=Rec(engine,0);
+    Capture(engine,1.05f,.75f,-1f);
     var rawExtent=r.bounds.extents;var inheritedExtent=rawExtent*1.05f+Vector3.one*.75f;
-    Check((float)KitGet(engine,"_staticBoxPadding")==-1f,"uninitialized fixture explicitly restores the inherited static padding default");
+    Check((float)KitGet(KitBoxes(engine),"Coverage.StaticBoxPadding")==-1f,"uninitialized fixture explicitly restores the inherited static padding default");
     foreach(bool dynamic in new[]{false,true})foreach(byte kind in new byte[]{0,1,2})
     {
-        KitSet(e,"dynamic",dynamic);KitSet(e,"kind",kind);var box=KitCall(engine,"MakeBox",e,r.bounds);
+        KitSet(e,"dynamic",dynamic);KitSet(e,"kind",kind);var box=KitCall(KitLifecycle(engine),"MakeBox",0,r.bounds);
         Check((uint)KitGet(box,"tag")==kind,"default padding leaves the "+(dynamic?"dynamic":"static")+" kind "+kind+" tag identical");
         Check(SameExtent((Vector3)KitGet(box,"extent"),inheritedExtent),"default padding leaves the "+(dynamic?"dynamic":"static")+" kind "+kind+" extent bits identical");
     }
     // Late registration forces dynamic=true; select a static mesh explicitly for override assertions.
-    KitSet(e,"dynamic",false);KitSet(e,"kind",(byte)0);var aBox=KitCall(engine,"MakeBox",e,r.bounds);
-    KitSet(cfg,"BoundsScale._typedValue",2f);KitSet(cfg,"BoundsPadding._typedValue",10f);KitSet(cfg,"StaticBoundsPadding._typedValue",.25f);var bBox=KitCall(engine,"MakeBox",e,r.bounds);
+    KitSet(e,"dynamic",false);KitSet(e,"kind",(byte)0);var aBox=KitCall(KitLifecycle(engine),"MakeBox",0,r.bounds);
+    KitSet(cfg,"BoundsScale._typedValue",2f);KitSet(cfg,"BoundsPadding._typedValue",10f);KitSet(cfg,"StaticBoundsPadding._typedValue",.25f);var bBox=KitCall(KitLifecycle(engine),"MakeBox",0,r.bounds);
     Check(SameExtent((Vector3)KitGet(aBox,"extent"),(Vector3)KitGet(bBox,"extent"))&&(uint)KitGet(aBox,"tag")==(uint)KitGet(bBox,"tag"),"config edits cannot enable an override or change cached inherited tag/extents");
     var reconstructed=((Vector3)KitGet(bBox,"extent")-Vector3.one*.75f)/1.05f;
     Check((reconstructed-rawExtent).sqrMagnitude<1e-10f,"raw AABB recovered from cached inherited padding without native refresh");
     foreach(float padding in new[]{0f,.125f})
     {
-        KitSet(cfg,"StaticBoundsPadding._typedValue",padding);KitSet(engine,"_staticBoxPadding",padding);
+        KitSet(cfg,"StaticBoundsPadding._typedValue",padding);Capture(engine,1.05f,.75f,padding);
         foreach(bool dynamic in new[]{false,true})foreach(byte kind in new byte[]{0,1,2})
         {
-            KitSet(e,"dynamic",dynamic);KitSet(e,"kind",kind);var before=KitCall(engine,"MakeBox",e,r.bounds);
+            KitSet(e,"dynamic",dynamic);KitSet(e,"kind",kind);var before=KitCall(KitLifecycle(engine),"MakeBox",0,r.bounds);
             bool useStatic=!dynamic&&(kind==0||kind==2);float appliedPadding=useStatic?padding:.75f;
             uint expectedTag=(uint)kind|(useStatic?512u:0u);
             Check((uint)KitGet(before,"tag")==expectedTag,"override bit512 is exclusive to static meshes and panes; dynamic="+dynamic+" kind="+kind+" padding="+padding);
             Check(SameExtent((Vector3)KitGet(before,"extent"),rawExtent*1.05f+Vector3.one*appliedPadding),"static override selected only for meshes/panes; trees and all dynamic kinds retain .75 padding");
             reconstructed=((Vector3)KitGet(before,"extent")-Vector3.one*appliedPadding)/1.05f;
             Check((reconstructed-rawExtent).sqrMagnitude<1e-10f,"raw extents reconstruct with selected padding; dynamic="+dynamic+" kind="+kind+" padding="+padding);
-            KitSet(cfg,"StaticBoundsPadding._typedValue",-1f);var after=KitCall(engine,"MakeBox",e,r.bounds);
+            KitSet(cfg,"StaticBoundsPadding._typedValue",-1f);var after=KitCall(KitLifecycle(engine),"MakeBox",0,r.bounds);
             Check((uint)KitGet(after,"tag")==expectedTag&&SameExtent((Vector3)KitGet(before,"extent"),(Vector3)KitGet(after,"extent")),"config edits cannot change the captured static setting, tag or extent bits");
             KitSet(cfg,"StaticBoundsPadding._typedValue",padding);
         }

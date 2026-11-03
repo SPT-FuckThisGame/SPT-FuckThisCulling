@@ -14,6 +14,10 @@ object Engine(int capacity)
     var settings=KitSettings(a,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("KeepShadows",false),("CoverJitterCycle",false),("StableQueries",1),("BoundsScale",1.05f),("BoundsPadding",.75f),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("MaxUnownedDynamicRefreshesPerFrame",128),("MaxDynamicAuditMilliseconds",2f),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f),("StaticBoundsPadding",-1f),("OrientedBounds",false),("DepthBiasMaxMetres",0f),("PreservedShadowMinDiameter",0f));
     return KitEngine(a,capacity,settings,KitHost(a,null,"D"),null);
 }
+// The registry record owns the owner components now; swap one member of its Owners value (a readonly struct) in place of the former entry field write.
+void SetOwner(object e,int slot,string owner,object value){var record=((System.Collections.IList)KitGet(KitRegistry(e),"_records"))[slot];var owners=KitGet(record,"owners");KitSet(owners,owner,value);KitSet(record,"owners",owners);}
+// Coverage policy of the slot's current registry facts (SlotLifecycle.CoverageEligible takes the facts, not the slot).
+bool CoverageEligible(object e,int slot)=>(bool)KitCall(KitLifecycle(e),"CoverageEligible",KitCall(KitRegistry(e),"CoverageFacts",slot));
 try
 {
     var template=GameObject.CreatePrimitive(PrimitiveType.Cube);objects.Add(template);
@@ -25,32 +29,34 @@ try
         var filter=go.AddComponent<MeshFilter>();filter.sharedMesh=mesh;var renderer=go.AddComponent<MeshRenderer>();renderer.sharedMaterial=material;
         KitAddCandidate(engine,renderer);
     }
-    var entries=(System.Collections.IList)KitGet(engine,"_entries");var owned=(List<int>)KitGet(engine,"_owned");
+    // No engine method claims 10507 renderers without proof traffic, so the fixture seeds the ledger through RendererSuppression's private writer, resolved once.
+    var writer=KitLedgerWriter(engine);var writerType=writer.GetType();
+    var captureBaseline=writerType.GetMethod("CaptureBaseline",KitAll);var setAppliedShadow=writerType.GetMethod("SetAppliedShadow",KitAll);
+    var setOwned=writerType.GetMethod("SetOwned",KitAll);var addOwned=writerType.GetMethod("AddOwned",KitAll);var incrementSuppressed=writerType.GetMethod("IncrementSuppressed",KitAll);
     for(int i=0;i<count;i++)
     {
-        var e=entries[i];var r=(MeshRenderer)KitGet(e,"renderer");KitSet(e,"oldShadow",r.shadowCastingMode);KitSet(e,"appliedShadow",r.shadowCastingMode);
-        KitSet(e,"owned",true);KitSet(e,"ownedIndex",i);r.forceRenderingOff=true;owned.Add(i);
+        var r=KitRenderer(engine,i);captureBaseline.Invoke(writer,new object[]{i,r.shadowCastingMode});setAppliedShadow.Invoke(writer,new object[]{i,r.shadowCastingMode});
+        setOwned.Invoke(writer,new object[]{i,true});r.forceRenderingOff=true;addOwned.Invoke(writer,new object[]{i});incrementSuppressed.Invoke(writer,new object[]{0});
     }
-    ((int[])KitGet(engine,"Suppressed"))[0]=count;
     KitCall(engine,"RefreshCoverage");int first=(int)KitGet(engine,"CoverageAuditChecks");
     Check(first>0&&first<=128,"10507 held entries have bounded audit count");
     KitCall(engine,"RefreshCoverage");
     Check((int)KitGet(engine,"CoverageAuditChecks")==first,"repeated callbacks share frame budget; no pre-render sweep");
-    Check(owned.Count==count,"unchanged ownership remains held");
-    int before=(int)KitGet(entries[count-1],"version");objects[count].transform.position+=Vector3.one*10;
+    Check(KitOwnedCount(engine)==count,"unchanged ownership remains held");
+    int before=KitVersion(engine,count-1);objects[count].transform.position+=Vector3.one*10;
     KitCall(engine,"BeforeOwnerMutation",objects[count].transform,false);
-    Check(!(bool)KitGet(entries[count-1],"owned"),"lifecycle hook restores outside audit slice immediately");
-    Check((int)KitGet(entries[count-1],"version")>before,"lifecycle hook invalidates pending/inflight proof");
+    Check(!KitOwned(engine,count-1),"lifecycle hook restores outside audit slice immediately");
+    Check(KitVersion(engine,count-1)>before,"lifecycle hook invalidates pending/inflight proof");
     // Force the cursor to the last entry to check the bounded fallback for an
     // unknown transform write, including while the visibility snapshot is held.
-    var last=entries[count-2];int lastVersion=(int)KitGet(last,"version");objects[count-1].transform.position+=Vector3.one*10;
-    KitSet(engine,"_refreshCursor",count-2);KitSet(engine,"_coverageFrame",-1);KitSet(engine,"Frozen",true);KitCall(engine,"RefreshCoverage");
-    Check(!(bool)KitGet(last,"owned")&&(int)KitGet(last,"version")>lastVersion,"bounded fallback releases unhooked motion while frozen");
+    int lastVersion=KitVersion(engine,count-2);objects[count-1].transform.position+=Vector3.one*10;
+    KitSet(KitAudit(engine),"_refreshCursor",count-2);KitSet(engine,"_coverageFrame",-1);KitSet(engine,"Frozen",true);KitCall(engine,"RefreshCoverage");
+    Check(!KitOwned(engine,count-2)&&KitVersion(engine,count-2)>lastVersion,"bounded fallback releases unhooked motion while frozen");
     KitSet(engine,"Frozen",false);KitSet(settings,"MaxDynamicAuditMilliseconds._typedValue",.15f);
-    var rigid=objects[1].AddComponent<Rigidbody>();rigid.isKinematic=true;KitSet(entries[0],"body",rigid);
-    Check(!(bool)KitCall(engine,"CoverageEligible",entries[0]),"unhooked physics driver stays visible");KitSet(entries[0],"body",null);
-    var animator=objects[1].AddComponent<Animator>();KitSet(entries[0],"animator",animator);
-    Check(!(bool)KitCall(engine,"CoverageEligible",entries[0]),"unhooked animation driver stays visible");KitSet(entries[0],"animator",null);
+    var rigid=objects[1].AddComponent<Rigidbody>();rigid.isKinematic=true;SetOwner(engine,0,"Body",rigid);
+    Check(!CoverageEligible(engine,0),"unhooked physics driver stays visible");SetOwner(engine,0,"Body",null);
+    var animator=objects[1].AddComponent<Animator>();SetOwner(engine,0,"Animator",animator);
+    Check(!CoverageEligible(engine,0),"unhooked animation driver stays visible");SetOwner(engine,0,"Animator",null);
     long invalidationsBeforeMeasure=(long)KitGet(engine,"CoverageInvalidations");
     var timings=new List<double>();int maxChecks=0;
     // Resolved once so the timing excludes the kit's per-call method scan.
@@ -66,11 +72,11 @@ try
     Check((long)KitGet(engine,"CoverageInvalidations")==invalidationsBeforeMeasure,"stationary passes do not invalidate geometry");
     var lootRoot=new GameObject("HiZ settled-loot hook owner");objects.Add(lootRoot);lootRoot.SetActive(false);
     var loot=lootRoot.AddComponent<EFT.Interactive.LootItem>();
-    for(int i=0;i<count;i++){KitSet(entries[i],"loot",loot);KitCall(engine,"SyncCoverageAudit",i);}
+    for(int i=0;i<count;i++){SetOwner(engine,i,"Loot",loot);KitCall(KitLifecycle(engine),"SyncCoverageAudit",i);}
     Check((int)KitGet(engine,"AuditedDynamicCount")==0,"10507 settled loot entries have no periodic audit membership");
     KitSet(engine,"_coverageFrame",-1);KitCall(engine,"RefreshCoverage");
     Check((int)KitGet(engine,"CoverageAuditChecks")==0,"settled loot causes zero periodic geometry checks");
-    KitSet(entries[0],"loot",null);KitCall(engine,"SyncCoverageAudit",0);
+    SetOwner(engine,0,"Loot",null);KitCall(KitLifecycle(engine),"SyncCoverageAudit",0);
     Check((int)KitGet(engine,"AuditedDynamicCount")==1,"unknown owner re-enters bounded fallback");
     KitRetire(engine,0);Check((int)KitGet(engine,"AuditedDynamicCount")==0,"retirement removes audit membership");
     timings.Sort();string result="BOUNDED_COVERAGE_PASS checks="+checks+" dynamic="+count+" maxAudits="+maxChecks+" combinedCullRenderMeanMs="+timings.Average()+" p50="+timings[timings.Count/2]+" max="+timings.Last();

@@ -13,6 +13,8 @@
     <Compile Include="../../src/FuckThisCulling/Engine/Changes/VisibilityDeltaCache.cs" Link="VisibilityDeltaCache.cs" />
     <Compile Include="../../src/FuckThisCulling/Engine/Changes/VisibilityDeltaCache.GpuChangeScan.cs" Link="VisibilityDeltaCache.GpuChangeScan.cs" />
     <Compile Include="../../src/FuckThisCulling/Engine/Changes/VisibilityDeltaCache.TinyHoleCache.cs" Link="VisibilityDeltaCache.TinyHoleCache.cs" />
+    <Compile Include="../../src/FuckThisCulling/Engine/Slots/DenseSlotSet.cs" Link="DenseSlotSet.cs" />
+    <Compile Include="../../src/FuckThisCulling/Engine/Slots/SlotFifo.cs" Link="SlotFifo.cs" />
     <Compile Include="../../src/FuckThisCulling/Engine/VisibleReason.cs" Link="VisibleReason.cs" />
     <Compile Include="../../src/FuckThisCulling/Diagnostics/StepCostHistogram.cs" Link="StepCostHistogram.cs" />
     <Compile Include="../analysis/NativeProfile/ProfileAggregation.cs" Link="ProfileAggregation.cs" />

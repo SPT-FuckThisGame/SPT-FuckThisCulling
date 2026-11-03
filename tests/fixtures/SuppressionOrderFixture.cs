@@ -8,8 +8,8 @@ const BindingFlags statics=BindingFlags.Static|BindingFlags.Public|BindingFlags.
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
 var et=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine",true);var gt=assembly.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate",true);
-var entryType=et.GetNestedType("Entry",BindingFlags.NonPublic);
-var shadowStateType=et.GetNestedType("ShadowLodState",BindingFlags.NonPublic);var shadowGroupType=et.GetNestedType("ShadowGroupState",BindingFlags.NonPublic);
+var lodType=assembly.GetType("FuckThisCulling.Engine.DisabledLodController",true);
+var shadowStateType=assembly.GetType("FuckThisCulling.Engine.ShadowLodState",true);var shadowGroupType=assembly.GetType("FuckThisCulling.Engine.ShadowGroupState",true);
 var traceType=assembly.GetType("FuckThisCulling.Diagnostics.NativeWriteTrace",true);
 var attach=traceType.GetMethod("Attach",statics)??throw new MissingMethodException("NativeWriteTrace.Attach");
 var detach=traceType.GetMethod("Detach",statics)??throw new MissingMethodException("NativeWriteTrace.Detach");
@@ -49,41 +49,44 @@ object Engine(int capacity=64)
     var engine=KitEngine(assembly,capacity,settings,KitHost(assembly,null,"D"),null);engines.Add(engine);return engine;
 }
 int[] RegisterAll(object engine,MeshRenderer[] members)=>members.Select(renderer=>KitRegister(engine,renderer)).ToArray();
-void EnsureDictionary(object engine,string name){if(KitGet(engine,name)==null){var field=et.GetField(name,flags);field.SetValue(engine,Activator.CreateInstance(field.FieldType));}}
+void EnsureDictionary(object owner,string name){if(KitGet(owner,name)==null){var field=owner.GetType().GetField(name,flags);field.SetValue(owner,Activator.CreateInstance(field.FieldType));}}
 object LinkSiblingShadow(object engine,LODGroup group,MeshRenderer proxy,int[] indices,out object shadowState)
 {
-    // Inject only completed topology; Hide/Restore/SetShadowGroupSuppressed drive the production ownership and proxy writes.
-    foreach(string n in new[]{"_shadowRendererGroups","_siblingShadowProxies","_siblingShadowGroups"})EnsureDictionary(engine,n);
+    // Inject only completed topology; Hide/Restore/SetGroupSuppressed drive the production ownership and proxy writes. The topology (per-slot groups, renderer-group map,
+    // sibling proxies and groups) belongs to the ShadowProxyController; the disabled-LOD controller learns the state through IndexShadowState, as the finalize step does.
+    var shadowsOf=KitShadows(engine);
+    foreach(string n in new[]{"_rendererGroups","_siblingProxies","_siblingGroups"})EnsureDictionary(shadowsOf,n);
     shadowState=Activator.CreateInstance(shadowStateType,true);
     KitSet(shadowState,"renderer",proxy);KitSet(shadowState,"sibling",true);KitSet(shadowState,"drawGroups",1);
     var shadows=Array.CreateInstance(shadowStateType,1);shadows.SetValue(shadowState,0);
     var shadowGroup=Activator.CreateInstance(shadowGroupType,true);
     KitSet(shadowGroup,"sibling",true);KitSet(shadowGroup,"parent",group.transform);KitSet(shadowGroup,"shadows",shadows);
     KitSet(shadowGroup,"linked",indices.Length);KitSet(shadowGroup,"visible",indices.Length);KitSet(shadowGroup,"preservedSizes",indices.Length);
-    ((System.Collections.IDictionary)KitGet(engine,"_siblingShadowProxies")).Add(proxy,shadowState);
-    ((System.Collections.IDictionary)KitGet(engine,"_siblingShadowGroups")).Add(group.transform,shadowGroup);
+    ((System.Collections.IDictionary)KitGet(shadowsOf,"_siblingProxies")).Add(proxy,shadowState);
+    ((System.Collections.IDictionary)KitGet(shadowsOf,"_siblingGroups")).Add(group.transform,shadowGroup);
     foreach(int index in indices)
     {
-        var entry=KitEntry(engine,index);var groups=(System.Collections.IList)Activator.CreateInstance(entryType.GetField("shadowGroups",flags).FieldType);
-        groups.Add(shadowGroup);KitSet(entry,"shadowGroups",groups);KitSet(entry,"shadowPreservedSize",true);
-        ((System.Collections.IDictionary)KitGet(engine,"_shadowRendererGroups")).Add(KitGet(entry,"renderer"),groups);
+        var groups=(System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(shadowGroupType));
+        groups.Add(shadowGroup);((Array)KitGet(shadowsOf,"_slotGroups")).SetValue(groups,index);((bool[])KitGet(shadowsOf,"_slotPreserved"))[index]=true;
+        ((System.Collections.IDictionary)KitGet(shadowsOf,"_rendererGroups")).Add(KitRenderer(engine,index),groups);
     }
-    KitSet(engine,"SiblingShadowGroups",1);KitSet(engine,"SiblingShadowProxies",1);return shadowGroup;
+    KitCall(KitDisabledLods(engine),"IndexShadowState",shadowState);
+    KitSet(shadowsOf,"SiblingShadowGroups",1);KitSet(shadowsOf,"SiblingShadowProxies",1);return shadowGroup;
 }
 void HideAll(object engine,int[] indices){foreach(int index in indices)KitHide(engine,index);}
 // The Editor stays paused: invalidate only the production frame stamp, not Time or global state.
-void NextFrame(object engine){KitSet(engine,"_disabledLodBudgetFrame",Time.frameCount-1);}
+void NextFrame(object engine){KitSet(KitDisabledLods(engine),"_budgetFrame",Time.frameCount-1);}
 // The Editor clock cannot be advanced: shift a queued group's dwell start and slot time into the past instead.
-float dwell=(float)KitStatic(et,"DisabledLodDwellSeconds");
+float dwell=(float)KitStatic(lodType,"DwellSeconds");
 void AgeAll(object engine)
 {
-    foreach(var state in ((System.Collections.IDictionary)KitGet(engine,"_lodGroups")).Values)
+    foreach(var state in ((System.Collections.IDictionary)KitGet(KitDisabledLods(engine),"_groups")).Values)
     {
         float since=(float)KitGet(state,"hiddenSince");if(!(bool)KitGet(state,"queued")||since<0f)continue;
         KitSet(state,"hiddenSince",since-dwell-1f);KitSet(state,"queuedAt",(float)KitGet(state,"queuedAt")-dwell-1f);
     }
 }
-void Apply(object engine){AgeAll(engine);KitCall(engine,"ApplyDisabledLods");}
+void Apply(object engine){AgeAll(engine);KitCall(KitConsumer(engine),"ApplyDisabledLods",KitConsumeContext(engine,false));}
 // Engine-owned hides only: every member hidden through production Hide, group disabled through production ApplyDisabledLods.
 (LODGroup group,MeshRenderer[] members,int[] indices) Disabled(object engine,string name)
 {
@@ -99,7 +102,7 @@ void Apply(object engine){AgeAll(engine);KitCall(engine,"ApplyDisabledLods");}
     return (group,members,proxy,indices);
 }
 // PC gate rig: retained/follower state for an engine-registered PC detail, hidden through the production gate writer (ApplyRetainedVisibility),
-// so the engine's gate hooks (PcDetailHidden) fire exactly as in D. No native decode, bake groups, cameras or jobs are involved.
+// so the gate hooks (the tracker's DetailHidden) fire exactly as in D. No native decode, bake groups, cameras or jobs are involved.
 var retainedType=assembly.GetType("FuckThisCulling.PerfectCulling.PcRetainedDetails",true).GetNestedType("RetainedDetail",BindingFlags.NonPublic);var gateFlagsType=gt.GetNestedType("Flags",BindingFlags.NonPublic);var snapshotType=gt.GetNestedType("Snapshot",BindingFlags.NonPublic);
 var gateLayout=Activator.CreateInstance(assembly.GetType("FuckThisCulling.PerfectCulling.PcLayout",true),true);
 var samplerType=((FieldInfo)KitGet(gateLayout,"RecomputeJob")).DeclaringType;var switcherType=((FieldInfo)KitGet(gateLayout,"SwitcherRenderers")).DeclaringType;

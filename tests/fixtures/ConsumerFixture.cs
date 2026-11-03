@@ -11,13 +11,12 @@ int checks=0;void Check(bool okay,string message){checks++;if(!okay)throw new Ex
 var settings=KitSettings(assembly,("KeepShadows",true),("StableQueries",1),("CoverJitterCycle",false),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f));
 var host=KitHost(assembly,null,0);var engine=KitEngine(assembly,3,settings,host,null);
 var stable=KitGet(settings,"StableQueries");var cover=KitGet(settings,"CoverJitterCycle");
-// The kit initializes the full registry; restore the minimal uninitialized state this fixture always ran with.
-KitSet(engine,"_pc",null);KitSet(engine,"_slots",null);KitSet(engine,"_mask",0);KitSet(engine,"_generation",0);KitSet(engine,"_registryReady",false);KitSet(engine,"_eligibleLayerMask",-1);
-var entries=(System.Collections.IList)KitGet(engine,"_entries");
+// The kit initializes the full registry; restore the minimal uninitialized state this fixture always ran with. The consumer and the slot lifecycle hold the gate the engine's _pc used to be, so they go null too (no uncertain follower).
+KitSet(engine,"_pc",null);KitSet(KitConsumer(engine),"_gate",null);KitSet(KitLifecycle(engine),"_gate",null);KitSet(engine,"_slots",null);KitSet(engine,"_mask",0);KitSetGeneration(engine,0);KitSet(KitRegistry(engine),"_open",false);KitSet(KitRegistry(engine),"_eligibleLayerMask",-1);
 var objects=new List<GameObject>();var renderers=new List<MeshRenderer>();
 var cameraObject=new GameObject("FuckThisCulling CPU callback fixture");var other=cameraObject.AddComponent<Camera>();other.enabled=false;
 var data=new uint[5];
-void Consume(uint packed,bool debug=false){data[4]=packed;KitCall(engine,"ConsumeData",data,debug);}
+void Consume(uint packed,bool debug=false){data[4]=packed;KitConsume(engine,data,debug);}
 try
 {
     for(int i=0;i<3;i++)
@@ -35,21 +34,21 @@ try
     Consume(3u|3u<<8|2u<<16);Check(KitOwnedCount(engine)==0,"uncertain restores owned pane");Check(KitInFrustum(engine).SequenceEqual(new[]{0,0,1}),"outside excluded and uncertainty included in frustum count");
     writes=KitStat(engine,"StateWrites");Consume(1u|1u<<8|1u<<16,true);Check(KitStat(engine,"StateWrites")==writes,"debug with no ownership has no writes");Check(KitStat(engine,"ApplyOperations")==0,"debug avoids per-entry restore queue");
     renderers[0].enabled=false;Consume(1);Check(KitAlreadyDisabled(engine)[0]==1,"external disabled counted");Check(!KitOwned(engine,0),"external disabled not acquired");
-    renderers[0].enabled=true;Consume(1);Check(!KitOwned(engine,0),"external observation is throttled");KitSet(entries[0],"nextStatusCheck",0f);Consume(1);Check(KitOwned(engine,0),"bounded observation notices externally re-enabled renderer");
+    renderers[0].enabled=true;Consume(1);Check(!KitOwned(engine,0),"external observation is throttled");KitCall(KitHideQueue(engine),"SetNextStatusCheck",0,0f);Consume(1);Check(KitOwned(engine,0),"bounded observation notices externally re-enabled renderer");
     Consume(1,true);Check(KitOwnedCount(engine)==0&&renderers[0].shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.On,"debug transition restores owned set");Check(KitStat(engine,"ApplyOperations")==1,"debug restoration counted once");
     var watch=System.Diagnostics.Stopwatch.StartNew();KitSet(engine,"_watch",watch);KitSet(engine,"ConsumeMs",.125);System.Threading.Thread.Sleep(25);
     KitCall(engine,"PreCull",other);Check(KitTimingMs(engine,"ConsumeMs")==.125,"unrelated callback cannot contaminate gameplay consume timer");Check(KitStat(engine,"OtherCallbacks")==1&&KitStat(engine,"OtherRestorations")==0,"callback observed without inventing restoration");
     Consume(1);KitCall(engine,"PreCull",other);Check(KitOwnedCount(engine)==0,"other-camera fail-open preserved");Check(KitStat(engine,"OtherRestorations")==1&&KitStat(engine,"OtherRestoredRenderers")==1,"actual other-camera restoration counted");Check(KitTimingMs(engine,"ConsumeMs")==.125,"real other-camera restoration also separately timed");
     Check(KitStat(engine,"HideTransitions")==5&&KitStat(engine,"RestoreTransitions")==5,"lifetime counts track ownership transitions exactly");
-    KitSet(stable,"_typedValue",8);KitCall(engine,"ResetClassification");
+    KitSet(stable,"_typedValue",8);KitCall(KitConfirmation(engine),"ResetClassification");
     for(int i=0;i<7;i++){Consume(1);Check(!KitOwned(engine,0),"confirmation remains visible before eighth sample");}
     Consume(1);Check(KitOwned(engine,0),"eighth successive occluded sample admits");Consume(2);Check(!KitOwned(engine,0),"uncertainty restores immediately after admission");
     for(int cycle=0;cycle<8;cycle++){for(int i=0;i<7;i++)Consume(1);Check(!KitOwned(engine,0),"jitter-sensitive candidate never reaches confirmation");Consume(0);}
-    KitCall(engine,"ResetClassification");var fake=KitNew(engine,"Slot");KitSet(fake,"token",400);KitSet(engine,"_retained",fake);
+    KitCall(KitConfirmation(engine),"ResetClassification");var fake=KitNew(engine,"Slot");KitSet(fake,"token",400);KitSet(engine,"_retained",fake);
     for(int i=0;i<16;i++)Consume(1);Check(KitOccludedSamples(engine,0)==1&&!KitOwned(engine,0),"same retained token cannot advance confirmation");
     for(int token=401;token<=407;token++){KitSet(fake,"token",token);Consume(1);}Check(KitOwned(engine,0),"eight distinct accepted tokens admit");
-    KitRestoreAll(engine);KitSet(engine,"_classificationInvalid",true);KitSet(fake,"token",408);Consume(1);Check(!KitOwned(engine,0)&&KitOccludedSamples(engine,0)==1,"invalidated view restarts proof");
-    KitSet(engine,"_retained",null);KitSet(stable,"_typedValue",1);KitCall(engine,"ResetClassification");Consume(1);KitSet(engine,"_eligibleLayerMask",1);other.cullingMask=1<<28;
+    KitRestoreAll(engine);KitSet(KitConfirmation(engine),"_classificationInvalid",true);KitSet(fake,"token",408);Consume(1);Check(!KitOwned(engine,0)&&KitOccludedSamples(engine,0)==1,"invalidated view restarts proof");
+    KitSet(engine,"_retained",null);KitSet(stable,"_typedValue",1);KitCall(KitConfirmation(engine),"ResetClassification");Consume(1);KitSet(KitRegistry(engine),"_eligibleLayerMask",1);other.cullingMask=1<<28;
     KitCall(engine,"PreCull",other);Check(KitOwned(engine,0),"disjoint ambient layer cannot trigger world restoration");other.cullingMask=1;KitCall(engine,"PreCull",other);Check(!KitOwned(engine,0),"overlapping camera retains fail-open restoration");
     var matrix=Matrix4x4.Perspective(60,1.8f,.03f,10000);var render=matrix;render.m02=1.8f/2340;render.m12=-1.8f/1264;
     var helper=engineType.GetMethod("StableQueryProjection",BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic);
@@ -67,15 +66,15 @@ try
         var slotArray=Array.CreateInstance(engineType.GetNestedType("Slot",BindingFlags.NonPublic),3);KitSet(engine,"_slots",slotArray);
         foreach(int phases in new[]{8,18,32})
         {
-            phaseField.SetValue(null,phases);KitRestoreAll(engine);KitCall(engine,"ResetClassification");
+            phaseField.SetValue(null,phases);KitRestoreAll(engine);KitCall(KitConfirmation(engine),"ResetClassification");
             for(int i=1;i<phases;i++){Consume(1);Check(!KitOwned(engine,0),"native jitter cycle held visible before full coverage "+phases);}
             Consume(1);Check(KitOwned(engine,0),"native TAA/DLSS/FSR cycle admitted "+phases);Consume(0);Check(!KitOwned(engine,0),"native cycle still restores immediately");
         }
-        phaseField.SetValue(null,18);KitCall(engine,"ResetClassification");for(int i=0;i<18;i++)Consume(1);
+        phaseField.SetValue(null,18);KitCall(KitConfirmation(engine),"ResetClassification");for(int i=0;i<18;i++)Consume(1);
         Check((bool)KitCall(engine,"RefreshConfirmationPolicy",18,18,18),"first observed native policy initializes");
         Check((bool)KitCall(engine,"RefreshConfirmationPolicy",18,36,36)&&KitOwned(engine,0)&&KitStat(engine,"EffectiveConfirmationQueries")==36,"repeat-only cycle change keeps ownership and raises the requirement");
         Check((bool)KitCall(engine,"RefreshConfirmationPolicy",18,18,18)&&KitOwned(engine,0),"repeat-only cycle revert keeps ownership");
-        Check(!(bool)KitCall(engine,"RefreshConfirmationPolicy",8,8,8)&&!KitOwned(engine,0)&&(bool)KitGet(engine,"_classificationInvalid"),"jitter position change restores and invalidates old proof");
+        Check(!(bool)KitCall(engine,"RefreshConfirmationPolicy",8,8,8)&&!KitOwned(engine,0)&&(bool)KitGet(KitConfirmation(engine),"_classificationInvalid"),"jitter position change restores and invalidates old proof");
         phaseField.SetValue(null,8);Consume(1);Check(!KitOwned(engine,0)&&KitOccludedSamples(engine,0)==1,"new cycle begins fresh proof");
         var policy=assembly.GetType("FuckThisCulling.Engine.JitterConfirmation");var required=policy.GetMethod("Required",BindingFlags.Static|BindingFlags.NonPublic);
         int Required(int minimum,bool automatic,int phases,int repeats)=>(int)required.Invoke(null,new object[]{minimum,automatic,phases,repeats});

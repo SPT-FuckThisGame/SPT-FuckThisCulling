@@ -108,11 +108,11 @@ object Engine(object gate,MeshRenderer renderer,bool valid,bool candidate)
 {
     var settings=KitSettings(assembly,("KeepShadows",false),("PreservedShadowMinDiameter",0f),("DisableHiddenLodGroups",false));
     var engine=KitEngine(assembly,1,settings,KitHost(assembly,null,0),gate);engines.Add(engine);
-    KitInjectEntry(engine,renderer,0);SetValid(engine,valid);KitSet(KitEntry(engine,0),"startupCandidate",candidate);return engine;
+    KitInjectEntry(engine,renderer,0);SetValid(engine,valid);KitCall(KitRegistry(engine),"SetStartupCandidate",0,candidate);return engine;
 }
 void SetValid(object engine,bool valid)
 {
-    var box=KitNew(engine,"Box");KitSet(box,"valid",valid?1u:0u);((Array)KitGet(engine,"_boxes")).SetValue(box,0);
+    var box=Activator.CreateInstance(KitBoxType(assembly));KitSet(box,"valid",valid?1u:0u);KitSetBox(engine,0,box);
 }
 try
 {
@@ -288,9 +288,9 @@ try
     }
     {
         var gate=Gate();var r=Detail("late startup claim");Save(gate,r,false,true,false,true);
-        var engine=Engine(gate,r,false,true);KitCall(engine,"SeedStartupVisibility",0);
+        var engine=Engine(gate,r,false,true);KitCall(KitSuppression(engine),"SeedStartupVisibility",0);
         Check(!KitOwned(engine,0)&&(bool)Call(gate,"HasStartupHidden",r),"initial ineligible box leaves startup claim pending for late reconciliation");
-        SetValid(engine,true);KitSet(KitEntry(engine,0),"startupCandidate",true);KitCall(engine,"SeedStartupVisibility",0);
+        SetValid(engine,true);KitCall(KitRegistry(engine),"SetStartupCandidate",0,true);KitCall(KitSuppression(engine),"SeedStartupVisibility",0);
         Check(KitOwned(engine,0)&&!(bool)Call(gate,"HasStartupHidden",r),"eligible late startup reconciliation can claim before final unclaimed handoff");
         Retain(gate);Check(Retained(gate).Count==0,"late startup claim never enters retained ownership");
         KitRestore(engine,0);Call(gate,"Restore");Flags(r,false,true,"late startup claim restores native baseline on exit");
@@ -299,20 +299,20 @@ try
     {
         var gate=Gate();var r=Detail("retained engine handover "+baseline);bool enabled=baseline==0,forced=baseline!=0;
         Save(gate,r,enabled,forced,false,forced);Retain(gate);
-        var engine=Engine(gate,r,false,false);KitCall(engine,"SeedStartupVisibility",0);
+        var engine=Engine(gate,r,false,false);KitCall(KitSuppression(engine),"SeedStartupVisibility",0);
         Check(!KitOwned(engine,0)&&(bool)Call(gate,"Retained.HasRetainedHidden",r),"ineligible entry cannot consume retained hidden ownership");
-        SetValid(engine,true);KitCall(engine,"SeedStartupVisibility",0);
+        SetValid(engine,true);KitCall(KitSuppression(engine),"SeedStartupVisibility",0);
         Check(KitOwned(engine,0)&&Retained(gate).Count==0,"later eligibility adopts retained hide even after startupCandidate was consumed");
         Check(!(bool)Call(gate,"Retained.ClaimRetainedHidden",r)&&KitOwnedCount(engine)==1,"retained-to-engine handover is unique");
         Check(KitSuppressed(engine)[0]==1&&KitStat(engine,"StartupSuppressed")==1,"retained claim uses normal engine suppression accounting");
-        long writes=KitStat(engine,"StateWrites");KitCall(engine,"SeedStartupVisibility",0);
+        long writes=KitStat(engine,"StateWrites");KitCall(KitSuppression(engine),"SeedStartupVisibility",0);
         Check(KitStat(engine,"StateWrites")==writes&&KitOwnedCount(engine)==1,"duplicate retained seed performs no writes or duplicate membership");
         KitRestore(engine,0);Flags(r,true,false,"engine can reveal adopted retained hide");
         Call(gate,"Restore");Flags(r,enabled,forced,"gate history restores original native baseline after engine handover");
     }
     {
         var gate=Gate();var r=Detail("external flags after retained engine claim");Save(gate,r,false,true,false,true);Retain(gate);
-        var engine=Engine(gate,r,true,false);KitCall(engine,"SeedStartupVisibility",0);
+        var engine=Engine(gate,r,true,false);KitCall(KitSuppression(engine),"SeedStartupVisibility",0);
         Check(KitOwned(engine,0)&&Retained(gate).Count==0,"engine claims retained hidden flags before external override");
         r.enabled=true;r.forceRenderingOff=false;long writes=KitStat(engine,"StateWrites");
         KitRestore(engine,0);Flags(r,true,false,"engine restore relinquishes both externally changed inherited flags");
@@ -328,7 +328,7 @@ try
     }
     {
         var gate=Gate();var r=Detail("owner mutation after retained engine claim");Save(gate,r,false,true,false,true);Retain(gate);
-        var engine=Engine(gate,r,true,false);KitCall(engine,"SeedStartupVisibility",0);
+        var engine=Engine(gate,r,true,false);KitCall(KitSuppression(engine),"SeedStartupVisibility",0);
         Check(KitOwned(engine,0),"engine owns inherited hide before mutation boundary");
         Call(gate,"Retained.ReleaseRetainedForMutation",r);KitRestore(engine,0);
         Flags(r,true,false,"engine restoration reveals owned flags after mutation relinquishes gate baseline");
@@ -416,8 +416,8 @@ try
         Call(gate,"Retained.UpdateRetainedDetails",26d);
         Check(Retained(gate).Count==0&&(long)Get(gate,"Retained._retainedResumptions")==0,"fail-open while readiness is still lost stays revealed and does not resume");
         // Hi-Z adoption, lifecycle release and external writes made while suspended must survive resumption.
-        // The engine's own BindHoldObserver replaced the log sink; bind it again as observer together with the fixture's sink.
-        var engine=Engine(gate,adopted,true,false);KitCall(gate,"BindHoldObserver",engine,sink);KitCall(engine,"SeedStartupVisibility",0);
+        // The engine's own BindHoldObserver replaced the log sink; bind the gate-hold tracker again as observer together with the fixture's sink.
+        var engine=Engine(gate,adopted,true,false);KitCall(gate,"BindHoldObserver",KitGateObserver(engine),sink);KitCall(KitSuppression(engine),"SeedStartupVisibility",0);
         Check(!KitOwned(engine,0),"eligible Hi-Z entry adopts a drawn suspended detail without hiding it");
         Call(gate,"Retained.ReleaseRetainedForMutation",released);external.enabled=false;
         Field(pt,"_decodedEpoch",statics).SetValue(null,991);decodedGroups[owner]=16;
