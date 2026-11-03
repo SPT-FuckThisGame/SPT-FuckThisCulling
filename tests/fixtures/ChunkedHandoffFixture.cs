@@ -51,9 +51,9 @@ void ResetFlags()
 object Group(object gate,MeshRenderer[] members,bool exclusive=false)
 {
     var group=Activator.CreateInstance(gt.GetNestedType("ShadowLodGroup",BindingFlags.NonPublic),true);
-    foreach(var r in members)((HashSet<Renderer>)KitGet(group,"Details")).Add(r);
-    if(exclusive)((HashSet<Renderer>)KitGet(group,"Shadows")).Add(hiddenShadow);
-    ((HashSet<Renderer>)KitGet(group,"Shadows")).Add(sharedShadow);((System.Collections.IList)KitGet(gate,"ShadowGroups")).Add(group);return group;
+    foreach(var r in members)((HashSet<Renderer>)KitGet(group,"_details")).Add(r);
+    if(exclusive)((HashSet<Renderer>)KitGet(group,"_shadows")).Add(hiddenShadow);
+    ((HashSet<Renderer>)KitGet(group,"_shadows")).Add(sharedShadow);((System.Collections.IList)KitGet(gate,"ShadowGroups")).Add(group);return group;
 }
 object Setup(bool keepShadows)
 {
@@ -66,24 +66,24 @@ object Setup(bool keepShadows)
     var groups=(System.Collections.IList)KitGet(gate,"_preparedGroups");
     var bake=Activator.CreateInstance(groups.GetType().GetGenericArguments()[0],true);KitSet(bake,"isGroupEnabled",true);groups.Add(bake);
     var snapshot=Activator.CreateInstance(gt.GetNestedType("Snapshot",BindingFlags.NonPublic),true);
-    KitSet(snapshot,"WorkerDisabled",originalWorker);KitSet(snapshot,"SwitchersAllowed",originalSwitchers);
-    ((System.Collections.IDictionary)KitGet(snapshot,"Writers")).Add(writer,true);KitSet(gate,"_snapshot",snapshot);
+    KitSet(snapshot,"_workerDisabled",originalWorker);KitSet(snapshot,"_switchersAllowed",originalSwitchers);
+    ((System.Collections.IDictionary)KitGet(snapshot,"_writers")).Add(writer,true);KitSet(gate,"_snapshot",snapshot);
     // Entries not overridden take their real defaults; this fixture formerly left them null, so pin the ones the handoff path reads to the former fallbacks.
     var settings=KitSettings(a,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("KeepShadows",keepShadows),("PreservedShadowMinDiameter",0f),("BoundsScale",1f),("BoundsPadding",0f),("StaticBoundsPadding",-1f),("DisableHiddenLodGroups",false));
     var engine=KitEngine(a,32,settings,KitHost(a,null,0),gate);
     // The kit's engine is registered with the PC detail hooks bound; this fixture's engine stayed unregistered and unhooked until the manual registration below.
     KitUnbindGateObserver(engine);KitSet(KitRegistry(engine),"_open",false);KitSet(engine,"_preparing",true);KitCall(KitDisabledLods(engine),"BeginShadowTopology");
-    foreach(var r in details)KitCall(engine,"AddCandidate",r,r.GetComponent<MeshFilter>(),r.sharedMaterials);
+    foreach(var r in details)KitCallAny(engine,"AddCandidate",r,r.GetComponent<MeshFilter>(),r.sharedMaterials);
     // The registry's opening step indexes each staged slot by renderer and, for dynamic ones, tracks it and binds its owners.
     var registry=KitRegistry(engine);
     for(int index=0;index<(int)KitGet(registry,"Count");index++)KitCall(registry,"IndexStaged",index);
-    KitCall(registry,"Open");KitCall(KitShadows(engine),"CaptureShadowPolicy",KitGet(KitHostOf(engine),"Mode"),(bool)KitGet(engine,"_preparing"));Drain((System.Collections.IEnumerator)KitCall(engine,"PrepareShadowLods"));
+    KitCall(registry,"Open");KitCall(KitShadows(engine),"CaptureShadowPolicy",KitGet(KitHostOf(engine),"Mode"),(bool)KitGet(engine,"_preparing"));Drain((System.Collections.IEnumerator)KitCallAny(engine,"PrepareShadowLods"));
     // This router deliberately bypasses Harmony installation, not instance field
     // initialization. Match the real lifecycle's constructor-owned collections.
-    var router=KitEmpty(lt);KitSet(router,"ChangedOwners",new HashSet<Component>());
+    var router=KitEmpty(lt);KitSet(router,"_changedOwners",new HashSet<Component>());KitSet(router,"_changedRenderers",new HashSet<MeshRenderer>());
     KitSet(router,"_retiringOwners",new HashSet<Component>());KitSet(router,"_journalStack",new List<Transform>());
-    KitCall(engine,"BeginPreparedHandoff",router);
-    KitSet(router,"NextMutationReport",double.PositiveInfinity);
+    KitCallAny(engine,"BeginPreparedHandoff",router);
+    KitSet(router,"_nextMutationReport",double.PositiveInfinity);
     // The preparation is built through its production constructor on the engine's own fixture host; its raid/assets/timeline are kit parts the handoff path never calls.
     var p=KitPreparation(a,KitHostOf(engine),settings,gate);KitSet(p,"_hooks",router);KitSet(p,"_staged",engine);KitSet(p,"<IsHandoff>k__BackingField",true);
     KitSet(p,"_handoffWork",KitCall(p,"HandoffSteps",true));pending.Add(p);
@@ -102,8 +102,8 @@ string[] State(object p)
     result.Add("native:"+KitStatic(worker,"disableWorkThread")+"/"+KitStatic(switcher,"AllowRuntimeUpdate")+"/"+writer.enabled);
     return result.ToArray();
 }
-// The lifecycle keeps the per-slot handoff flags (SlotLifecycle._handoff, a struct array); the flag is read from a boxed copy of the slot's record.
-bool HandoffDirty(object engine,int slot)=>(bool)KitGet(((Array)KitGet(KitLifecycle(engine),"_handoff")).GetValue(slot),"dirty");
+// The lifecycle's handoff reconciler keeps the per-slot handoff flags (HandoffReconciler._handoff, a struct array); the flag is read from a boxed copy of the slot's record.
+bool HandoffDirty(object engine,int slot)=>(bool)KitGet(((Array)KitGet(KitLifecycle(engine),"_reconciler._handoff")).GetValue(slot),"dirty");
 void Restored(object p,string why)
 {
     var bake=bakeGroups[p];
@@ -137,7 +137,7 @@ try
         Check(!KitOwned(engine,0)&&details[0].enabled&&!details[0].forceRenderingOff,"owner prefix restores seeded flags synchronously");
         details[0].transform.position+=new Vector3(10,0,0);KitCall(router,"After",owner,false);
         Check(!(bool)KitGet(engine,"_invalid"),"world-loot hooks route normally rather than restoring through the fail-open handler");
-        Check((int)KitGet(router,"MutationGeneration")>0&&((HashSet<Component>)KitGet(router,"ChangedOwners")).Contains(owner),"handoff router journals while routing invalidation");
+        Check((int)KitGet(router,"MutationGeneration")>0&&((HashSet<Component>)KitGet(router,"_changedOwners")).Contains(owner),"handoff router journals while routing invalidation");
         Drain(work);Check(!KitOwned(engine,0)&&!HandoffDirty(engine,0),"mutated seed is revalidated and not reacquired");
         Check(((Bounds)KitCall(KitRegistry(engine),"RawBounds",0)).center==details[0].bounds.center,"mutation revalidation refreshes bounds before commit");Restored(p,"owner mutation");
     }

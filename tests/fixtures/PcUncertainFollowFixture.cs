@@ -73,7 +73,7 @@ object Owner(params object[] groups)
 Camera ReadyCamera(object gate)
 {
     var camera=Node("synthetic ready observer").AddComponent<Camera>();camera.transform.position=new Vector3(11,13,17);
-    Set(gate,"_decodeCamera",camera);
+    Set(gate,"Seed._decodeCamera",camera);
     Ready(camera.transform.position,123L);return camera;
 }
 void Ready(Vector3 position,long generation)
@@ -102,18 +102,18 @@ object EngineFor(object gate,bool keepShadows)
 {
     var rig=(Gate:(object)null,Engine:(object)null,Group:(object)null,Owner:(object)null,Renderer:(MeshRenderer)null,Logs:new List<string>());var r=Cube(name);rig.Renderer=r;
     var gate=Activator.CreateInstance(gt,true);gates.Add(gate);rig.Gate=gate;
-    var saved=Activator.CreateInstance(snapshotType,true);Set(saved,"WorkerDisabled",originalWorker);Set(saved,"SwitchersAllowed",originalAllow);
-    Set(gate,"_snapshot",saved);Set(gate,"_useDesiredSeed",true);Set(gate,"_preparedLayout",layout);
+    var saved=Activator.CreateInstance(snapshotType,true);Set(saved,"_workerDisabled",originalWorker);Set(saved,"_switchersAllowed",originalAllow);
+    Set(gate,"_snapshot",saved);Set(gate,"Seed._useDesiredSeed",true);Set(gate,"_preparedLayout",layout);
     Set(gate,"_preparedGeneration",gt.GetProperty("TopologyGeneration",statics).GetValue(null,null));
     // Retained-detail log sink without an observer; the engine rebinds itself with this same sink once it exists.
     KitCall(gate,"BindHoldObserver",null,(Action<string>)(text=>rig.Logs.Add(text)));
     var baseline=Activator.CreateInstance(flagsType);Set(baseline,"Enabled",!baselineHidden);Set(baseline,"Forced",baselineHidden);
-    ((System.Collections.IDictionary)Get(saved,"Renderers")).Add(r,baseline);
+    ((System.Collections.IDictionary)Get(saved,"_renderers")).Add(r,baseline);
     ((HashSet<Renderer>)Get(gate,"_details")).Add(r);((HashSet<Renderer>)Get(gate,"Owned")).Add(r);
     rig.Group=Bake(groupVisible,r);rig.Owner=secondGroup<0?Owner(rig.Group):Owner(rig.Group,Bake(secondGroup==1,r));
     Set(gate,"_preparedComponents",Typed(ownerType,rig.Owner));Set(gate,"_preparedSwitchers",Array.CreateInstance(switcherType,0));
-    Set(gate,"Retained._followRequested",true);Call(gate,"Retained.PrepareRetainedSources");
-    Check(Followed(gate).Count==0&&((System.Collections.IDictionary)Get(gate,"Retained._followHeads")).Contains(r),"follower index is built without any startup retention");
+    Set(gate,"Retained._followers._followRequested",true);Call(gate,"Retained.PrepareRetainedSources");
+    Check(Followed(gate).Count==0&&((System.Collections.IDictionary)Get(gate,"Retained._followers._followHeads")).Contains(r),"follower index is built without any startup retention");
     ReadyCamera(gate);
     var engine=EngineFor(gate,keepShadows);rig.Engine=engine;
     // The engine's own BindHoldObserver replaced the sink; bind it again as observer together with the fixture's log sink.
@@ -121,7 +121,7 @@ object EngineFor(object gate,bool keepShadows)
     KitAddCandidate(engine,r);
     // PC map geometry is registered statically; the isolated engine registers late slots as dynamic.
     KitCall(KitRegistry(engine),"Reclassify",0);
-    KitCall(KitConsumer(engine),"EnsureClassificationCache");
+    KitCall(KitDecoder(engine),"EnsureClassificationCache");
     Check((bool)KitCall(KitRegistry(engine),"IsPc",0)&&IsFollowLane(engine,0),"CanDisable PC detail is a follow lane");
     r.enabled=true;r.forceRenderingOff=false;
     return rig;
@@ -135,27 +135,27 @@ bool Owned((object Gate,object Engine,object Group,object Owner,MeshRenderer Ren
 (object Gate,object Engine,List<MeshRenderer> Renderers) BuildMany(string name,int count,bool groupVisible)
 {
     var gate=Activator.CreateInstance(gt,true);gates.Add(gate);
-    var saved=Activator.CreateInstance(snapshotType,true);Set(saved,"WorkerDisabled",originalWorker);Set(saved,"SwitchersAllowed",originalAllow);
-    Set(gate,"_snapshot",saved);Set(gate,"_useDesiredSeed",true);Set(gate,"_preparedLayout",layout);
+    var saved=Activator.CreateInstance(snapshotType,true);Set(saved,"_workerDisabled",originalWorker);Set(saved,"_switchersAllowed",originalAllow);
+    Set(gate,"_snapshot",saved);Set(gate,"Seed._useDesiredSeed",true);Set(gate,"_preparedLayout",layout);
     Set(gate,"_preparedGeneration",gt.GetProperty("TopologyGeneration",statics).GetValue(null,null));
     var renderers=new List<MeshRenderer>();
     for(int i=0;i<count;i++)
     {
         var r=Cube(name+" "+i);r.transform.position=new Vector3(i*3f,0f,0f);renderers.Add(r);
         var baseline=Activator.CreateInstance(flagsType);Set(baseline,"Enabled",true);Set(baseline,"Forced",false);
-        ((System.Collections.IDictionary)Get(saved,"Renderers")).Add(r,baseline);
+        ((System.Collections.IDictionary)Get(saved,"_renderers")).Add(r,baseline);
         ((HashSet<Renderer>)Get(gate,"_details")).Add(r);((HashSet<Renderer>)Get(gate,"Owned")).Add(r);
     }
     var group=Bake(groupVisible,renderers.Select(x=>(Renderer)x).ToArray());
     Set(gate,"_preparedComponents",Typed(ownerType,Owner(group)));Set(gate,"_preparedSwitchers",Array.CreateInstance(switcherType,0));
-    Set(gate,"Retained._followRequested",true);Call(gate,"Retained.PrepareRetainedSources");
-    Check(Followed(gate).Count==0&&((System.Collections.IDictionary)Get(gate,"Retained._followHeads")).Count==count,"follower index covers every eligible detail");
+    Set(gate,"Retained._followers._followRequested",true);Call(gate,"Retained.PrepareRetainedSources");
+    Check(Followed(gate).Count==0&&((System.Collections.IDictionary)Get(gate,"Retained._followers._followHeads")).Count==count,"follower index covers every eligible detail");
     ReadyCamera(gate);
     var engine=EngineFor(gate,false);
     foreach(var r in renderers)KitAddCandidate(engine,r);
     Check((int)KitGet(KitRegistry(engine),"Count")==count,"every detail is registered as an engine entry");
     for(int i=0;i<count;i++)KitCall(KitRegistry(engine),"Reclassify",i);
-    KitCall(KitConsumer(engine),"EnsureClassificationCache");
+    KitCall(KitDecoder(engine),"EnsureClassificationCache");
     for(int i=0;i<count;i++)Check((bool)KitCall(KitRegistry(engine),"IsPc",i)&&IsFollowLane(engine,i),"every CanDisable PC detail is a follow lane");
     foreach(var r in renderers){r.enabled=true;r.forceRenderingOff=false;}
     return (gate,engine,renderers);
@@ -225,7 +225,7 @@ try
         Call(gate,"Retained.UpdateRetainedDetails",1d);Packet(rig,2);Call(gate,"Retained.UpdateRetainedDetails",2d);Flags(r,false,false,"setup: follower hides while ready");
         LoseReadiness();Call(gate,"Retained.UpdateRetainedDetails",3d);
         Flags(r,true,false,"readiness loss reveals followed details immediately (no grace)");
-        Check(Followed(gate).Count==0&&!(bool)Get(gate,"Retained._followArmed")&&!(bool)Get(gate,"Retained._retainedStopped"),"readiness loss disarms followers without stopping retention");
+        Check(Followed(gate).Count==0&&!(bool)Get(gate,"Retained._followers._followArmed")&&!(bool)Get(gate,"Retained._readiness._retainedStopped"),"readiness loss disarms followers without stopping retention");
         Check(rig.Logs.Exists(t=>t.Contains("uncertain-detail follow released 1 details")),"immediate release is logged");
         Packet(rig,0);Packet(rig,2);Call(gate,"Retained.UpdateRetainedDetails",4d);
         Flags(r,true,false,"uncertain while not ready fails open and is not hidden");
@@ -238,12 +238,12 @@ try
     {
         var rig=Build("outside cell bounds",false);var gate=rig.Gate;var r=rig.Renderer;
         Call(gate,"Retained.UpdateRetainedDetails",1d);Packet(rig,2);Call(gate,"Retained.UpdateRetainedDetails",2d);Flags(r,false,false,"setup: follower hides while ready");
-        ((Camera)Get(gate,"_decodeCamera")).transform.position+=new Vector3(500f,0f,500f);Generation(124L);Call(gate,"Retained.UpdateRetainedDetails",3d);
+        ((Camera)Get(gate,"Seed._decodeCamera")).transform.position+=new Vector3(500f,0f,500f);Generation(124L);Call(gate,"Retained.UpdateRetainedDetails",3d);
         Flags(r,false,false,"camera outside the decoded cell with an unchanged published cell id keeps the follower hide");
-        Check(Followed(gate).Contains(r)&&(bool)Get(gate,"Retained._followArmed")&&!rig.Logs.Exists(t=>t.Contains("uncertain-detail follow released")),"outside-bounds movement never releases followers");
+        Check(Followed(gate).Contains(r)&&(bool)Get(gate,"Retained._followers._followArmed")&&!rig.Logs.Exists(t=>t.Contains("uncertain-detail follow released")),"outside-bounds movement never releases followers");
         Field(samplerType,"_cullingCellId",statics).SetValue(null,38);Call(gate,"Retained.UpdateRetainedDetails",4d);
         Flags(r,true,false,"a changed published cell id reveals followed details immediately");
-        Check(Followed(gate).Count==0&&!(bool)Get(gate,"Retained._followArmed")&&rig.Logs.Exists(t=>t.Contains("uncertain-detail follow released 1 details")),"cell change disarms followers and logs the release");
+        Check(Followed(gate).Count==0&&!(bool)Get(gate,"Retained._followers._followArmed")&&rig.Logs.Exists(t=>t.Contains("uncertain-detail follow released 1 details")),"cell change disarms followers and logs the release");
         Call(gate,"Restore");Flags(r,true,false,"cell-change exit restores the exact baseline");
     }
     // Undecoded owner group: that detail alone fails open, the pass continues, readiness is untouched.
@@ -252,7 +252,7 @@ try
         Set(rig.Owner,"AllowAdaptiveGridMapping",true);decodedGroups[rig.Owner]=16;
         Call(gate,"Retained.UpdateRetainedDetails",1d);Packet(rig,2);Call(gate,"Retained.UpdateRetainedDetails",2d);
         Flags(r,true,false,"undecodable group never hides a followed detail");
-        Check((long)Get(gate,"Retained._followUnresolved")>0&&Get(gate,"Retained._retainedFailure")==null&&!(bool)Get(gate,"Retained._retainedStopped"),"unresolved follower is fail-open per renderer, not a retention failure");
+        Check((long)Get(gate,"Retained._followers._followUnresolved")>0&&Get(gate,"Retained._readiness._retainedFailure")==null&&!(bool)Get(gate,"Retained._readiness._retainedStopped"),"unresolved follower is fail-open per renderer, not a retention failure");
         decodedGroups[rig.Owner]=17;Generation(124L);Call(gate,"Retained.UpdateRetainedDetails",3d);
         Flags(r,false,false,"decoded group decision applies on the next completed generation");
         Call(gate,"Restore");decodedGroups.Remove(rig.Owner);Flags(r,true,false,"unresolved cycle restores baseline");
@@ -263,7 +263,7 @@ try
         Call(gate,"Retained.UpdateRetainedDetails",1d);Packet(rig,2);Call(gate,"Retained.UpdateRetainedDetails",2d);Flags(r,false,false,"setup: follower hides");
         Packet(rig,1);
         Check(Owned(rig)&&!r.enabled&&!Followed(gate).Contains(r),"occluded adopts the follower hide as engine ownership without reveal");
-        Check(!(bool)Get(gate,"Retained._claimFollowers"),"claim permission is scoped to the explicit occluded transition");
+        Check(!(bool)Get(gate,"Retained._followers._claimFollowers"),"claim permission is scoped to the explicit occluded transition");
         Generation(124L);Call(gate,"Retained.UpdateRetainedDetails",3d);Flags(r,false,false,"follower no longer touches the engine-owned hide");
         Packet(rig,0);Check(!Owned(rig),"visible releases the adopted hide through the ordinary engine path");Flags(r,true,false,"engine restore reveals");
         KitRestoreAll(rig.Engine);Call(gate,"Restore");Flags(r,true,false,"exit restores baseline after claim and restore");
@@ -310,8 +310,8 @@ try
     {
         var rig=Build("camera loss",false);var gate=rig.Gate;var r=rig.Renderer;
         Call(gate,"Retained.UpdateRetainedDetails",1d);Packet(rig,2);Call(gate,"Retained.UpdateRetainedDetails",2d);Flags(r,false,false,"setup: follower hides");
-        Set(gate,"_decodeCamera",null);Call(gate,"Retained.UpdateRetainedDetails",3d);
-        Flags(r,true,false,"gameplay camera loss releases followers");Check((bool)Get(gate,"Retained._retainedStopped")&&Followed(gate).Count==0,"camera loss stops followers permanently");
+        Set(gate,"Seed._decodeCamera",null);Call(gate,"Retained.UpdateRetainedDetails",3d);
+        Flags(r,true,false,"gameplay camera loss releases followers");Check((bool)Get(gate,"Retained._readiness._retainedStopped")&&Followed(gate).Count==0,"camera loss stops followers permanently");
         Packet(rig,0);Packet(rig,2);Call(gate,"Retained.UpdateRetainedDetails",4d);Flags(r,true,false,"stopped gate never follows again");
         Call(gate,"Restore");Flags(r,true,false,"camera-loss exit restores baseline");
     }
@@ -354,11 +354,11 @@ try
         SetFollowBudget(many.Engine,2);
         // Followers arm on the first gate update that has a follow request (an update with nothing followed returns early).
         PacketLanes(many.Engine,2,2,2,3,3,3);Call(gate,"Retained.UpdateRetainedDetails",1d);var overflow=(System.Collections.IList)KitGet(FollowLanes(many.Engine),"_overflow");
-        Check(Followed(gate).Count==2&&overflow.Count==4&&(long)Get(gate,"Retained._followDeferred")==4,"lanes beyond the per-consume limit are queued, not dropped");
+        Check(Followed(gate).Count==2&&overflow.Count==4&&(long)Get(gate,"Retained._followers._followDeferred")==4,"lanes beyond the per-consume limit are queued, not dropped");
         PacketLanes(many.Engine,2,2,2,3,3,3);
         Check(Followed(gate).Count==4&&overflow.Count==2,"a later consume registers the next deferred lanes without any lane changing state");
         PacketLanes(many.Engine,2,2,2,3,3,3);
-        Check(Followed(gate).Count==6&&overflow.Count==0&&(long)Get(gate,"Retained._followDeferred")==4,"every deferred lane is eventually followed and retries do not defer again");
+        Check(Followed(gate).Count==6&&overflow.Count==0&&(long)Get(gate,"Retained._followers._followDeferred")==4,"every deferred lane is eventually followed and retries do not defer again");
         for(int i=0;i<(int)KitGet(KitRegistry(many.Engine),"Count");i++)Check(!((bool[])KitGet(FollowLanes(many.Engine),"_queued"))[i],"no lane stays flagged as queued");
         Call(gate,"Retained.UpdateRetainedDetails",2d);
         foreach(var r in lanes)Flags(r,false,false,"every uncertain/outside lane hidden by PC desired visibility is hidden after enough frames");

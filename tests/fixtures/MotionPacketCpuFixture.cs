@@ -30,15 +30,15 @@ void Consume(byte state)
 try
 {
     for(int i=0;i<3;i++)Consume(1);Check(r.forceRenderingOff,"confirmed candidate hidden");
-    long writes=(long)KitGet(engine,"StateWrites");Consume(3);
-    Check(r.forceRenderingOff&&KitOwned(engine,0)&&(long)KitGet(engine,"StateWrites")==writes,"outside keeps existing hide without native writes");
+    long writes=(long)KitGetAny(engine,"StateWrites");Consume(3);
+    Check(r.forceRenderingOff&&KitOwned(engine,0)&&(long)KitGetAny(engine,"StateWrites")==writes,"outside keeps existing hide without native writes");
     Check(KitInFrustum(engine)[0]==0&&!KitPending(engine,0)&&!KitWaiting(engine,0)&&(byte)KitCall(KitGet(engine,"_deltaCache"),"GetRawState",0)==3,"outside updates raw/frustum state without a new hide or admission");
     Consume(2);Check(!r.forceRenderingOff&&!KitOwned(engine,0),"uncertainty restores outside-held renderer immediately");
     for(int i=0;i<3;i++)Consume(1);Check(r.forceRenderingOff,"reconfirmed hide");
-    long resets=(long)KitGet(engine,"ClassificationResets");
+    long resets=(long)KitGetAny(engine,"ClassificationResets");
     KitRestoreAll(engine);KitSet(KitConfirmation(engine),"_reconfirmDesired",true);
     Consume(1);Check(!r.forceRenderingOff&&!KitAdmitted(engine,0),"cut requires fresh temporal proof despite unchanged packed lane");
-    Check((int)KitGet(engine,"ChangedRenderers")==0&&(long)KitGet(engine,"ClassificationResets")==resets,"cut reconfirms without whole-registry classification reset");
+    Check((int)KitGetAny(engine,"ChangedRenderers")==0&&(long)KitGetAny(engine,"ClassificationResets")==resets,"cut reconfirms without whole-registry classification reset");
     Consume(1);Check(!r.forceRenderingOff,"second sample below configured proof");Consume(1);Check(r.forceRenderingOff,"third fresh sample permits budgeted reapplication");
     KitRestoreAll(engine);KitSet(KitConfirmation(engine),"_reconfirmDesired",true);Consume(0);
     Check(!KitDesired(engine,0)&&!KitPending(engine,0)&&!r.forceRenderingOff,"new visible packet cancels old cut admission");

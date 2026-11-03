@@ -60,9 +60,9 @@ Component Component(params object[] groups)
 object Gate()
 {
     var gate=Activator.CreateInstance(gt,true);var saved=Activator.CreateInstance(snapshotType,true);
-    Set(saved,"WorkerDisabled",WorkerFlag());Set(saved,"SwitchersAllowed",SwitcherFlag());Set(gate,"_snapshot",saved);gates.Add(gate);return gate;
+    Set(saved,"_workerDisabled",WorkerFlag());Set(saved,"_switchersAllowed",SwitcherFlag());Set(gate,"_snapshot",saved);gates.Add(gate);return gate;
 }
-System.Collections.IDictionary Lights(object gate)=>(System.Collections.IDictionary)Get(Get(gate,"_snapshot"),"LightAutocull");
+System.Collections.IDictionary Lights(object gate)=>(System.Collections.IDictionary)Get(Get(gate,"_snapshot"),"_lightAutocull");
 object LightState(object gate,string field)=>KitGet(gate,"Lights."+field);
 void UpdateLights(object gate,double now)=>Call(KitGet(gate,"Lights"),"UpdateLightEligibility",now);
 void Handoff(object gate,Array components,bool keep)=>handoff.Invoke(gate,new object[]{Get(gate,"_snapshot"),components,Array.CreateInstance(switcherType,0),layout,keep});
@@ -73,7 +73,7 @@ void RefreshLights(object gate)
     do
     {
         for(int i=0;i<budget;i++){if(!(bool)Call(cursor,"MoveNext"))return;if(++steps>4096)throw new Exception("Unbounded controlled light follower pass.");}
-    }while((bool)Get(cursor,"Running"));
+    }while((bool)Get(cursor,"_running"));
 }
 void Dispatch(CullingObject c,float distance,bool inFrustum=true)
 {
@@ -206,7 +206,7 @@ try
         var doomed=(CullingLightObject)Native("destroyed after capture",true);var doomedGroup=Group(new CullingObject[]{doomed,hidden});var doomedOwner=Component(doomedGroup);var gate=Gate();
         Handoff(gate,Typed(componentType,doomedOwner),false);int doomedIndex=doomed.Index;
         var survivingWriter=NewObject("surviving writer").AddComponent<Light>();var destroyedWriter=NewObject("destroyed writer").AddComponent<Light>();
-        var writers=(System.Collections.IDictionary)Get(Get(gate,"_snapshot"),"Writers");writers.Add(destroyedWriter,true);writers.Add(survivingWriter,true);survivingWriter.enabled=false;
+        var writers=(System.Collections.IDictionary)Get(Get(gate,"_snapshot"),"_writers");writers.Add(destroyedWriter,true);writers.Add(survivingWriter,true);survivingWriter.enabled=false;
         Object.DestroyImmediate(destroyedWriter.gameObject);
         manager.FinishCullingJob();Object.DestroyImmediate(doomed.gameObject);
         Check(!ReferenceEquals(data[doomedIndex].CullingObject,doomed),"destroyed fixture unregisters only its own slot");
@@ -246,8 +246,8 @@ try
         Set(first,"updateCounter",17);
         var followerOwner=Component(first,second);var gate=Gate();Handoff(gate,Typed(componentType,followerOwner),true);
         var followed=(System.Collections.IDictionary)LightState(gate,"_lightSources");
-        Check(followed.Count==3&&((System.Collections.IList)Get(followed[hidden],"Sources")).Count==2,"follower caches every shared-light bake membership");
-        foreach(var source in (System.Collections.IList)Get(followed[hidden],"Sources"))
+        Check(followed.Count==3&&((System.Collections.IList)Get(followed[hidden],"_sources")).Count==2,"follower caches every shared-light bake membership");
+        foreach(var source in (System.Collections.IList)Get(followed[hidden],"_sources"))
             Check(ReferenceEquals(Get(source,"SyncRoot"),((FieldInfo)Get(layout,"VisibilityLock")).GetValue(followerOwner)),"light membership carries the component visibility lock");
         RefreshLights(gate);
         Check(hidden.IsAutocullVisible&&visible.IsAutocullVisible&&!derived.IsAutocullVisible,"one visible group enables shared light while hidden-only light stays ineligible");
@@ -258,7 +258,7 @@ try
         ((FieldInfo)Get(layout,"GroupCounter")).SetValue(followerOwner,18);Set(first,"updateCounter",18);Set(second,"updateCounter",18);RefreshLights(gate);
         Check(hidden.IsAutocullVisible&&visible.IsAutocullVisible&&derived.IsAutocullVisible,"follower observes live component counter, not cached applied group flags");
         visible.SetAutocullVisibility(false);RefreshLights(gate);
-        Check(!visible.IsAutocullVisible&&!(bool)Get(followed[visible],"Owned")&&Convert.ToInt64(LightState(gate,"_lightRelinquished"))==1,"external eligibility change relinquishes light without reasserting desired visibility");
+        Check(!visible.IsAutocullVisible&&!(bool)Get(followed[visible],"_owned")&&Convert.ToInt64(LightState(gate,"_lightRelinquished"))==1,"external eligibility change relinquishes light without reasserting desired visibility");
         Set(first,"updateCounter",17);Set(second,"updateCounter",17);RefreshLights(gate);
         Check(!hidden.IsAutocullVisible&&!derived.IsAutocullVisible&&!visible.IsAutocullVisible,"remaining owned lights continue converging after another owner takes a light");
         Call(KitGet(gate,"Lights"),"FailOpenLights","controlled fixture readiness failure");
@@ -286,13 +286,13 @@ try
             Set(groups[budget],"updateCounter",17);var ownerForBudget=Component(groups);
             var gate=Gate();Handoff(gate,Typed(componentType,ownerForBudget),true);
             var camera=NewObject("synthetic light observer").AddComponent<Camera>();camera.transform.position=new Vector3(11,13,17);
-            Set(gate,"_decodeCamera",camera);Set(gate,"_preparedLayout",layout);Set(gate,"_preparedGeneration",gt.GetProperty("TopologyGeneration",staticFlags).GetValue(null,null));
+            Set(Get(gate,"Seed"),"_decodeCamera",camera);Set(gate,"_preparedLayout",layout);Set(gate,"_preparedGeneration",gt.GetProperty("TopologyGeneration",staticFlags).GetValue(null,null));
             observer.GetField("_observerEpoch",staticFlags).SetValue(null,991);observer.GetField("_decodedEpoch",staticFlags).SetValue(null,991);
             observer.GetField("_decodedCell",staticFlags).SetValue(null,37);cellField.SetValue(null,37);
             observer.GetField("_decodeGeneration",staticFlags).SetValue(null,123L);observer.GetField("_decodedPosition",staticFlags).SetValue(null,camera.transform.position);
             observer.GetField("_observerError",staticFlags).SetValue(null,null);
             UpdateLights(gate,10d);
-            Check(!light.IsAutocullVisible&&(bool)Get(LightState(gate,"_lightRefresh"),"Running"),"first production frame consumes only its budget and cannot apply an incomplete OR decision");
+            Check(!light.IsAutocullVisible&&(bool)Get(LightState(gate,"_lightRefresh"),"_running"),"first production frame consumes only its budget and cannot apply an incomplete OR decision");
             UpdateLights(gate,10000d);
             Check(light.IsAutocullVisible&&Convert.ToInt64(LightState(gate,"_lightRefreshPasses"))==1,"next frame completes desired-visible OR even after a hitch without a catch-up burst");
             long enables=Convert.ToInt64(LightState(gate,"_lightEnables"));UpdateLights(gate,10000.1d);
@@ -323,7 +323,7 @@ try
                 var failingOwner=Component(Group(new[]{light}));
                 if(!topologyFailure)((FieldInfo)Get(layout,"VisibilityLock")).SetValue(failingOwner,null);
                 var failingGate=Gate();Handoff(failingGate,Typed(componentType,failingOwner),true);
-                Set(failingGate,"_decodeCamera",camera);Set(failingGate,"_preparedLayout",layout);
+                Set(Get(failingGate,"Seed"),"_decodeCamera",camera);Set(failingGate,"_preparedLayout",layout);
                 Set(failingGate,"_preparedGeneration",topologyFailure?-1:gt.GetProperty("TopologyGeneration",staticFlags).GetValue(null,null));
                 UpdateLights(failingGate,10020d);
                 Check(light.IsAutocullVisible&&(bool)LightState(failingGate,"_lightStopped"),topologyFailure?"topology invalidation fails open before reading stale memberships":"invalid membership exception fails open instead of stranding hidden light");

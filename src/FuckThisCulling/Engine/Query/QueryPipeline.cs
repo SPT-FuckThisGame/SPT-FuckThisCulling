@@ -55,13 +55,11 @@ internal sealed class QueryPipeline
         internal readonly Func<int> RegistryCapacity;
         /// <summary>Whether the host is in mode D, the only mode the offscreen-behind cone and the held mask are bound live in.</summary>
         internal readonly Func<bool> ModeD;
-        /// <summary>Saves the census query matrix and the depth projection terms into the slot; returns the query view-projection.</summary>
-        internal readonly Func<QuerySlot, Matrix4x4, Matrix4x4> CensusQueryMatrix;
 
         /// <summary>Creates the seams; the parameters follow the field order.</summary>
         internal RootSeams(Func<Camera> camera, Func<RuntimeMetrics> metrics, Func<bool> stopped, Action<string> reject, Action restoreAll, Action<Exception> fail,
             Action<double> callbackTimed, Func<bool> diagnosticAvailable, Action<string> diagnostic, Func<bool> traceActive, Func<int> registryCount,
-            Func<int> registryCapacity, Func<bool> modeD, Func<QuerySlot, Matrix4x4, Matrix4x4> censusQueryMatrix)
+            Func<int> registryCapacity, Func<bool> modeD)
         {
             GameplayCamera = camera;
             Metrics = metrics;
@@ -76,7 +74,6 @@ internal sealed class QueryPipeline
             RegistryCount = registryCount;
             RegistryCapacity = registryCapacity;
             ModeD = modeD;
-            CensusQueryMatrix = censusQueryMatrix;
         }
     }
 
@@ -114,13 +111,13 @@ internal sealed class QueryPipeline
     private bool _depthMapping;
 
     /// <summary>Queries submitted to the GPU.</summary>
-    internal long Submitted;
+    internal long Submitted { get; private set; }
 
     /// <summary>Frames that found every ring slot busy or unconsumed and submitted nothing.</summary>
-    internal long BusyDrops;
+    internal long BusyDrops { get; private set; }
 
     /// <summary>Readbacks that failed or returned unexpected metadata.</summary>
-    internal long ReadbackErrors;
+    internal long ReadbackErrors { get; private set; }
 
     /// <summary>Creates the pipeline with no GPU resources; the root's staged preparation allocates them step by step. The ring is bound to <paramref name="guards"/> when it is created.</summary>
     internal QueryPipeline(PluginSettings settings, QueryBoxes boxes, HeldMask heldMask, BehindHides behind, PacketGuards guards,
@@ -572,12 +569,22 @@ internal sealed class QueryPipeline
         slot.flipY = _depthMapping;
         slot.queryProjection = StableProjection.StableQueryProjection(slot.projection, camera.nonJitteredProjectionMatrix, _width, _height);
         slot.sourceView = camera.worldToCameraMatrix;
-        slot.sourceQueryVP = _seams.CensusQueryMatrix(slot, slot.sourceView);
+        slot.sourceQueryVP = CensusQueryMatrix(slot, slot.sourceView);
         slot.sourceRasterVP = GL.GetGPUProjectionMatrix(slot.projection, false) * slot.sourceView;
         slot.sourceNear = camera.nearClipPlane;
         slot.sourceBias = _settings.DepthBias.Value;
         slot.sourceBoxCount = _seams.RegistryCount();
         _guards.Snapshot(slot.index, _seams.TraceActive());
+    }
+
+    // Saves the exact GPU clip-space matrix the query already needs into the slot's census fields (the census compares against it); returns the query view-projection.
+    // Frozen mode discards the retained slot, but leaves its slot and packet alive.
+    private Matrix4x4 CensusQueryMatrix(QuerySlot slot, Matrix4x4 view)
+    {
+        slot.censusBoxCount = _seams.RegistryCount();
+        var gpuProjection = GL.GetGPUProjectionMatrix(slot.queryProjection, false);
+        slot.sourceDepthProjection = StableProjection.DepthProjectionTerms(ref gpuProjection);
+        return slot.censusQueryVP = gpuProjection * view;
     }
 
     private void PrepareQuerySlot(QuerySlot slot)

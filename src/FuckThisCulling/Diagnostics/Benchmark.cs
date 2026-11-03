@@ -395,7 +395,7 @@ internal sealed class Benchmark
         {
             writer.WriteLine("plugin_version=" + PluginInfo.Version);
             writer.WriteLine("assembly_mvid=" + typeof(Plugin).Assembly.ManifestModule.ModuleVersionId);
-            writer.WriteLine("config_sha256=" + VisibilityEngine.CensusConfigSha256(_settings, censusCamera));
+            writer.WriteLine("config_sha256=" + CullingCensus.CensusConfigSha256(_settings, censusCamera));
             writer.WriteLine("map=" + map);
             writer.WriteLine("camera_position=" + (camera == null ? "unavailable" : R(camera.transform.position.x) + "," + R(camera.transform.position.y) + "," + R(camera.transform.position.z)));
             writer.WriteLine("camera_rotation=" + (camera == null ? "unavailable" :
@@ -412,7 +412,7 @@ internal sealed class Benchmark
             writer.WriteLine("arm_clock=unscaled realtime; starts only when target mode is active; transition/preparation frames omitted");
             writer.WriteLine("target_frame_rate=" + Application.targetFrameRate + "; vsync_count=" + QualitySettings.vSyncCount +
                 "; refresh_rate=" + Screen.currentResolution.refreshRateRatio.value.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            writer.WriteLine("config_policy=" + VisibilityEngine.CensusPolicy(_settings, censusCamera));
+            writer.WriteLine("config_policy=" + CullingCensus.CensusPolicy(_settings, censusCamera));
         }
     }
     internal void Sample(TestMode mode, VisibilityEngine engine, bool debug, bool overlay)

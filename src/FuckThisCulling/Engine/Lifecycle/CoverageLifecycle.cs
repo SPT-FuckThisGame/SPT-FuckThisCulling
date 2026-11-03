@@ -27,16 +27,19 @@ internal sealed class CoverageLifecycle : IDisposable
     internal int MutationGeneration { get; private set; }
     internal bool Installed { get; private set; }
     private bool _handoff;
-    internal readonly HashSet<Component> ChangedOwners = new HashSet<Component>();
-    private HashSet<MeshRenderer> _changedRenderers;
+    private readonly HashSet<Component> _changedOwners = new HashSet<Component>();
+    private readonly HashSet<MeshRenderer> _changedRenderers = new HashSet<MeshRenderer>();
     private readonly HashSet<Component> _retiringOwners = new HashSet<Component>();
-    internal HashSet<MeshRenderer> ChangedRenderers => _changedRenderers ?? (_changedRenderers = new HashSet<MeshRenderer>());
     internal bool Retiring(Component owner) => _retiringOwners != null && _retiringOwners.Contains(owner);
     internal int AbsorbedMutations { get; private set; }
-    internal int RevalidatedEntries;
+    /// <summary>Entries revalidated since the last mutation report; only <see cref="NoteRevalidated"/> raises it.</summary>
+    internal int RevalidatedEntries { get; private set; }
     internal string MutationExample { get; private set; }
-    internal int FilteredPlayerEvents;
-    internal int JournalRendererScans;
+    // Written on every filtered hook, so a field behind a read-only view keeps the hook path a plain increment.
+    private int _filteredPlayerEvents;
+    private int _journalRendererScans;
+    internal int FilteredPlayerEvents => _filteredPlayerEvents;
+    internal int JournalRendererScans => _journalRendererScans;
     private readonly List<Transform> _journalStack = new List<Transform>();
 
     internal static bool PlayerOwner(Component owner) => owner != null && (owner is EFT.Player || owner.GetComponentInParent<EFT.Player>(true) != null);
@@ -45,7 +48,7 @@ internal sealed class CoverageLifecycle : IDisposable
     {
         if (!PlayerOwner(owner))
             return false;
-        FilteredPlayerEvents++;
+        _filteredPlayerEvents++;
         // A pickup can reparent an already-owned world item before its next
         // hook. The registry retires bound membership only, without discovery.
         // Player Init/Dispose must never recursively inspect all equipment.
@@ -71,13 +74,30 @@ internal sealed class CoverageLifecycle : IDisposable
         MutationExample = null;
     }
 
-    internal double NextMutationReport = Time.realtimeSinceStartupAsDouble + 10;
+    /// <summary>
+    /// Moves the journaled owners and renderers into caller-owned lists (appended; the lists are not cleared first) and empties the journal.
+    /// The journal storage never leaves this class, so callers iterate their own copies while hooks keep journaling.
+    /// </summary>
+    /// <param name="owners">Receives the owners journaled since the last drain or attach.</param>
+    /// <param name="renderers">Receives the renderers of those owners' subtrees.</param>
+    internal void DrainChanged(List<Component> owners, List<MeshRenderer> renderers)
+    {
+        owners.AddRange(_changedOwners);
+        renderers.AddRange(_changedRenderers);
+        _changedOwners.Clear();
+        _changedRenderers.Clear();
+    }
+
+    /// <summary>Counts one journaled entry that the caller revalidated; reported and reset by <see cref="ReportMutations"/>.</summary>
+    internal void NoteRevalidated() => RevalidatedEntries++;
+
+    private double _nextMutationReport = Time.realtimeSinceStartupAsDouble + 10;
 
     internal void ReportMutations(IEngineHost host)
     {
-        if (host == null || (AbsorbedMutations == 0 && RevalidatedEntries == 0) || Time.realtimeSinceStartupAsDouble < NextMutationReport)
+        if (host == null || (AbsorbedMutations == 0 && RevalidatedEntries == 0) || Time.realtimeSinceStartupAsDouble < _nextMutationReport)
             return;
-        NextMutationReport = Time.realtimeSinceStartupAsDouble + 10;
+        _nextMutationReport = Time.realtimeSinceStartupAsDouble + 10;
         host.Report($"Hi-Z startup: absorbed {AbsorbedMutations} owner lifecycle mutations ({MutationExample ?? "previously journaled owners"}) in last 10 s; revalidated {RevalidatedEntries} entries");
         ClearMutationReport();
     }
@@ -209,8 +229,8 @@ internal sealed class CoverageLifecycle : IDisposable
         _beforeChange = before;
         _afterChange = after;
         _failure = failure;
-        ChangedOwners.Clear();
-        ChangedRenderers.Clear();
+        _changedOwners.Clear();
+        _changedRenderers.Clear();
         _retiringOwners?.Clear();
     }
 
@@ -235,10 +255,10 @@ internal sealed class CoverageLifecycle : IDisposable
             MutationExample = Describe(owner);
         if (owner == null)
             return;
-        bool first = ChangedOwners.Add(owner);
+        bool first = _changedOwners.Add(owner);
         if (first || capture)
         {
-            JournalRendererScans++;
+            _journalRendererScans++;
             _journalStack.Clear();
             _journalStack.Add(owner.transform);
             while (_journalStack.Count > 0)
@@ -250,7 +270,7 @@ internal sealed class CoverageLifecycle : IDisposable
                     continue;
                 var renderer = node.GetComponent<MeshRenderer>();
                 if (renderer != null)
-                    ChangedRenderers.Add(renderer);
+                    _changedRenderers.Add(renderer);
                 for (int child = 0; child < node.childCount; child++)
                     _journalStack.Add(node.GetChild(child));
             }
@@ -384,8 +404,8 @@ internal sealed class CoverageLifecycle : IDisposable
             _harmony = null;
             _installation?.Dispose();
             _installation = null;
-            ChangedOwners.Clear();
-            _changedRenderers?.Clear();
+            _changedOwners.Clear();
+            _changedRenderers.Clear();
             _retiringOwners?.Clear();
             _journalStack.Clear();
             (_resolution as IDisposable)?.Dispose();

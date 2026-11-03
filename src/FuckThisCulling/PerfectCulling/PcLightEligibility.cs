@@ -9,18 +9,61 @@ namespace FuckThisCulling.PerfectCulling;
 
 internal sealed class PcLightEligibility
 {
-    internal struct LightSource
+    /// <summary>One bake-group membership of a followed light, captured once per topology so refresh steps never re-read the component.</summary>
+    private readonly struct LightSource
     {
-        internal PerfectCullingCrossSceneGroup Component;
-        internal PerfectCullingBakeGroup Group;
-        internal object SyncRoot;
+        internal readonly PerfectCullingCrossSceneGroup Component;
+        internal readonly PerfectCullingBakeGroup Group;
+        internal readonly object SyncRoot;
+
+        internal LightSource(PerfectCullingCrossSceneGroup component, PerfectCullingBakeGroup group, object syncRoot)
+        {
+            Component = component;
+            Group = group;
+            SyncRoot = syncRoot;
+        }
     }
-    internal sealed class FollowedLight
+
+    /// <summary>
+    /// One followed light: its captured memberships and the ownership bookkeeping of this plugin's writes.
+    /// Only <see cref="PcLightEligibility"/> reaches it; the membership list never leaves it.
+    /// </summary>
+    private sealed class FollowedLight
     {
-        internal bool ExpectedVisible;
-        internal bool Owned = true;
-        internal bool DrainOwned;
-        internal readonly List<LightSource> Sources = new List<LightSource>();
+        private readonly List<LightSource> _sources = new List<LightSource>();
+        private bool _expectedVisible;
+        private bool _owned = true;
+        private bool _drainOwned;
+
+        internal FollowedLight(bool expectedVisible)
+        {
+            _expectedVisible = expectedVisible;
+        }
+
+        /// <summary>The eligibility this plugin last wrote, or the native value at first sight; a different native value means another owner took the light.</summary>
+        internal bool ExpectedVisible => _expectedVisible;
+
+        /// <summary>Whether this plugin still owns the light's eligibility.</summary>
+        internal bool Owned => _owned;
+
+        /// <summary>Whether a written light was relinquished and its displaced native worker still needs draining.</summary>
+        internal bool DrainOwned => _drainOwned;
+
+        /// <summary>The number of captured memberships.</summary>
+        internal int SourceCount => _sources.Count;
+
+        /// <summary>The captured membership at <paramref name="index"/>, in capture order.</summary>
+        internal LightSource SourceAt(int index) => _sources[index];
+
+        internal void AddSource(in LightSource source) => _sources.Add(source);
+
+        internal void ClearSources() => _sources.Clear();
+
+        internal void Expect(bool visible) => _expectedVisible = visible;
+
+        internal void Relinquish() => _owned = false;
+
+        internal void MarkDrainOwned() => _drainOwned = true;
     }
     private readonly PcGeometryGate _gate;
     private readonly Dictionary<CullingObject, FollowedLight> _lightSources = new Dictionary<CullingObject, FollowedLight>();
@@ -73,26 +116,25 @@ internal sealed class PcLightEligibility
                     {
                         if (!(light is CullingLightObject || light is CullingAdvancedLightObject) || !PcGeometryGate.SceneObject(light))
                             continue;
-                        if (!saved.LightAutocull.ContainsKey(light))
-                            saved.LightAutocull.Add(light, light.IsAutocullVisible);
+                        saved.CaptureLight(light);
                         if (!_lightSources.TryGetValue(light, out var state))
                         {
                             if (!_lightHistory.TryGetValue(light, out state))
                             {
-                                state = new FollowedLight { ExpectedVisible = light.IsAutocullVisible };
+                                state = new FollowedLight(light.IsAutocullVisible);
                                 _lightHistory.Add(light, state);
                             }
                             else
                             {
                                 ValidateLightOwnership(light, state, saved);
-                                state.Sources.Clear();
+                                state.ClearSources();
                             }
                             _lightSources.Add(light, state);
                             _lightOrder.Add(light);
                             if (state.Owned)
                                 _lightFollowed++;
                         }
-                        state.Sources.Add(new LightSource { Component = component, Group = group, SyncRoot = syncRoot });
+                        state.AddSource(new LightSource(component, group, syncRoot));
                     }
                 }
             }
@@ -104,18 +146,18 @@ internal sealed class PcLightEligibility
         }
     }
 
-    internal bool ValidateLightOwnership(CullingObject light, FollowedLight state, PcGeometryGate.Snapshot saved)
+    private bool ValidateLightOwnership(CullingObject light, FollowedLight state, PcGeometryGate.Snapshot saved)
     {
         if (!state.Owned)
             return false;
         if (light != null && light.IsAutocullVisible == state.ExpectedVisible)
             return true;
-        state.Owned = false;
+        state.Relinquish();
         _lightRelinquished++;
         if (!_lightStopped && _lightFollowed > 0 && _lightSources.ContainsKey(light))
             _lightFollowed--;
-        if (saved != null && saved.WrittenLights.Remove(light))
-            state.DrainOwned = true;
+        if (saved != null && saved.RelinquishLight(light))
+            state.MarkDrainOwned();
         return false;
     }
 
@@ -138,8 +180,8 @@ internal sealed class PcLightEligibility
             return;
         if (light.IsAutocullVisible == visible)
             return;
-        _gate.CurrentSnapshot.WrittenLights.Add(light);
-        state.ExpectedVisible = visible;
+        _gate.CurrentSnapshot.MarkLightWritten(light);
+        state.Expect(visible);
         // Keep the native continuation scheduled: distance/frustum/fade and component budgets
         // remain native policy. Only handoff, fail-open and exit drain displaced workers.
         light.SetAutocullVisibility(visible);
@@ -158,8 +200,17 @@ internal sealed class PcLightEligibility
         private int _sourceIndex;
         private bool _visible;
         private long _readGeneration = -1;
-        internal bool Running;
-        internal bool Interrupted;
+        private bool _running;
+        private bool _interrupted;
+
+        /// <summary>Whether a refresh pass is in progress; false once it completes, aborts or is stopped.</summary>
+        internal bool Running => _running;
+
+        /// <summary>Whether the last pass ended in <see cref="Abort"/> rather than completing.</summary>
+        internal bool Interrupted => _interrupted;
+
+        /// <summary>Ends the pass without marking it interrupted (fail-open).</summary>
+        internal void Stop() => _running = false;
 
         internal LightRefreshCursor(PcLightEligibility owner)
         {
@@ -173,8 +224,8 @@ internal sealed class PcLightEligibility
             _index = _sourceIndex = 0;
             _visible = false;
             _readGeneration = -1;
-            Running = true;
-            Interrupted = false;
+            _running = true;
+            _interrupted = false;
         }
 
         internal void Abort()
@@ -182,8 +233,8 @@ internal sealed class PcLightEligibility
             _index = _sourceIndex = 0;
             _visible = false;
             _readGeneration = -1;
-            Running = false;
-            Interrupted = true;
+            _running = false;
+            _interrupted = true;
             _owner._lightGeneration = -1;
         }
         internal void ObserveGeneration(long generation)
@@ -199,7 +250,7 @@ internal sealed class PcLightEligibility
         {
             if (_index >= _owner._lightOrder.Count)
             {
-                Running = false;
+                _running = false;
                 return false;
             }
             var light = _owner._lightOrder[_index];
@@ -210,9 +261,9 @@ internal sealed class PcLightEligibility
                 _visible = false;
                 return true;
             }
-            if (_sourceIndex < state.Sources.Count)
+            if (_sourceIndex < state.SourceCount)
             {
-                var source = state.Sources[_sourceIndex];
+                var source = state.SourceAt(_sourceIndex);
                 if (!PcGeometryGate.TryGroupVisible(source.Component, source.Group, source.SyncRoot, _owner._lightGroupCounter, "light", out bool sourceVisible))
                 {
                     Abort();
@@ -221,7 +272,7 @@ internal sealed class PcLightEligibility
                 _visible |= sourceVisible;
                 _sourceIndex++;
             }
-            if (_sourceIndex == state.Sources.Count)
+            if (_sourceIndex == state.SourceCount)
             {
                 // A worker may complete a replacement decode between membership reads.
                 if (_owner._gate.DecodeCamera != null)
@@ -313,7 +364,7 @@ internal sealed class PcLightEligibility
         _lightStopped = true;
         _lightFailure = reason;
         if (_lightRefresh != null)
-            _lightRefresh.Running = false;
+            _lightRefresh.Stop();
         foreach (var light in _lightOrder)
         {
             if (light == null || !_lightSources.TryGetValue(light, out var state))
@@ -322,9 +373,9 @@ internal sealed class PcLightEligibility
             {
                 if (!ValidateLightOwnership(light, state, _gate.CurrentSnapshot))
                     continue;
-                _gate.CurrentSnapshot.WrittenLights.Add(light);
-                state.ExpectedVisible = true;
-                PcGeometryGate.SettleLightAutocull(light, true);
+                _gate.CurrentSnapshot.MarkLightWritten(light);
+                state.Expect(true);
+                PcNativeDrain.SettleLightAutocull(light, true);
             }
             catch (Exception)
             {
@@ -340,7 +391,7 @@ internal sealed class PcLightEligibility
     }
     internal bool NeedsLightDrain(CullingObject light, PcGeometryGate.Snapshot saved)
     {
-        return saved.WrittenLights.Contains(light) ||
+        return saved.IsLightWritten(light) ||
             _lightHistory.TryGetValue(light, out var state) && state.DrainOwned;
     }
     internal void ResetLightEligibility()

@@ -17,7 +17,7 @@ try
     commands.RequestAsyncReadback(fence,read);Graphics.ExecuteCommandBuffer(commands);UnityEngine.Rendering.AsyncGPUReadback.WaitAllRequests();
     commands.Clear();commands.IssuePluginEventAndData(callback,3,IntPtr.Zero);commands.RequestAsyncReadback(fence,read);Graphics.ExecuteCommandBuffer(commands);UnityEngine.Rendering.AsyncGPUReadback.WaitAllRequests();
     type.GetMethod("Drain",flags).Invoke(timing,null);
-    int count=(int)type.GetField("Samples",flags).GetValue(timing),invalid=(int)type.GetField("Invalid",flags).GetValue(timing),drops=(int)type.GetField("Drops",flags).GetValue(timing);
+    int count=(int)type.GetProperty("Samples",flags).GetValue(timing),invalid=(int)type.GetProperty("Invalid",flags).GetValue(timing),drops=(int)type.GetProperty("Drops",flags).GetValue(timing);
     if(callbacks!=2||errors!=0||count!=1||invalid!=0||drops!=0)throw new Exception($"Native fixture failed callbacks={callbacks},errors={errors},samples={count},invalid={invalid},drops={drops}");
     var result="NATIVE_TIMING_FIXTURE_PASS samples=1 invalid=0 drops=0; x64 packet/record ABI, relative DLL resolution, render-thread events, compact fences and shutdown. Fixture timings are not client performance.";
     System.IO.File.WriteAllText("@@OUT@@/native-timing-fixture.txt",result);return result;

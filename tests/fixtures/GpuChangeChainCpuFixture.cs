@@ -15,26 +15,26 @@ object Engine(int capacity)
     KitSet(modPaths,"_pluginDir","@@OUT@@/coverage-trace-fixture");
     return KitEngine(a,capacity,settings,KitHost(a,null,"D"),null);
 }
-var engine=Engine(8);KitSet(KitPipeline(engine),"_compactWords",6);KitSet(KitPipeline(engine),"_dirtyMaskWords",1);KitSet(KitPipeline(engine),"_words",8);KitSet(KitConsumer(engine),"_lastDecodedToken",-1);
+var engine=Engine(8);KitSet(KitPipeline(engine),"_compactWords",6);KitSet(KitPipeline(engine),"_dirtyMaskWords",1);KitSet(KitPipeline(engine),"_words",8);KitSet(KitDecoder(engine),"_lastDecodedToken",-1);
 var go=Cube("HiZ GPU mask chain cube");var r=go.GetComponent<MeshRenderer>();KitAddCandidate(engine,r);
 var slots=(Array)KitGet(KitPipeline(engine),"_slots");
 object Packet(int token,byte raw,int predecessor,uint mask)
 {
     var s=KitPacket(engine,new uint[]{0,0,0,(uint)token,raw,0,(uint)predecessor,mask},(uint)token);slots.SetValue(s,0);return s;
 }
-void Consume(object s){KitSet(engine,"_retained",s);KitNewFrame(engine);KitCall(engine,"ConsumeRetained","");}
+void Consume(object s){KitSet(engine,"_retained",s);KitNewFrame(engine);KitCallAny(engine,"ConsumeRetained","");}
 try
 {
-    Consume(Packet(1,1,0,1));Check(r.forceRenderingOff&&(long)KitGet(engine,"GpuMaskQueries")==0,"first GPU packet establishes full CPU baseline");
-    Consume(Packet(3,0,2,0));Check(!r.forceRenderingOff&&(long)KitGet(engine,"GpuMaskQueries")==0,"dropped visible predecessor with empty GPU mask still reveals through full fallback");
-    Consume(Packet(4,1,3,1));Check(r.forceRenderingOff&&(long)KitGet(engine,"GpuMaskQueries")==1,"consecutive predecessor uses dirty mask and normal hide proof");
+    Consume(Packet(1,1,0,1));Check(r.forceRenderingOff&&(long)KitGetAny(engine,"GpuMaskQueries")==0,"first GPU packet establishes full CPU baseline");
+    Consume(Packet(3,0,2,0));Check(!r.forceRenderingOff&&(long)KitGetAny(engine,"GpuMaskQueries")==0,"dropped visible predecessor with empty GPU mask still reveals through full fallback");
+    Consume(Packet(4,1,3,1));Check(r.forceRenderingOff&&(long)KitGetAny(engine,"GpuMaskQueries")==1,"consecutive predecessor uses dirty mask and normal hide proof");
     var guarded=Packet(5,1,4,0);KitCall(KitLifecycle(engine),"Invalidate",0);Consume(guarded);
     Check(!r.forceRenderingOff&&((uint[])KitGet(guarded,"data"))[4]==(22u<<2|2u),"current CPU geometry guard uses sparse repair and uncertainty");
-    long queries=(long)KitGet(engine,"GpuMaskQueries");Consume(Packet(6,1,5,0));
-    Check(r.forceRenderingOff&&(long)KitGet(engine,"GpuMaskQueries")==queries+1&&(int)KitGet(engine,"ScanRepairWords")==1,"packet after a CPU guard repairs one word even when GPU raw state never changed");
+    long queries=(long)KitGetAny(engine,"GpuMaskQueries");Consume(Packet(6,1,5,0));
+    Check(r.forceRenderingOff&&(long)KitGetAny(engine,"GpuMaskQueries")==queries+1&&(int)KitGetAny(engine,"ScanRepairWords")==1,"packet after a CPU guard repairs one word even when GPU raw state never changed");
     Consume(Packet(7,3,6,1));Check(r.forceRenderingOff&&KitInFrustum(engine)[0]==0,"GPU frustum-only delta retains owned hidden state");
-    KitRestoreAll(engine);queries=(long)KitGet(engine,"GpuMaskQueries");Consume(Packet(8,3,7,0));
-    Check(!r.forceRenderingOff&&!KitDesired(engine,0)&&(long)KitGet(engine,"GpuMaskQueries")==queries+1,"CPU ownership force is processed sparsely despite empty GPU mask");
+    KitRestoreAll(engine);queries=(long)KitGetAny(engine,"GpuMaskQueries");Consume(Packet(8,3,7,0));
+    Check(!r.forceRenderingOff&&!KitDesired(engine,0)&&(long)KitGetAny(engine,"GpuMaskQueries")==queries+1,"CPU ownership force is processed sparsely despite empty GPU mask");
     Consume(Packet(9,1,8,1));Check(r.forceRenderingOff,"chain resumes after forced fallback without missed visibility");
     var ct=a.GetType("FuckThisCulling.Engine.VisibilityDeltaCache");var cache=Activator.CreateInstance(ct,KitInstance,null,new object[]{260},null);const int words=65,maskOffset=69;
     var baseline=new uint[72];for(int w=0;w<words;w++)baseline[4+w]=0x01010101;

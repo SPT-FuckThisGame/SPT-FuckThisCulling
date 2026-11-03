@@ -34,8 +34,9 @@ internal readonly struct RetainedSample
     /// <summary>The projection matrix the query box tests used.</summary>
     internal readonly Matrix4x4 QueryProjection;
 
-    /// <summary>The slots a geometry mutation invalidated while the packet was in flight or retained. Read only; the engine owns the set.</summary>
-    internal readonly HashSet<int> InvalidatedEntries;
+    // The slots a geometry mutation invalidated while the packet was in flight or retained. The engine's guards own the set and share it with the sample (it is
+    // never replaced), so the sample reads it without a copy and never hands it out.
+    private readonly HashSet<int> _invalidatedEntries;
 
     /// <summary>The length of a packet that carries this engine's mask layout, in words.</summary>
     internal readonly int Words;
@@ -65,8 +66,17 @@ internal readonly struct RetainedSample
         Rotation = rotation;
         Projection = projection;
         QueryProjection = queryProjection;
-        InvalidatedEntries = invalidatedEntries;
+        _invalidatedEntries = invalidatedEntries;
         Words = words;
         CompactWords = compactWords;
     }
+
+    /// <summary>Marks every slot a geometry mutation invalidated while the packet was in flight or retained for a GPU change-mask repair.</summary>
+    /// <param name="cache">The delta cache whose lanes are marked.</param>
+    internal void MarkGpuRepairs(VisibilityDeltaCache cache)
+    {
+        foreach (int index in _invalidatedEntries)
+            cache.MarkGpuRepair(index);
+    }
 }
+

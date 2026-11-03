@@ -10,12 +10,24 @@ namespace FuckThisCulling.Native;
 internal static class NativeCullingManager
 {
     internal const string HarmonyId = PluginInfo.Guid + ".native-culling-manager";
-    internal static long SetVisibilityCalls;
-    internal static long CustomUpdateCalls;
-    internal static long LightCustomUpdateCalls;
-    internal static long MirrorMismatches;
-    internal static long MirrorMismatchesTotal;
-    internal static string Unsupported;
+    private static long _setVisibilityCalls;
+    private static long _customUpdateCalls;
+    private static long _lightCustomUpdateCalls;
+    private static long _mirrorMismatches;
+    private static long _mirrorMismatchesTotal;
+    private static string _unsupported;
+    /// <summary>SetVisibility calls the replacement ran in the current measurement window.</summary>
+    internal static long SetVisibilityCalls => _setVisibilityCalls;
+    /// <summary>Native CustomUpdate calls the replacement ran in the current measurement window.</summary>
+    internal static long CustomUpdateCalls => _customUpdateCalls;
+    /// <summary>Light CustomUpdate calls the replacement ran in the current measurement window.</summary>
+    internal static long LightCustomUpdateCalls => _lightCustomUpdateCalls;
+    /// <summary>State-mirror mismatches repaired in the current measurement window.</summary>
+    internal static long MirrorMismatches => _mirrorMismatches;
+    /// <summary>State-mirror mismatches repaired since install; windows never reset it.</summary>
+    internal static long MirrorMismatchesTotal => _mirrorMismatchesTotal;
+    /// <summary>Why the CullingManager layout is unsupported, or null while it is supported.</summary>
+    internal static string Unsupported => _unsupported;
     internal static bool MirrorActive => !ReferenceEquals(_mirroredManager, null);
     internal static string Status { get; private set; } = "CullingManager measurement off";
     private static bool _measureUpdateTimings;
@@ -144,7 +156,7 @@ internal static class NativeCullingManager
     internal static void SetUnsupported(string reason)
     {
         Relinquish("unsupported layout");
-        Unsupported = reason;
+        _unsupported = reason;
         RefreshStatus();
     }
 
@@ -224,7 +236,7 @@ internal static class NativeCullingManager
 
     private static bool Prefix(CullingManager __instance)
     {
-        if (!(_measureUpdateTimings || _logUpdateTimings || _stateMirrorLoop) || _faulted || Unsupported != null)
+        if (!(_measureUpdateTimings || _logUpdateTimings || _stateMirrorLoop) || _faulted || _unsupported != null)
             return true;
         _stage = Stage.Finish;
         try
@@ -351,7 +363,7 @@ internal static class NativeCullingManager
             lights++;
         obj.SetVisibility(entry.JobVisibilityFlag);
         if (measure)
-            SetVisibilityCalls++;
+            _setVisibilityCalls++;
         entry.VisibilityData.InOpticFructum = false;
         NativeCustomUpdate(data, slot, measure);
     }
@@ -371,9 +383,9 @@ internal static class NativeCullingManager
         obj.CustomUpdate();
         if (measure)
         {
-            CustomUpdateCalls++;
+            _customUpdateCalls++;
             if (isLight)
-                LightCustomUpdateCalls++;
+                _lightCustomUpdateCalls++;
         }
     }
 
@@ -448,7 +460,7 @@ internal static class NativeCullingManager
         {
             entry.CullingObject.SetVisibility(flag);
             if (measure)
-                SetVisibilityCalls++;
+                _setVisibilityCalls++;
             if (!ReferenceEquals(_mirroredManager, manager))
             {
                 entry.VisibilityData.InOpticFructum = false;
@@ -478,7 +490,7 @@ internal static class NativeCullingManager
         {
             _owner[slot].CustomUpdate();
             if (measure)
-                CustomUpdateCalls++;
+                _customUpdateCalls++;
             return;
         }
         if (type == Light && !hasManager)
@@ -496,8 +508,8 @@ internal static class NativeCullingManager
         obj.CustomUpdate();
         if (measure)
         {
-            CustomUpdateCalls++;
-            LightCustomUpdateCalls++;
+            _customUpdateCalls++;
+            _lightCustomUpdateCalls++;
         }
         int actual = type == Light ? _lightCurrent((CullingLightObject)obj) : _advancedCurrent((CullingAdvancedLightObject)obj);
         if (actual != next)
@@ -522,9 +534,9 @@ internal static class NativeCullingManager
             var obj = (CullingObject)_owner[slot];
             if (_visible[slot] == obj.IsVisible && _autocull[slot] == obj.IsAutocullVisible)
                 continue;
-            MirrorMismatchesTotal++;
+            _mirrorMismatchesTotal++;
             if (measure)
-                MirrorMismatches++;
+                _mirrorMismatches++;
             SyncSlot(data, slot);
             long now = Stopwatch.GetTimestamp();
             if (!measure && (_mismatchLogStart == 0 || now - _mismatchLogStart >= Stopwatch.Frequency))
@@ -684,7 +696,7 @@ internal static class NativeCullingManager
         _windowStart = start;
         _frames = _finishTicks = _applyTicks = _scheduleTicks = _totalTicks = _maxTotalTicks = _lightsSeen = 0;
         _lastActiveCount = 0;
-        SetVisibilityCalls = CustomUpdateCalls = LightCustomUpdateCalls = MirrorMismatches = 0;
+        _setVisibilityCalls = _customUpdateCalls = _lightCustomUpdateCalls = _mirrorMismatches = 0;
         _mismatchLogLines = 0;
         _mismatchLogStart = start;
     }

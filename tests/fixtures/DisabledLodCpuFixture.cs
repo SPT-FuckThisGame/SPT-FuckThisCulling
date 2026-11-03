@@ -40,7 +40,7 @@ LODGroup GroupWithShadow(string name,out MeshRenderer[] members,out MeshRenderer
     group.RecalculateBounds();return group;
 }
 // Mirrors ShadowPolicyCpuFixture's initialized registry (real AddCandidate/Hide/Restore/RetireEntry) without GPU state;
-// the kit initializes the DisabledLods fields that an uninitialized engine skips.
+// the kit builds the engine through its production constructor and starts it outside the shadow-topology preparing phase.
 object Engine(bool enabled=true,int capacity=32,bool keep=false)
 {
     var settings=KitSettings(assembly,("KeepShadows",keep),("PreservedShadowMinDiameter",0f),("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("BoundsScale",1.05f),("BoundsPadding",.75f),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("DisableHiddenLodGroups",enabled));
@@ -75,17 +75,17 @@ object LinkSiblingShadow(object engine,LODGroup group,MeshRenderer proxy,int[] i
     KitCall(KitDisabledLods(engine),"IndexShadowState",shadowState);
     KitSet(shadowsOf,"SiblingShadowGroups",1);KitSet(shadowsOf,"SiblingShadowProxies",1);return shadowGroup;
 }
-object State(object engine,LODGroup group)=>((System.Collections.IDictionary)KitGet(KitDisabledLods(engine),"_groups"))[group];
+object State(object engine,LODGroup group)=>((System.Collections.IDictionary)KitGet(KitLodResolver(engine),"_groups"))[group];
 bool Flag(object obj,string name)=>(bool)KitGet(obj,name);
 int Count(object obj,string name)=>(int)KitGet(obj,name);
-int Pending(object engine)=>((System.Collections.IList)KitGet(KitDisabledLods(engine),"_queue")).Count-Count(KitDisabledLods(engine),"_queueHead");
-System.Collections.IList Active(object engine)=>(System.Collections.IList)KitGet(KitDisabledLods(engine),"_active");
+int Pending(object engine)=>((System.Collections.IList)KitGet(KitLodSwitch(engine),"_queue")).Count-Count(KitLodSwitch(engine),"_queueHead");
+System.Collections.IList Active(object engine)=>(System.Collections.IList)KitGet(KitLodSwitch(engine),"_active");
 string Status(object engine)=>(string)KitGet(engine,"DisabledLodStatus");
 void HideAll(object engine,int[] indices){foreach(int index in indices)KitHide(engine,index);}
 void NextFrame(object engine)
 {
     // The Editor stays paused: invalidate only the production frame stamp, not Time or global state.
-    KitSet(KitDisabledLods(engine),"_budgetFrame",Time.frameCount-1);
+    KitSet(KitLodSwitch(engine),"_budgetFrame",Time.frameCount-1);
 }
 // The Editor clock cannot be advanced: shift a queued group's dwell start and slot time into the past instead (Pump/Apply age every queued group).
 float dwell=(float)KitStatic(lodType,"DwellSeconds");
@@ -94,16 +94,16 @@ void AgeGroup(object state)
     float since=(float)KitGet(state,"hiddenSince");if(!Flag(state,"queued")||since<0f)return;
     KitSet(state,"hiddenSince",since-dwell-1f);KitSet(state,"queuedAt",(float)KitGet(state,"queuedAt")-dwell-1f);
 }
-void AgeAll(object engine){foreach(var state in ((System.Collections.IDictionary)KitGet(KitDisabledLods(engine),"_groups")).Values)AgeGroup(state);}
+void AgeAll(object engine){foreach(var state in ((System.Collections.IDictionary)KitGet(KitLodResolver(engine),"_groups")).Values)AgeGroup(state);}
 void Pump(object engine){AgeAll(engine);PumpRaw(engine);}
-void PumpRaw(object engine)=>KitCall(KitConsumer(engine),"PumpSuppressionOnly",KitConsumeContext(engine,false));
+void PumpRaw(object engine)=>KitPumpOnly(engine,KitConsumeContext(engine,false));
 void Apply(object engine){AgeAll(engine);ApplyRaw(engine);}
-void ApplyRaw(object engine)=>KitCall(KitConsumer(engine),"ApplyDisabledLods",KitCall(engine,"Context"));
-void Audit(object engine)=>KitCall(KitDisabledLods(engine),"Audit");
-// The disabled-LOD controller's census takes the engine's apply guard as an argument; slot links and resolution live in the controller's per-slot arrays.
-string CensusGroup(object engine,LODGroup group)=>(string)KitCall(KitDisabledLods(engine),"CensusGroup",group,(bool)KitGet(engine,"DisabledLodApplyBlocked"));
+void ApplyRaw(object engine)=>KitApplyDisabledLods(engine,KitCallAny(engine,"Context"));
+void Audit(object engine)=>KitCall(KitLodSwitch(engine),"Audit");
+// The disabled-LOD controller's census takes the engine's apply guard as an argument; slot links and resolution live in the membership's per-slot arrays.
+string CensusGroup(object engine,LODGroup group)=>(string)KitCall(KitDisabledLods(engine),"CensusGroup",group,(bool)KitGetAny(engine,"DisabledLodApplyBlocked"));
 string CensusMember(object engine,Renderer member)=>(string)KitCall(KitDisabledLods(engine),"CensusMember",member);
-object SlotGroup(object engine,int slot)=>((Array)KitGet(KitDisabledLods(engine),"_slotGroups")).GetValue(slot);
+object SlotGroup(object engine,int slot)=>((Array)KitGet(KitLodMembership(engine),"_slotGroups")).GetValue(slot);
 bool Resolved(object engine,int slot)=>(bool)KitCall(KitDisabledLods(engine),"IsResolved",slot);
 // The controller's shadow-state index is not rebuilt lazily from the engine any more: re-index the hand-linked states, as the finalize step does after a reset.
 void ResetShadowStates(object engine,params object[] states){KitCall(KitDisabledLods(engine),"ResetShadowStates");foreach(var s in states)KitCall(KitDisabledLods(engine),"IndexShadowState",s);}
@@ -135,17 +135,17 @@ object RetainedOf(object gate)=>KitGet(gate,"Retained");
 void GateRig(object gate)
 {
     if(KitGet(gate,"_snapshot")!=null)return;
-    var saved=Activator.CreateInstance(snapshotType,true);KitSet(saved,"WorkerDisabled",originalWorker);KitSet(saved,"SwitchersAllowed",originalAllow);KitSet(gate,"_snapshot",saved);
+    var saved=Activator.CreateInstance(snapshotType,true);KitSet(saved,"_workerDisabled",originalWorker);KitSet(saved,"_switchersAllowed",originalAllow);KitSet(gate,"_snapshot",saved);
 }
 void GateHold(object engine,MeshRenderer renderer,bool follower)
 {
     var gate=KitGate(engine);GateRig(gate);
     var baseline=Activator.CreateInstance(gateFlagsType);KitSet(baseline,"Enabled",true);KitSet(baseline,"Forced",false);
-    ((System.Collections.IDictionary)KitGet(KitGet(gate,"_snapshot"),"Renderers")).Add(renderer,baseline);
+    ((System.Collections.IDictionary)KitGet(KitGet(gate,"_snapshot"),"_renderers")).Add(renderer,baseline);
     ((HashSet<Renderer>)KitGet(gate,"_details")).Add(renderer);
     var state=Activator.CreateInstance(retainedType,true);
     KitSet(state,"Baseline",baseline);KitSet(state,"ExpectedEnabled",true);KitSet(state,"ExpectedForced",false);KitSet(state,"Follower",follower);KitSet(state,"Uncertain",follower);
-    if(follower){((List<Renderer>)KitGet(gate,"Retained._followOrder")).Add(renderer);KitSet(state,"InFollowOrder",true);}
+    if(follower){((List<Renderer>)KitGet(gate,"Retained._followers._followOrder")).Add(renderer);KitSet(state,"InFollowOrder",true);}
     ((System.Collections.IDictionary)KitGet(gate,"Retained._retainedDetails")).Add(renderer,state);((System.Collections.IDictionary)KitGet(gate,"Retained._retainedHistory")).Add(renderer,state);
     KitCall(RetainedOf(gate),"ApplyRetainedVisibility",renderer,false);
 }
@@ -175,7 +175,7 @@ try
     {
         var engine=Engine(false);var group=Group("setting off",out var members);var indices=RegisterAll(engine,members);HideAll(engine,indices);Pump(engine);
         Check(members.All(r=>r.forceRenderingOff)&&indices.All(i=>KitOwned(engine,i)),"setting off still uses ordinary renderer-owned hides");
-        Check(group.enabled&&((System.Collections.IDictionary)KitGet(KitDisabledLods(engine),"_groups")).Count==0&&Pending(engine)==0&&Count(KitDisabledLods(engine),"DisabledGroupCount")==0&&Count(KitDisabledLods(engine),"TrackedGroupCount")==0&&Status(engine)=="","setting off never tracks, queues or disables a fully hidden group");
+        Check(group.enabled&&((System.Collections.IDictionary)KitGet(KitLodResolver(engine),"_groups")).Count==0&&Pending(engine)==0&&Count(KitDisabledLods(engine),"DisabledGroupCount")==0&&Count(KitDisabledLods(engine),"TrackedGroupCount")==0&&Status(engine)=="","setting off never tracks, queues or disables a fully hidden group");
         Check(KitStat(KitDisabledLods(engine),"Applies")==0&&KitStat(KitDisabledLods(engine),"Releases")==0,"setting off keeps apply/release counters zero");
         KitRestoreAll(engine);Check(group.enabled&&members.All(r=>!r.forceRenderingOff)&&KitStat(KitDisabledLods(engine),"Releases")==0,"setting off restores ordinary native flags without any LOD release");
     }
@@ -299,7 +299,7 @@ try
         }
         Check(Pending(engine)==groupCount&&states.All(s=>Flag(s,"queued"))&&groups.All(g=>g.enabled),"every single-member group queues without disabling before apply");
         Apply(engine);
-        Check(Count(KitDisabledLods(engine),"DisabledGroupCount")==perFrame&&KitStat(KitDisabledLods(engine),"Applies")==perFrame&&Pending(engine)==groupCount-perFrame&&Count(KitDisabledLods(engine),"_attempts")==perFrame,"first frame disables exactly the budget of 128 groups");
+        Check(Count(KitDisabledLods(engine),"DisabledGroupCount")==perFrame&&KitStat(KitDisabledLods(engine),"Applies")==perFrame&&Pending(engine)==groupCount-perFrame&&Count(KitLodSwitch(engine),"_attempts")==perFrame,"first frame disables exactly the budget of 128 groups");
         Check(groups.Take(perFrame).All(g=>!g.enabled)&&groups.Skip(perFrame).All(g=>g.enabled),"the budget disables groups strictly in queue order");
         Apply(engine);Check(KitStat(KitDisabledLods(engine),"Applies")==perFrame&&Pending(engine)==groupCount-perFrame,"a second call in the same frame cannot renew the budget");
         NextFrame(engine);Apply(engine);
@@ -323,10 +323,10 @@ try
         firsts[groupCount-1].forceRenderingOff=false;
         Audit(engine);
         Check(KitStat(KitDisabledLods(engine),"AuditReleases")==0&&!groups[groupCount-1].enabled&&Count(KitDisabledLods(engine),"DisabledGroupCount")==groupCount,"one audit visits at most 32 of the 33 active groups and stops before the externally revealed last one");
-        Check(Count(KitDisabledLods(engine),"_auditCursor")==auditPerFrame&&Count(KitDisabledLods(engine),"_membershipCursor")==membershipPerFrame,"audit and membership cursors advance independently by 32 and 2 per audit");
+        Check(Count(KitLodSwitch(engine),"_auditCursor")==auditPerFrame&&Count(KitLodSwitch(engine),"_membershipCursor")==membershipPerFrame,"audit and membership cursors advance independently by 32 and 2 per audit");
         Audit(engine);
         Check(groups[groupCount-1].enabled&&KitStat(KitDisabledLods(engine),"AuditReleases")==1&&KitStat(KitDisabledLods(engine),"Releases")==1&&Count(KitDisabledLods(engine),"DisabledGroupCount")==groupCount-1&&Active(engine).Count==groupCount-1,"the next audit resumes round-robin and releases the externally revealed group");
-        Check(Count(KitDisabledLods(engine),"_membershipCursor")==membershipPerFrame*2,"the membership cursor keeps its own position across audits");
+        Check(Count(KitLodSwitch(engine),"_membershipCursor")==membershipPerFrame*2,"the membership cursor keeps its own position across audits");
         Check(Active(engine).Cast<object>().Select((s,i)=>Flag(s,"disabled")&&Count(s,"activeIndex")==i).All(v=>v),"audit release keeps every active index consistent with the dense active list");
         KitRestoreAll(engine);
         Check(groups.All(g=>g.enabled)&&firsts.All(r=>!r.forceRenderingOff)&&Count(KitDisabledLods(engine),"DisabledGroupCount")==0&&Active(engine).Count==0,"RestoreAll releases every remaining audit-bound group and restores every member");
@@ -338,7 +338,7 @@ try
         Apply(engine);
         float stamp=(float)KitGet(state,"membershipValidatedAt");
         Check(!group.enabled&&Flag(state,"disabled")&&!float.IsInfinity(stamp)&&KitStat(KitDisabledLods(engine),"Applies")==1,"the first apply of a group validates membership and stamps it");
-        KitCall(KitDisabledLods(engine),"Release",state);Check(group.enabled&&!Flag(state,"disabled"),"fixture released the group for a re-apply");
+        KitCall(KitLodSwitch(engine),"Release",state);Check(group.enabled&&!Flag(state,"disabled"),"fixture released the group for a re-apply");
         var replacement=Cube("revalidate replacement member",group.transform);KitRegister(engine,replacement);
         group.SetLODs(new[]{new LOD(.5f,new Renderer[]{members[0],replacement}),new LOD(.1f,new Renderer[]{members[2]})});
         KitCall(KitDisabledLods(engine),"RequeueAll");NextFrame(engine);Apply(engine);
@@ -349,7 +349,7 @@ try
     {
         var engine=Engine();var group=Group("revalidate expired",out var members);var indices=RegisterAll(engine,members);HideAll(engine,indices);var state=State(engine,group);
         Apply(engine);Check(!group.enabled&&Flag(state,"disabled")&&KitStat(KitDisabledLods(engine),"Applies")==1,"expired-stamp group first disables");
-        KitCall(KitDisabledLods(engine),"Release",state);
+        KitCall(KitLodSwitch(engine),"Release",state);
         var replacement=Cube("expired replacement member",group.transform);KitRegister(engine,replacement);
         group.SetLODs(new[]{new LOD(.5f,new Renderer[]{members[0],replacement}),new LOD(.1f,new Renderer[]{members[2]})});
         KitSet(state,"membershipValidatedAt",float.NegativeInfinity);
@@ -508,8 +508,8 @@ try
         // A shadow reset forgets the group (instead of leaving it ineligible forever); the catch-up pass re-resolves its owned members.
         var engine=Engine();var mixed=Mixed(engine,"reset then catch-up",false);
         ResetShadowStates(engine,mixed.shadowState);
-        Check(Count(KitDisabledLods(engine),"TrackedGroupCount")==0&&Count(KitDisabledLods(engine),"IneligibleGroupCount")==0&&!((System.Collections.IDictionary)KitGet(KitDisabledLods(engine),"_groups")).Contains(mixed.group)&&mixed.indices.All(i=>!Resolved(engine,i)&&SlotGroup(engine,i)==null),"a shadow reset drops the group and unresolves its members");
-        KitCall(KitDisabledLods(engine),"StartCatchup");KitCall(KitConsumer(engine),"StepDisabledLodCatchup",KitCall(engine,"Context"));
+        Check(Count(KitDisabledLods(engine),"TrackedGroupCount")==0&&Count(KitDisabledLods(engine),"IneligibleGroupCount")==0&&!((System.Collections.IDictionary)KitGet(KitLodResolver(engine),"_groups")).Contains(mixed.group)&&mixed.indices.All(i=>!Resolved(engine,i)&&SlotGroup(engine,i)==null),"a shadow reset drops the group and unresolves its members");
+        KitCall(KitDisabledLods(engine),"StartCatchup");KitStepDisabledLodCatchup(engine,KitCallAny(engine,"Context"));
         var state=State(engine,mixed.group);
         Check(!ReferenceEquals(state,mixed.state)&&!Flag(state,"ineligible")&&Count(state,"hidden")==3&&Count(state,"shadowHidden")==1&&Flag(state,"queued")&&ReferenceEquals(KitGet(mixed.shadowState,"lodGroup"),state)&&!(bool)KitGet(KitDisabledLods(engine),"CatchupActive"),"catch-up re-resolves the owned members into a fresh eligible group that links the proxy again");
         Apply(engine);Check(!mixed.group.enabled&&Flag(state,"disabled"),"the re-resolved group disables after its dwell");
@@ -525,7 +525,7 @@ try
         KitCall(KitDisabledLods(engine),"BeginShadowFinalize");KitCall(KitDisabledLods(engine),"EndShadowFinalize");
         KitCall(KitShadows(engine),"SetGroupSuppressed",shadowGroup,true);
         Check(Flag(shadowState,"suppressed")&&!proxy.enabled,"the sibling proxy is suppressed once the topology is final");
-        KitCall(KitDisabledLods(engine),"StartCatchup");KitCall(KitConsumer(engine),"StepDisabledLodCatchup",KitCall(engine,"Context"));
+        KitCall(KitDisabledLods(engine),"StartCatchup");KitStepDisabledLodCatchup(engine,KitCallAny(engine,"Context"));
         var state=State(engine,group);
         Check(!Flag(state,"ineligible")&&((Array)KitGet(state,"shadowMembers")).Length==1&&Count(state,"hidden")==3&&Count(state,"shadowHidden")==1&&Flag(state,"queued"),"catch-up resolves the deferred members with the tracked proxy as a shadow member");
         Apply(engine);Check(!group.enabled&&Flag(state,"disabled"),"the group with a tracked sibling proxy disables");
@@ -538,7 +538,7 @@ try
         Check(KitGateHeldCount(engine)==0&&!KitGateHeld(engine,indices[2])&&(bool)KitCall(RetainedOf(gate),"HidesDetail",members[2]),"a gate hide before the hooks are bound is not counted");
         KitBindGateObserver(engine);KitHide(engine,indices[0]);KitHide(engine,indices[1]);var state=State(engine,group);
         Check(Count(state,"hidden")==2&&!Flag(state,"queued"),"the unnoticed gate hide leaves the group incomplete");
-        KitCall(KitDisabledLods(engine),"StartCatchup");KitCall(KitConsumer(engine),"StepDisabledLodCatchup",KitCall(engine,"Context"));
+        KitCall(KitDisabledLods(engine),"StartCatchup");KitStepDisabledLodCatchup(engine,KitCallAny(engine,"Context"));
         Check(KitGateHeldCount(engine)==1&&KitGateHeld(engine,indices[2])&&Count(state,"hidden")==3&&Flag(state,"queued")&&!(bool)KitGet(KitDisabledLods(engine),"CatchupActive"),"catch-up replays the gate hide into the group and queues it");
         Apply(engine);Check(!group.enabled&&Flag(state,"disabled"),"the replayed group disables after its dwell");
         KitRestoreAll(engine);
@@ -556,10 +556,10 @@ try
         var engine=Engine(capacity:64);var gate=KitGate(engine);var group=Group("pc proxy member",out var members);var indices=RegisterAll(engine,members);
         GateRig(gate);
         var baseline=Activator.CreateInstance(gateFlagsType);KitSet(baseline,"Enabled",true);KitSet(baseline,"Forced",false);
-        ((System.Collections.IDictionary)KitGet(KitGet(gate,"_snapshot"),"Renderers")).Add(members[2],baseline);
+        ((System.Collections.IDictionary)KitGet(KitGet(gate,"_snapshot"),"_renderers")).Add(members[2],baseline);
         ((HashSet<Renderer>)KitGet(gate,"Proxies")).Add(members[2]);members[2].enabled=false;
         Check((bool)KitCall(RetainedOf(gate),"HidesDetail",members[2]),"a suppressed PC proxy is held by the gate");
-        KitCall(KitDisabledLods(engine),"StartCatchup");KitCall(KitConsumer(engine),"StepDisabledLodCatchup",KitCall(engine,"Context"));
+        KitCall(KitDisabledLods(engine),"StartCatchup");KitStepDisabledLodCatchup(engine,KitCallAny(engine,"Context"));
         Check(KitGateHeld(engine,indices[2])&&KitGateHeldCount(engine)==1,"replay counts the suppressed proxy");
         KitHide(engine,indices[0]);KitHide(engine,indices[1]);var state=State(engine,group);Apply(engine);
         Check(!group.enabled&&Flag(state,"disabled"),"engine-owned members plus a suppressed proxy disable the group");
@@ -594,7 +594,7 @@ try
         var steady=Group("dwell steady",out var steadyMembers);var steadyIndices=RegisterAll(engine,steadyMembers);HideAll(engine,steadyIndices);var steadyState=State(engine,steady);
         Check(dwell==.75f&&Flag(steadyState,"queued")&&(float)KitGet(steadyState,"hiddenSince")>=0f&&Pending(engine)==1,"completing a group starts the 0.75 s dwell and queues it");
         NextFrame(engine);ApplyRaw(engine);
-        Check(steady.enabled&&!Flag(steadyState,"disabled")&&Flag(steadyState,"queued")&&Pending(engine)==1&&KitStat(KitDisabledLods(engine),"Applies")==0&&Count(KitDisabledLods(engine),"_attempts")==0,"a group inside its dwell is neither disabled nor charged to the 128/frame budget and keeps its slot");
+        Check(steady.enabled&&!Flag(steadyState,"disabled")&&Flag(steadyState,"queued")&&Pending(engine)==1&&KitStat(KitDisabledLods(engine),"Applies")==0&&Count(KitLodSwitch(engine),"_attempts")==0,"a group inside its dwell is neither disabled nor charged to the 128/frame budget and keeps its slot");
         var flipper=Group("dwell flipper",out var flipMembers);var flipIndices=RegisterAll(engine,flipMembers);HideAll(engine,flipIndices);var flipState=State(engine,flipper);
         long releases=KitStat(KitDisabledLods(engine),"Releases");
         KitRestore(engine,flipIndices[1]);
@@ -622,7 +622,7 @@ try
         KitRestore(engine,aIndices[0]);KitHide(engine,aIndices[0]);
         Check(Flag(aState,"queued")&&Pending(engine)==2&&(float)KitGet(aState,"hiddenSince")>(float)KitGet(aState,"queuedAt"),"a re-hidden group keeps its single slot with a dwell start later than the slot time");
         AgeGroup(bState);NextFrame(engine);ApplyRaw(engine);
-        Check(!b.enabled&&Flag(bState,"disabled")&&KitStat(KitDisabledLods(engine),"Applies")==1&&Count(KitDisabledLods(engine),"_attempts")==1,"the ready group behind a stale head is disabled and only it is charged to the budget");
+        Check(!b.enabled&&Flag(bState,"disabled")&&KitStat(KitDisabledLods(engine),"Applies")==1&&Count(KitLodSwitch(engine),"_attempts")==1,"the ready group behind a stale head is disabled and only it is charged to the budget");
         Check(a.enabled&&!Flag(aState,"disabled")&&Flag(aState,"queued")&&Pending(engine)==1&&(float)KitGet(aState,"hiddenSince")==(float)KitGet(aState,"queuedAt"),"the re-hidden group moved to its real position and still waits for its dwell");
         AgeGroup(aState);NextFrame(engine);ApplyRaw(engine);
         Check(!a.enabled&&Flag(aState,"disabled")&&KitStat(KitDisabledLods(engine),"Applies")==2&&Pending(engine)==0,"the re-hidden group disables once its own dwell elapsed");

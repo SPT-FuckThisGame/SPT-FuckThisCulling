@@ -24,15 +24,15 @@ object Packet(uint packed0,uint packed1)
     var s=KitNewQuerySlot(engine);KitSet(s,"token",++token);var data=new uint[8];data[4]=packed0;data[5]=packed1;KitSet(s,"data",data);KitSet(s,"queryProjection",Matrix4x4.identity);KitSnapshotCoverage(engine,s);KitSet(engine,"_retained",s);KitNewFrame(engine);return s;
 }
 void Consume(uint a0=0x01010101u,uint a1=0x01010101u,string reason="")
-{Packet(a0,a1);KitCall(engine,"ConsumeRetained",reason);}
+{Packet(a0,a1);KitCallAny(engine,"ConsumeRetained",reason);}
 try
 {
     for(int i=0;i<3;i++)Consume();Check(renderers.All(r=>r.forceRenderingOff),"initial proof hides eight candidates");
-    long writes=(long)KitGet(engine,"StateWrites"),resets=(long)KitGet(engine,"ClassificationResets"),clock=KitConfirmationClock(engine);
+    long writes=(long)KitGetAny(engine,"StateWrites"),resets=(long)KitGetAny(engine,"ClassificationResets"),clock=KitConfirmationClock(engine);
     Consume(reason:"rotation/cut");
-    Check(renderers.All(r=>r.forceRenderingOff)&&(long)KitGet(engine,"StateWrites")==writes,"turning retains every existing native hide");
-    Check((long)KitGet(engine,"ClassificationResets")==resets&&KitConfirmationClock(engine)==clock,"turning does not reset classifications or advance hide proof");
-    Check((long)KitGet(engine,"IncrementalPoseResults")==1&&(int)KitGet(engine,"ChangedRenderers")==0,"unchanged moving sample has no decoded renderer deltas");
+    Check(renderers.All(r=>r.forceRenderingOff)&&(long)KitGetAny(engine,"StateWrites")==writes,"turning retains every existing native hide");
+    Check((long)KitGetAny(engine,"ClassificationResets")==resets&&KitConfirmationClock(engine)==clock,"turning does not reset classifications or advance hide proof");
+    Check((long)KitGetAny(engine,"IncrementalPoseResults")==1&&(int)KitGetAny(engine,"ChangedRenderers")==0,"unchanged moving sample has no decoded renderer deltas");
     Consume(0x01010100u,reason:"rotation/cut");
     Check(!renderers[0].forceRenderingOff&&renderers.Skip(1).All(r=>r.forceRenderingOff),"moving sample reveals only newly visible renderer");
     Consume(0x01010200u,reason:"translation/cut");
@@ -44,9 +44,9 @@ try
     Check(renderers.All(r=>r.forceRenderingOff),"fresh confirmation resumes incrementally without global restart");
     Consume(reason:"projection");Consume(reason:"projection jitter");
     Check(renderers.All(r=>r.forceRenderingOff),"projection lag retains existing state without new hiding");
-    KitSet(cfg,"HideBudget._typedValue",2);KitSet(KitConsumer(engine),"_expiryFrame",-1);writes=(long)KitGet(engine,"RestoreTransitions");Consume(reason:"age");
-    Check((long)KitGet(engine,"RestoreTransitions")-writes==2&&renderers.Count(r=>r.forceRenderingOff)==6,"expired GPU result drains only bounded visibility recovery");
-    KitCall(engine,"ConsumeRetained","age");Check((long)KitGet(engine,"RestoreTransitions")-writes==2,"duplicate callback shares stale recovery budget");
+    KitSet(cfg,"HideBudget._typedValue",2);KitSet(KitRestoreTriggers(engine),"_expiryFrame",-1);writes=(long)KitGetAny(engine,"RestoreTransitions");Consume(reason:"age");
+    Check((long)KitGetAny(engine,"RestoreTransitions")-writes==2&&renderers.Count(r=>r.forceRenderingOff)==6,"expired GPU result drains only bounded visibility recovery");
+    KitCallAny(engine,"ConsumeRetained","age");Check((long)KitGetAny(engine,"RestoreTransitions")-writes==2,"duplicate callback shares stale recovery budget");
     Consume(reason:"generation");Check(renderers.All(r=>!r.forceRenderingOff),"actual generation fault remains fail-open");
     var cache=KitGet(engine,"_deltaCache");KitCall(cache,"PrimeOutside");var outside=new uint[8];for(int i=4;i<outside.Length;i++)outside[i]=0x03030303u;
     KitCall(cache,"Update",outside,4);Check((int)KitGet(cache,"ChangedCount")==0,"outside baseline skips all initial outside lanes");

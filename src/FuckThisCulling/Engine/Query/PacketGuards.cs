@@ -84,11 +84,26 @@ internal sealed class PacketGuards
     /// <param name="slot">The ring position.</param>
     internal HashSet<int> Invalidated(int slot) => _invalidatedEntries[slot];
 
-    /// <summary>The ring slot's registry-version snapshot, or null when no traced snapshot allocated one.</summary>
+    /// <summary>
+    /// Reads one entry of the ring slot's registry-version snapshot without exposing the snapshot array. False, with <paramref name="version"/> 0, when no traced
+    /// snapshot allocated one or <paramref name="index"/> lies outside it.
+    /// </summary>
     /// <param name="slot">The ring position.</param>
-    internal int[] Versions(int slot) => _entryVersions[slot];
+    /// <param name="index">The registry slot whose recorded version is read.</param>
+    /// <param name="version">The version the snapshot recorded for <paramref name="index"/>.</param>
+    internal bool TryGetVersion(int slot, int index, out int version)
+    {
+        var versions = _entryVersions[slot];
+        if (versions == null || (uint)index >= (uint)versions.Length)
+        {
+            version = 0;
+            return false;
+        }
+        version = versions[index];
+        return true;
+    }
 
-    /// <summary>Whether the ring slot's last snapshot filled <see cref="Versions"/>; false when it was taken without a trace.</summary>
+    /// <summary>Whether the ring slot's last snapshot filled the version snapshot; false when it was taken without a trace.</summary>
     /// <param name="slot">The ring position.</param>
     internal bool VersionsValid(int slot) => _versionSnapshotValid[slot];
 

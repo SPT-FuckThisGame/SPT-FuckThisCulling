@@ -14,7 +14,7 @@ internal sealed class ShadowRecorders
     private readonly ProfilerRecorder[] _recorders = new ProfilerRecorder[Width];
     private readonly long[] _values = new long[72000 * Width];
     private int _count;
-    private sealed class Entry
+    private sealed class ShadowProbe
     {
         internal string name;
         internal string unit = "unavailable";
@@ -28,7 +28,7 @@ internal sealed class ShadowRecorders
         "Shadows.CullShadowCastersDirectional", "Shadows.CullShadowCastersLocal", "Shadows.PrepareShadowmap", "Shadows.ExtractCasters",
         "Shadows.SplitAndSortCasters", "Culling", "DistantShadowObjects"
     };
-    private static int Compare(Entry a, Entry b)
+    private static int Compare(ShadowProbe a, ShadowProbe b)
     {
         int n = StringComparer.Ordinal.Compare(a.name, b.name);
         return n != 0 ? n : StringComparer.Ordinal.Compare(a.category.Name, b.category.Name);
@@ -38,8 +38,8 @@ internal sealed class ShadowRecorders
         Dispose();
         _count = 0;
         var handles = new List<ProfilerRecorderHandle>();
-        var available = new List<Entry>();
-        var selected = new List<Entry>();
+        var available = new List<ShadowProbe>();
+        var selected = new List<ShadowProbe>();
         string discoveryError = null;
         try
         {
@@ -50,7 +50,7 @@ internal sealed class ShadowRecorders
                 string name = d.Name;
                 if (name.IndexOf("Shadow", StringComparison.OrdinalIgnoreCase) < 0 && name.IndexOf("Cull", StringComparison.OrdinalIgnoreCase) < 0)
                     continue;
-                available.Add(new Entry { name = name, category = d.Category, unit = d.UnitType.ToString(), data = d.DataType.ToString() });
+                available.Add(new ShadowProbe { name = name, category = d.Category, unit = d.UnitType.ToString(), data = d.DataType.ToString() });
             }
         }
         catch (Exception error)
@@ -62,7 +62,7 @@ internal sealed class ShadowRecorders
         foreach (string name in Priority)
         {
             var entry = available.Find(e => e.name == name);
-            selected.Add(entry ?? new Entry { name = name, category = ProfilerCategory.Render });
+            selected.Add(entry ?? new ShadowProbe { name = name, category = ProfilerCategory.Render });
         }
         try
         {

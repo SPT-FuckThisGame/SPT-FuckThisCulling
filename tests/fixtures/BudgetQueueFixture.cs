@@ -9,8 +9,8 @@ int checks=0;void Check(bool value,string message){checks++;if(!value)throw new 
 var settings=KitSettings(assembly,("KeepShadows",true),("StableQueries",1),("CoverJitterCycle",false),("HideBudget",1),("MaxExternalStatusChecksPerFrame",2),("MaxAge",6),("StartupHideWarmupSeconds",0f),("StartupMaxNewHidesPerFrame",3),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f),("PreservedShadowMinDiameter",0f));
 var engine=KitEngine(assembly,4,settings,KitHost(assembly,null,0),null);var cfg=KitSettingsOf(engine);
 var hideBudget=KitGet(cfg,"HideBudget");var startupWarmupSeconds=KitGet(cfg,"StartupHideWarmupSeconds");var startupHideBudget=KitGet(cfg,"StartupMaxNewHidesPerFrame");
-// The kit initializes the full registry; restore the minimal uninitialized state this fixture always ran with.
-KitSet(engine,"_pc",null);KitSet(KitConsumer(engine),"_gate",null);KitSet(KitLifecycle(engine),"_gate",null);KitSet(KitPipeline(engine),"_mask",0);KitSet(KitRegistry(engine),"_open",false);KitSet(KitConfirmation(engine),"_admissionToken",-1);KitSet(KitPipeline(engine),"_slots",Array.CreateInstance(slotType,0));
+// The kit initializes the full registry; restore the minimal state this fixture always ran with.
+KitSet(engine,"_pc",null);KitSet(KitFollowLanes(engine),"_gate",null);KitSet(KitLifecycle(engine),"_gate",null);KitSet(KitPipeline(engine),"_mask",0);KitSet(KitRegistry(engine),"_open",false);KitSet(KitConfirmation(engine),"_admissionToken",-1);KitSet(KitPipeline(engine),"_slots",Array.CreateInstance(slotType,0));
 var cache=KitGet(engine,"_deltaCache");
 var objects=new List<GameObject>();var renderers=new List<MeshRenderer>();var data=new uint[5];
 int Pending()=>KitPendingCount(engine);
@@ -48,9 +48,9 @@ try
     }
     Consume(0x01010101);
     Check(KitOwnedCount(engine)==1&&Pending()==0&&KitWaitingCount(engine)==3,"one hide; three mature admissions remain scheduled under shared budget");
-    long writes=(long)KitGet(engine,"StateWrites");
+    long writes=(long)KitGetAny(engine,"StateWrites");
     for(int i=0;i<8;i++)Consume(0x01010101);
-    Check((long)KitGet(engine,"StateWrites")==writes&&Pending()==0&&KitWaitingCount(engine)==3,"same-frame repeated consumption cannot exceed admission/hide budget");
+    Check((long)KitGetAny(engine,"StateWrites")==writes&&Pending()==0&&KitWaitingCount(engine)==3,"same-frame repeated consumption cannot exceed admission/hide budget");
     int first=(int)KitCall(KitCandidates(engine),"WaitingAt",0),next=(int)KitCall(KitCandidates(engine),"WaitingAt",1);
     uint visible=0x01010101u&~(255u<<(first*8));Consume(visible);
     Check(!KitWaiting(engine,first)&&KitWaitingCount(engine)==2,"new visible classification cancels mature admission immediately");
@@ -84,32 +84,32 @@ try
 
     Reset();KitSet(hideBudget,"_typedValue",4);foreach(var renderer in renderers)renderer.enabled=false;Consume(0x01010101);
     Check((int)KitGet(Hq(),"RetryCount")==4&&Pending()==0,"native-disabled entries move to status-only retry set");
-    writes=(long)KitGet(engine,"StateWrites");NewFrame();KitCall(KitScheduler(engine),"ResetDisabledChecks");
+    writes=(long)KitGetAny(engine,"StateWrites");NewFrame();KitCall(KitScheduler(engine),"ResetDisabledChecks");
     for(int statusSlot=0;statusSlot<(int)KitGet(KitRegistry(engine),"Count");statusSlot++)KitCall(Hq(),"SetNextStatusCheck",statusSlot,-1f);
     for(int i=0;i<20;i++)Consume(0x01010101);
-    Check((long)KitGet(engine,"StateWrites")==writes&&(int)KitGet(engine,"ApplyOperations")==0,"repeated native-disabled entries produce no writes or apply operations");
-    Check((int)KitGet(KitScheduler(engine),"_statusChecks")==2&&(int)KitGet(engine,"ExternalDisabledChecks")<=2,"status checks remain bounded across repeated same-frame callbacks");
+    Check((long)KitGetAny(engine,"StateWrites")==writes&&(int)KitGetAny(engine,"ApplyOperations")==0,"repeated native-disabled entries produce no writes or apply operations");
+    Check((int)KitGet(KitScheduler(engine),"_statusChecks")==2&&(int)KitGetAny(engine,"ExternalDisabledChecks")<=2,"status checks remain bounded across repeated same-frame callbacks");
     KitSet(hideBudget,"_typedValue",1);renderers[0].enabled=true;KitCall(Hq(),"SetNextStatusCheck",0,-1f);KitSet(KitScheduler(engine),"_retryCursor",RetryPosition(0));NewFrame();KitPump(engine,false);
     Check(Owned(0)&&!(bool)KitCall(Hq(),"IsRetry",0),"native re-enable returns through suppression queue and acquires ownership");
 
     Reset();KitSet(hideBudget,"_typedValue",2);Queue(0);Queue(1);KitPump(engine,false);
     Check(Owned(0)&&Owned(1),"targeted expiry setup owns two desired admitted entries");
     foreach(int index in new[]{2,3}){KitCall(KitConfirmation(engine),"AddDesired",index);KitCall(KitCandidates(engine),"SetAdmitted",index,true);}
-    KitSet(hideBudget,"_typedValue",1);KitSet(KitConfirmation(engine),"_reapplyDesired",false);KitSet(KitConsumer(engine),"_expiryFrame",-1);NewFrame();
+    KitSet(hideBudget,"_typedValue",1);KitSet(KitConfirmation(engine),"_reapplyDesired",false);KitSet(KitRestoreTriggers(engine),"_expiryFrame",-1);NewFrame();
     var beforeExpiry=Enumerable.Range(0,KitOwnedCount(engine)).Select(position=>(int)KitCall(KitLedger(engine),"OwnedAt",position)).ToArray();var expired=(List<int>)KitGet(KitConfirmation(engine),"_expiredRequeue");
     var expectedExpired=beforeExpiry.Reverse().Take(Math.Min(beforeExpiry.Length,1)).ToArray();
-    KitCall(KitConsumer(engine),"ExpireHeldVisibility",KitConsumeContext(engine,false));
+    KitCall(KitRestoreTriggers(engine),"ExpireHeldVisibility",KitConsumeContext(engine,false));
     Check(!(bool)KitGet(KitConfirmation(engine),"_reapplyDesired"),"targeted expiry does not request a full desired requeue");
     Check(expired.SequenceEqual(expectedExpired),"targeted expiry records exactly the owned indices restored within HideBudget");
     Check(expectedExpired.All(index=>!Owned(index))&&beforeExpiry.Except(expectedExpired).All(Owned),"targeted expiry restores only its bounded owned subset");
-    KitSet(KitConsumer(engine),"_holdNewOcclusion",false);KitCall(KitConsumer(engine),"PumpSuppressionOnly",KitConsumeContext(engine,false));
+    KitSet(KitConsumer(engine),"_holdNewOcclusion",false);KitPumpOnly(engine,KitConsumeContext(engine,false));
     Check(expectedExpired.All(index=>KitPending(engine,index)||Owned(index)),"targeted expiry pump requeues or reapplies every restored index");
     Check(new[]{2,3}.All(index=>!KitPending(engine,index)&&!Owned(index)),"targeted expiry pump leaves unrelated desired admitted unowned entries unqueued");
     Check(expired.Count==0,"targeted expiry pump drains expiredRequeue");
 
-    KitSet(KitConsumer(engine),"_expiryFrame",-1);NewFrame();KitCall(KitConsumer(engine),"ExpireHeldVisibility",KitConsumeContext(engine,false));
+    KitSet(KitRestoreTriggers(engine),"_expiryFrame",-1);NewFrame();KitCall(KitRestoreTriggers(engine),"ExpireHeldVisibility",KitConsumeContext(engine,false));
     Check(expired.Count==1,"full requeue setup retains an expired index");
-    KitSet(KitConfirmation(engine),"_reapplyDesired",true);KitCall(KitConsumer(engine),"PumpSuppressionOnly",KitConsumeContext(engine,false));
+    KitSet(KitConfirmation(engine),"_reapplyDesired",true);KitPumpOnly(engine,KitConsumeContext(engine,false));
     Check(Enumerable.Range(0,KitDesiredCount(engine)).Select(position=>(int)KitCall(KitCandidates(engine),"DesiredAt",position)).All(index=>KitPending(engine,index)||Owned(index)),"explicit full requeue still queues every eligible desired entry");
     Check(new[]{2,3}.All(index=>KitPending(engine,index)||Owned(index)),"explicit full requeue includes unrelated desired admitted unowned entries");
     Check(!(bool)KitGet(KitConfirmation(engine),"_reapplyDesired")&&expired.Count==0,"explicit full requeue clears its flag and expiredRequeue");

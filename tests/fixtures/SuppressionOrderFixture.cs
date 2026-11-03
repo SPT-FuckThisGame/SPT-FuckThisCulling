@@ -75,18 +75,18 @@ object LinkSiblingShadow(object engine,LODGroup group,MeshRenderer proxy,int[] i
 }
 void HideAll(object engine,int[] indices){foreach(int index in indices)KitHide(engine,index);}
 // The Editor stays paused: invalidate only the production frame stamp, not Time or global state.
-void NextFrame(object engine){KitSet(KitDisabledLods(engine),"_budgetFrame",Time.frameCount-1);}
+void NextFrame(object engine){KitSet(KitLodSwitch(engine),"_budgetFrame",Time.frameCount-1);}
 // The Editor clock cannot be advanced: shift a queued group's dwell start and slot time into the past instead.
 float dwell=(float)KitStatic(lodType,"DwellSeconds");
 void AgeAll(object engine)
 {
-    foreach(var state in ((System.Collections.IDictionary)KitGet(KitDisabledLods(engine),"_groups")).Values)
+    foreach(var state in ((System.Collections.IDictionary)KitGet(KitLodResolver(engine),"_groups")).Values)
     {
         float since=(float)KitGet(state,"hiddenSince");if(!(bool)KitGet(state,"queued")||since<0f)continue;
         KitSet(state,"hiddenSince",since-dwell-1f);KitSet(state,"queuedAt",(float)KitGet(state,"queuedAt")-dwell-1f);
     }
 }
-void Apply(object engine){AgeAll(engine);KitCall(KitConsumer(engine),"ApplyDisabledLods",KitConsumeContext(engine,false));}
+void Apply(object engine){AgeAll(engine);KitApplyDisabledLods(engine,KitConsumeContext(engine,false));}
 // Engine-owned hides only: every member hidden through production Hide, group disabled through production ApplyDisabledLods.
 (LODGroup group,MeshRenderer[] members,int[] indices) Disabled(object engine,string name)
 {
@@ -110,17 +110,17 @@ bool originalWorker=(bool)KitStatic(samplerType,"disableWorkThread"),originalAll
 void GateRig(object gate)
 {
     if(KitGet(gate,"_snapshot")!=null)return;
-    var saved=Activator.CreateInstance(snapshotType,true);KitSet(saved,"WorkerDisabled",originalWorker);KitSet(saved,"SwitchersAllowed",originalAllow);KitSet(gate,"_snapshot",saved);
+    var saved=Activator.CreateInstance(snapshotType,true);KitSet(saved,"_workerDisabled",originalWorker);KitSet(saved,"_switchersAllowed",originalAllow);KitSet(gate,"_snapshot",saved);
 }
 void GateHold(object engine,MeshRenderer renderer,bool follower)
 {
     var gate=KitGate(engine);GateRig(gate);
     var baseline=Activator.CreateInstance(gateFlagsType);KitSet(baseline,"Enabled",true);KitSet(baseline,"Forced",false);
-    ((System.Collections.IDictionary)KitGet(KitGet(gate,"_snapshot"),"Renderers")).Add(renderer,baseline);
+    ((System.Collections.IDictionary)KitGet(KitGet(gate,"_snapshot"),"_renderers")).Add(renderer,baseline);
     ((HashSet<Renderer>)KitGet(gate,"_details")).Add(renderer);
     var state=Activator.CreateInstance(retainedType,true);
     KitSet(state,"Baseline",baseline);KitSet(state,"ExpectedEnabled",true);KitSet(state,"ExpectedForced",false);KitSet(state,"Follower",follower);KitSet(state,"Uncertain",follower);
-    if(follower){((List<Renderer>)KitGet(gate,"Retained._followOrder")).Add(renderer);KitSet(state,"InFollowOrder",true);}
+    if(follower){((List<Renderer>)KitGet(gate,"Retained._followers._followOrder")).Add(renderer);KitSet(state,"InFollowOrder",true);}
     ((System.Collections.IDictionary)KitGet(gate,"Retained._retainedDetails")).Add(renderer,state);((System.Collections.IDictionary)KitGet(gate,"Retained._retainedHistory")).Add(renderer,state);
     KitCall(KitGet(gate,"Retained"),"ApplyRetainedVisibility",renderer,false);
 }

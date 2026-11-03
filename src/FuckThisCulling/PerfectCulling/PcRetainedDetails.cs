@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using FuckThisCulling.Diagnostics;
 using Koenigz.PerfectCulling;
@@ -8,10 +7,19 @@ using UnityEngine;
 
 namespace FuckThisCulling.PerfectCulling;
 
+/// <summary>
+/// Retained-detail ledger of the PC gate: every renderer the gate currently controls (startup-retained and followed details), their exact baselines,
+/// the ownership validation and the single reveal choke point, plus the hold-observer notifications. Readiness suspend/rearm lives in
+/// <see cref="RetainedReadiness"/>, the uncertain-follower index and lifecycle in <see cref="UncertainFollowers"/>, and the paced refresh in
+/// <see cref="RetainedRefreshCursor"/>. This class keeps the surface the gate and the engine call.
+/// </summary>
 internal sealed class PcRetainedDetails
 {
+    #region Records
+
     // Membership is captured once at handoff, through the same traversal as the seed.
     // Runtime refresh visits only retained/followed memberships; it never scans the registry/topology.
+    /// <summary>Passive record of one captured bake-group (or frozen switcher/cell) membership; only the gate's capture traversal and the retained preparation write it.</summary>
     internal struct RetainedSource
     {
         internal PerfectCullingCrossSceneGroup Component;
@@ -20,8 +28,11 @@ internal sealed class PcRetainedDetails
         internal AutocullLODGroupCell Cell;
         internal object SyncRoot;
     }
+    /// <summary>Passive per-renderer provenance record (baseline, expected and owned flags, follower state); only the retained components write it.</summary>
     internal sealed class RetainedDetail
     {
+        /// <summary>Shared marker for "no pooled source list"; never mutated.</summary>
+        internal static readonly List<RetainedSource> EmptySources = new List<RetainedSource>();
         internal PcGeometryGate.Flags Baseline;
         internal bool Transferred;
         internal bool ExpectedEnabled;
@@ -35,85 +46,125 @@ internal sealed class PcRetainedDetails
         internal bool InFollowOrder;
         internal List<RetainedSource> Sources = EmptySources;
     }
+
+    #endregion
+
     private readonly PcGeometryGate _gate;
+    private readonly RetainedReadiness _readiness;
+    private readonly UncertainFollowers _followers;
     // retainedDetails holds every renderer the gate currently controls: startup-retained and followed details.
     private readonly Dictionary<Renderer, RetainedDetail> _retainedDetails = new Dictionary<Renderer, RetainedDetail>();
     // Keep restoration provenance after fail-open, relinquishment and engine transfer.
     private readonly Dictionary<Renderer, RetainedDetail> _retainedHistory = new Dictionary<Renderer, RetainedDetail>();
     private readonly List<Renderer> _retainedOrder = new List<Renderer>();
     private readonly List<Renderer> _retainedMutationRenderers = new List<Renderer>();
-    private readonly List<Renderer> _retainedRearmBuffer = new List<Renderer>();
-    private readonly List<RetainedSource> _followScratch = new List<RetainedSource>();
-    // retainedStopped is permanent for this D boundary; retainedSuspended is a readiness fail-open that resumes.
     private bool _buildingRetainedSources;
-    private bool _retainedStopped;
-    private bool _retainedSuspended;
-    private bool _retainedHasStartup;
+    private bool _membershipUndecoded;
     private RetainedRefreshCursor _retainedRefresh;
-    private long _retainedGeneration = -1;
-    private long _retainedRearmGeneration = -1;
     private long _retainedRefreshPasses;
     private long _retainedReveals;
     private long _retainedRehides;
     private long _retainedVetoOnlyReveals;
-    private long _retainedResumptions;
     private Func<PerfectCullingCrossSceneGroup, int> _retainedGroupCounter;
-    private double _retainedNotReadySince = double.NaN;
-    private string _retainedFailure;
     private const int RetainedStepsPerFrame = 64;
-    // Release and resume follow log lines are each limited to one per interval (seconds).
-    private const double FollowLogInterval = 5d;
-    // Uncertain followers: bounded state, paced evaluation and a small per-frame step budget.
-    private struct FollowNode
-    {
-        internal PerfectCullingCrossSceneGroup Component;
-        internal PerfectCullingBakeGroup Group;
-        internal int Next;
-    }
-    private readonly Dictionary<Renderer, int> _followHeads = new Dictionary<Renderer, int>();
-    private readonly List<FollowNode> _followNodes = new List<FollowNode>();
-    private readonly Dictionary<PerfectCullingCrossSceneGroup, object> _followSyncRoots = new Dictionary<PerfectCullingCrossSceneGroup, object>();
-    private readonly List<Renderer> _followOrder = new List<Renderer>();
-    private RetainedRefreshCursor _followRefresh;
-    private bool _followArmed;
-    private bool _followDirty;
-    private long _followGeneration = -1;
-    private long _followPasses;
-    private long _followStarted;
-    private long _followEnded;
-    private long _followUnresolved;
-    private long _followDisarms;
-    private int _followCompactAt = 1024;
-    private double _followLogNextRelease;
-    private double _followLogNextResume;
-    // Engine registered at least one follow lane; only then does handoff capture the follower membership index.
-    private bool _followRequested;
-    private bool _membershipUndecoded;
-    private bool _buildingFollowIndex;
-    // Renderers mutated by a lifecycle owner this boundary are never followed, even without prior history.
-    private readonly HashSet<Renderer> _followTombstones = new HashSet<Renderer>();
-    private readonly Stack<List<RetainedSource>> _followListPool = new Stack<List<RetainedSource>>();
-    private static readonly List<RetainedSource> EmptySources = new List<RetainedSource>();
-    // The engine sets this only around its explicit Hi-Z-occluded claim of a follower-hidden detail.
-    private bool _claimFollowers;
-    // Follow registrations the engine deferred (per-consume budget) and retries from its overflow queue; a deferred lane is never dropped.
-    private long _followDeferred;
-    private const int FollowerStepsPerFrame = 512;
     internal string RetainedStatus => $"; retained={_retainedDetails.Count}, retained passes={_retainedRefreshPasses}, reveals={_retainedReveals}, " +
-        $"re-hides={_retainedRehides}, veto-only revealed {_retainedVetoOnlyReveals}, fail-open={_retainedFailure ?? "none"}, " +
-        $"resumed={_retainedResumptions}, uncertain follow={(_followArmed ? "armed" : "idle")} tracked={_followOrder.Count} " +
-        $"started={_followStarted} ended={_followEnded} passes={_followPasses} unresolved-revealed={_followUnresolved} capped={_followDeferred}";
+        $"re-hides={_retainedRehides}, veto-only revealed {_retainedVetoOnlyReveals}, fail-open={_readiness.Failure ?? "none"}, " +
+        $"resumed={_readiness.Resumptions}, {_followers.Status}";
 
     internal PcRetainedDetails(PcGeometryGate gate)
     {
         _gate = gate;
+        _readiness = new RetainedReadiness(this, gate);
+        _followers = new UncertainFollowers(this, gate);
     }
 
+    #region Engine follow-lane protocol
+
     // Engine follow-lane protocol: the engine never writes these flags directly.
-    internal void RequestFollowLanes() => _followRequested = true;
-    internal void BeginFollowerClaim() => _claimFollowers = true;
-    internal void EndFollowerClaim() => _claimFollowers = false;
-    internal void DeferFollow() => _followDeferred++;
+    internal void RequestFollowLanes() => _followers.RequestFollowLanes();
+    internal void BeginFollowerClaim() => _followers.BeginFollowerClaim();
+    internal void EndFollowerClaim() => _followers.EndFollowerClaim();
+    internal void DeferFollow() => _followers.DeferFollow();
+
+    #endregion
+
+    #region Ledger access for the retained parts
+
+    /// <summary>True once retention stopped permanently for this D boundary.</summary>
+    internal bool RetentionStopped => _readiness.Stopped;
+
+    /// <summary>The compiled group-counter accessor of the prepared layout; null before <see cref="PrepareRetainedSources"/>.</summary>
+    internal Func<PerfectCullingCrossSceneGroup, int> GroupCounter => _retainedGroupCounter;
+
+    /// <summary>How many startup-retained renderers the ordered ledger list holds.</summary>
+    internal int StartupOrderCount => _retainedOrder.Count;
+
+    /// <summary>The startup-retained renderer at <paramref name="index"/> of the ordered ledger list.</summary>
+    /// <param name="index">Position, below <see cref="StartupOrderCount"/>.</param>
+    internal Renderer StartupOrderAt(int index) => _retainedOrder[index];
+
+    /// <summary>Looks up the live (currently controlled) record of a renderer.</summary>
+    /// <param name="renderer">The renderer.</param>
+    /// <param name="state">The live record when found.</param>
+    internal bool TryGetLive(Renderer renderer, out RetainedDetail state) => _retainedDetails.TryGetValue(renderer, out state);
+
+    /// <summary>True when the renderer is currently controlled.</summary>
+    /// <param name="renderer">The renderer.</param>
+    internal bool IsLive(Renderer renderer) => _retainedDetails.ContainsKey(renderer);
+
+    /// <summary>Adds a live record; the renderer must not be live yet.</summary>
+    /// <param name="renderer">The renderer.</param>
+    /// <param name="state">Its provenance record.</param>
+    internal void AddLive(Renderer renderer, RetainedDetail state) => _retainedDetails.Add(renderer, state);
+
+    /// <summary>Re-arms a live record from the restoration history; the renderer must have history and must not be live yet.</summary>
+    /// <param name="renderer">The renderer.</param>
+    internal void AddLiveFromHistory(Renderer renderer) => _retainedDetails.Add(renderer, _retainedHistory[renderer]);
+
+    /// <summary>Adds or replaces a live record.</summary>
+    /// <param name="renderer">The renderer.</param>
+    /// <param name="state">Its provenance record.</param>
+    internal void SetLive(Renderer renderer, RetainedDetail state) => _retainedDetails[renderer] = state;
+
+    /// <summary>Drops a live record; its history stays.</summary>
+    /// <param name="renderer">The renderer.</param>
+    internal void RemoveLive(Renderer renderer) => _retainedDetails.Remove(renderer);
+
+    /// <summary>Looks up the restoration provenance of a renderer.</summary>
+    /// <param name="renderer">The renderer.</param>
+    /// <param name="state">The history record when found.</param>
+    internal bool TryGetHistory(Renderer renderer, out RetainedDetail state) => _retainedHistory.TryGetValue(renderer, out state);
+
+    /// <summary>Adds or replaces restoration provenance.</summary>
+    /// <param name="renderer">The renderer.</param>
+    /// <param name="state">Its provenance record.</param>
+    internal void SetHistory(Renderer renderer, RetainedDetail state) => _retainedHistory[renderer] = state;
+
+    /// <summary>True while any live record is a startup-retained detail rather than a follower.</summary>
+    internal bool HasLiveStartupDetail()
+    {
+        foreach (var state in _retainedDetails.Values)
+            if (!state.Follower)
+                return true;
+        return false;
+    }
+
+    /// <summary>Ends the startup refresh pass in progress (suspension).</summary>
+    internal void StopStartupRefresh()
+    {
+        if (_retainedRefresh != null)
+            _retainedRefresh.Stop();
+    }
+
+    /// <summary>Makes the next paced startup step restart even for the same decode generation.</summary>
+    internal void RequestStartupRepass() => _retainedRefresh?.Invalidate();
+
+    /// <summary>Releases every startup-retained hide through the reveal choke point.</summary>
+    internal void ReleaseStartupRetained() => ReleaseRetainedKind(_retainedOrder, false);
+
+    #endregion
+
+    #region Membership capture
 
     // Membership capture hooks of the gate's desired-visibility traversal.
     internal bool BuildingSources => _buildingRetainedSources;
@@ -122,7 +173,7 @@ internal sealed class PcRetainedDetails
     {
         if (_retainedDetails.TryGetValue(renderer, out var retained))
             retained.Sources.Add(source);
-        AddFollowSource(renderer, source);
+        _followers.AddFollowSource(renderer, source);
     }
 
     internal RetainedDetail History(Renderer renderer)
@@ -135,15 +186,15 @@ internal sealed class PcRetainedDetails
     // they are revealed and a later valid preparation re-derives the membership.
     internal void ReleaseForTopologyReconciliation()
     {
-        if (_retainedSuspended || AnyStartupActive())
+        if (_readiness.Suspended || _readiness.AnyStartupActive())
             FailOpenRetained("PC topology reconciliation");
-        else if (_followOrder.Count > 0 || _followHeads.Count > 0 || _retainedDetails.Count > 0)
-            ClearFollowers();
+        else if (_followers.HasOrderOrIndex || _retainedDetails.Count > 0)
+            _followers.ClearFollowers();
     }
 
     internal void RetainDetail(Renderer renderer)
     {
-        if (_retainedStopped || _retainedDetails.ContainsKey(renderer))
+        if (_readiness.Stopped || _retainedDetails.ContainsKey(renderer))
             return;
         var snapshot = _gate.CurrentSnapshot;
         if (snapshot == null || !snapshot.Renderers.TryGetValue(renderer, out var baseline))
@@ -162,57 +213,21 @@ internal sealed class PcRetainedDetails
         _retainedDetails.Add(renderer, state);
         _retainedHistory[renderer] = state;
         _retainedOrder.Add(renderer);
-        _retainedHasStartup = true;
+        _readiness.NoteStartupRetained();
         _gate.RecordHandoffOutcome(renderer, "retained");
         ValidateRetainedOwnership(renderer, state);
         NotifyDetailHidden(renderer);
     }
 
-    private void ClearFollowIndex()
-    {
-        _followHeads.Clear();
-        _followNodes.Clear();
-        _followSyncRoots.Clear();
-    }
-
-    // Called while the seed traversal captures membership: every CanDisable detail keeps its live bake-group
-    // memberships so a later Hi-Z uncertain classification can be handed back to PC visibility.
-    private void AddFollowSource(Renderer renderer, RetainedSource source)
-    {
-        if (!_buildingFollowIndex || source.Group == null || ReferenceEquals(source.Component, null) || _gate.HasExternalEnabledWriter(renderer))
-            return;
-        _followHeads.TryGetValue(renderer, out int next);
-        _followNodes.Add(new FollowNode { Component = source.Component, Group = source.Group, Next = next });
-        _followHeads[renderer] = _followNodes.Count;
-    }
-
-    private void AppendFollowSources(Renderer renderer, List<RetainedSource> into)
-    {
-        var layout = _gate.PreparedLayout;
-        if (layout == null || !_followHeads.TryGetValue(renderer, out int node))
-            return;
-        for (; node != 0; node = _followNodes[node - 1].Next)
-        {
-            var item = _followNodes[node - 1];
-            if (!_followSyncRoots.TryGetValue(item.Component, out var root))
-            {
-                root = layout.VisibilityLock.GetValue(item.Component);
-                _followSyncRoots[item.Component] = root;
-            }
-            if (root != null)
-                into.Add(new RetainedSource { Component = item.Component, Group = item.Group, SyncRoot = root });
-        }
-    }
-
     internal void PrepareRetainedSources()
     {
-        if (_retainedStopped)
+        if (_readiness.Stopped)
             return;
         bool hasRetained = _retainedDetails.Count > 0;
         var layout = _gate.PreparedLayout;
         var components = _gate.PreparedComponents;
         // The follower index is only captured when the engine registered follow lanes and a desired seed exists.
-        bool wantFollow = _followRequested && _gate.UseDesiredSeed && layout != null && components != null && components.Length > 0;
+        bool wantFollow = _followers.Requested && _gate.UseDesiredSeed && layout != null && components != null && components.Length > 0;
         if (!hasRetained && !wantFollow)
             return;
         try
@@ -222,9 +237,9 @@ internal sealed class PcRetainedDetails
             foreach (var state in _retainedDetails.Values)
                 if (!state.Follower)
                     state.Sources.Clear();
-            ClearFollowers();
+            _followers.ClearFollowers();
             _membershipUndecoded = false;
-            _buildingFollowIndex = wantFollow;
+            _followers.SetIndexCapture(wantFollow);
             _buildingRetainedSources = true;
             // Membership-only: the seed's desired map and counters are not rewritten.
             _gate.CaptureDesiredVisibility(components, _gate.PreparedSwitchers, layout);
@@ -233,7 +248,7 @@ internal sealed class PcRetainedDetails
                 if (hasRetained)
                     FailOpenRetained("cross-scene group has no matching completed decode");
                 else
-                    ClearFollowIndex();
+                    _followers.ClearFollowIndex();
                 return;
             }
             foreach (var state in _retainedDetails.Values)
@@ -249,11 +264,9 @@ internal sealed class PcRetainedDetails
                 }
             }
             ReleaseVetoOnlyRetained();
-            _retainedRefresh = new RetainedRefreshCursor(this, _retainedOrder, false);
-            _followRefresh = new RetainedRefreshCursor(this, _followOrder, true);
-            // Also correct stale applied-hidden flags on the first paced pass.
-            _retainedGeneration = -1;
-            _followGeneration = -1;
+            // Also correct stale applied-hidden flags on the first paced pass: both cursors start with a forgotten pass generation.
+            _retainedRefresh = new RetainedRefreshCursor(this, _gate, null, _retainedOrder);
+            _followers.BindRefresh();
         }
         catch (Exception error)
         {
@@ -262,7 +275,7 @@ internal sealed class PcRetainedDetails
         finally
         {
             _buildingRetainedSources = false;
-            _buildingFollowIndex = false;
+            _followers.SetIndexCapture(false);
         }
     }
 
@@ -281,6 +294,10 @@ internal sealed class PcRetainedDetails
             _retainedDetails.Remove(renderer);
         }
     }
+
+    #endregion
+
+    #region Ownership validation and reveal
 
     internal bool ValidateRetainedOwnership(Renderer renderer, RetainedDetail state)
     {
@@ -307,14 +324,14 @@ internal sealed class PcRetainedDetails
         _gate.RecordHandoffOutcome(renderer, "released");
         if (state.Follower)
         {
-            EndWant(state);
-            RecycleSources(state);
+            _followers.EndWant(state);
+            _followers.RecycleSources(state);
         }
         _retainedDetails.Remove(renderer);
         return false;
     }
 
-    private void RevealRetained(Renderer renderer, RetainedDetail state)
+    internal void RevealRetained(Renderer renderer, RetainedDetail state)
     {
         // Single choke point of every retained/follower exit (reveal, relinquish, fail-open, suspension, lifecycle release, end of follow):
         // the engine re-enables a disabled LODGroup first, before any flag below makes the member drawable.
@@ -368,6 +385,34 @@ internal sealed class PcRetainedDetails
         }
     }
 
+    internal void ReleaseRetainedKind(List<Renderer> order, bool followers)
+    {
+        foreach (var renderer in order)
+        {
+            if (renderer == null || !_retainedDetails.TryGetValue(renderer, out var state) || state.Follower != followers)
+                continue;
+            try
+            {
+                // Validate without mutating enumeration; stable order permits relinquishment.
+                if (ValidateRetainedOwnership(renderer, state))
+                {
+                    RevealRetained(renderer, state);
+                    _gate.RecordHandoffOutcome(renderer, "released");
+                }
+            }
+            catch (Exception error)
+            {
+                Log.InfoOnce("pc-retained-release", "PC retained release threw " + error.GetType().Name +
+                    "; provenance kept so Restore retries the exact baseline.");
+            }
+            _retainedDetails.Remove(renderer);
+        }
+    }
+
+    #endregion
+
+    #region Hold queries, claims and releases
+
     // True while the gate holds this renderer in a way the off-screen behind path must not take over: startup-retained
     // (seed baseline accounting, suspend/resume semantics), or an uncertain follower that is currently HIDDEN by PC desired
     // visibility (it needs nothing). A follower that leaves the renderer drawn is releasable (TryReleaseDrawnFollower).
@@ -410,7 +455,9 @@ internal sealed class PcRetainedDetails
             return _gate.CurrentSnapshot != null && !renderer.enabled && _gate.Proxies.Contains(renderer);
         return state.OwnEnabled && !state.ExpectedEnabled && !renderer.enabled || state.OwnForced && state.ExpectedForced && renderer.forceRenderingOff;
     }
-    private void NotifyDetailHidden(Renderer renderer)
+    /// <summary>Tells the hold observer about a gate hide that is already in place for <paramref name="renderer"/>.</summary>
+    /// <param name="renderer">The renderer just retained or re-armed.</param>
+    internal void NotifyDetailHidden(Renderer renderer)
     {
         var observer = _gate.HoldObserver;
         if (observer != null && HidesDetail(renderer))
@@ -423,7 +470,7 @@ internal sealed class PcRetainedDetails
         var state = _retainedDetails[renderer];
         // A follower-hidden detail transfers to the engine only through its explicit Hi-Z-occluded claim;
         // ordinary revalidation must not turn an uncertain follow into engine ownership.
-        if (state.Follower && !_claimFollowers)
+        if (state.Follower && !_followers.ClaimPermitted)
             return false;
         // Startup ownership restores to visible before the gate's native baseline restore.
         // After transfer only the engine writes; our history is used exclusively on exit.
@@ -431,7 +478,7 @@ internal sealed class PcRetainedDetails
         state.ExpectedForced = false;
         state.Transferred = true;
         if (state.Follower)
-            EndWant(state);
+            _followers.EndWant(state);
         _retainedDetails.Remove(renderer);
         _gate.RecordHandoffOutcome(renderer, "claimed");
         return true;
@@ -454,7 +501,7 @@ internal sealed class PcRetainedDetails
             return;
         }
         // While retention is suspended its details are drawn; an eligible Hi-Z entry adopts them so resumption skips them.
-        if (_retainedSuspended && _retainedHistory.TryGetValue(renderer, out state) && !state.Follower && !state.Transferred && state.OwnEnabled && state.OwnForced &&
+        if (_readiness.Suspended && _retainedHistory.TryGetValue(renderer, out state) && !state.Follower && !state.Transferred && state.OwnEnabled && state.OwnForced &&
             renderer.enabled && !renderer.forceRenderingOff && renderer.enabled == state.ExpectedEnabled && renderer.forceRenderingOff == state.ExpectedForced)
         {
             state.Transferred = true;
@@ -479,7 +526,7 @@ internal sealed class PcRetainedDetails
             return;
         // Tombstone even without history: a mutated renderer must never be followed later in this boundary.
         if (_gate.IsPcDetail(renderer))
-            _followTombstones.Add(renderer);
+            _followers.Tombstone(renderer);
         if (!_retainedHistory.TryGetValue(renderer, out var state))
             return;
         if (!state.Transferred && ValidateRetainedOwnership(renderer, state))
@@ -491,8 +538,8 @@ internal sealed class PcRetainedDetails
         state.OwnEnabled = state.OwnForced = false;
         if (state.Follower)
         {
-            EndWant(state);
-            RecycleSources(state);
+            _followers.EndWant(state);
+            _followers.RecycleSources(state);
         }
     }
 
@@ -523,136 +570,27 @@ internal sealed class PcRetainedDetails
         return true;
     }
 
-    // One reusable cursor per order list (startup-retained, uncertain-followed); claims remove dictionary entries
-    // without invalidating this stable list. Each step reads one source (or retires one empty/dead detail). The last AND
-    // source applies its decision in the SAME step, never through a budgeted reveal queue.
-    private sealed class RetainedRefreshCursor : IEnumerator
-    {
-        private readonly PcRetainedDetails _owner;
-        private readonly List<Renderer> _order;
-        private readonly bool _followers;
-        private int _index;
-        private int _sourceIndex;
-        private long _readGeneration = -1;
-        private bool _visible = true;
-        internal bool Running;
-        internal bool Interrupted;
-        internal RetainedRefreshCursor(PcRetainedDetails owner, List<Renderer> order, bool followers)
-        {
-            _owner = owner;
-            _order = order;
-            _followers = followers;
-        }
+    // Hi-Z decided (visible, or occluded without an engine claim): the follow ends and the engine lane owns the renderer.
+    internal void EndUncertain(Renderer renderer) => _followers.EndUncertain(renderer);
 
-        public object Current => null;
+    // Hi-Z reported an unowned CanDisable detail uncertain/outside: live PC desired visibility decides it.
+    internal void FollowUncertain(Renderer renderer) => _followers.FollowUncertain(renderer);
 
-        public void Reset()
-        {
-            _index = _sourceIndex = 0;
-            _visible = true;
-            Running = true;
-            Interrupted = false;
-            _readGeneration = -1;
-        }
+    #endregion
 
-        internal void Abort()
-        {
-            _index = _sourceIndex = 0;
-            _visible = true;
-            _readGeneration = -1;
-            Running = false;
-            Interrupted = true;
-            if (_followers)
-                _owner._followGeneration = -1;
-            else
-                _owner._retainedGeneration = -1;
-        }
-        internal void ObserveGeneration(long generation)
-        {
-            if (generation == _readGeneration)
-                return;
-            _readGeneration = generation;
-            _index = _sourceIndex = 0;
-            _visible = true;
-        }
-        public bool MoveNext()
-        {
-            if (_index >= _order.Count)
-            {
-                Running = false;
-                return false;
-            }
-            var renderer = _order[_index];
-            RetainedDetail state = null;
-            if (renderer == null || !_owner._retainedDetails.TryGetValue(renderer, out state))
-            {
-                _owner._retainedDetails.Remove(renderer);
-                _index++;
-                _sourceIndex = 0;
-                _visible = true;
-                return true;
-            }
-            // The other cursor owns the other kind; one renderer can sit in both orders over time.
-            if (state.Follower != _followers)
-            {
-                _index++;
-                _sourceIndex = 0;
-                _visible = true;
-                return true;
-            }
-            if (_sourceIndex < state.Sources.Count)
-            {
-                var source = state.Sources[_sourceIndex];
-                if (!PcGeometryGate.TryGroupVisible(source.Component, source.Group, source.SyncRoot, _owner._retainedGroupCounter, "retained", out bool sourceVisible))
-                {
-                    // An undecoded group leaves one followed detail undecidable: fail it open, keep the pass going.
-                    if (_followers)
-                    {
-                        _owner.RevealUnresolvedFollower(renderer, state);
-                        _index++;
-                        _sourceIndex = 0;
-                        _visible = true;
-                        return true;
-                    }
-                    Abort();
-                    return false;
-                }
-                _visible &= sourceVisible;
-                _sourceIndex++;
-            }
-            if (_sourceIndex == state.Sources.Count)
-            {
-                // A decoder can finish between source reads (including on a worker).
-                // Never combine different generations into a supposedly visible AND.
-                if (_owner._gate.DecodeCamera != null)
-                {
-                    bool ready = PcDecodeObserver.DesiredReady(out long current, out _, out _);
-                    if (!ready || current != _readGeneration)
-                    {
-                        Abort();
-                        return false;
-                    }
-                }
-                _owner.ApplyRetainedVisibility(renderer, _visible);
-                _index++;
-                _sourceIndex = 0;
-                _visible = true;
-            }
-            return true;
-        }
-    }
+    #region Paced update and fail-open
 
     internal void CheckRetainedCamera(Camera camera)
     {
-        if ((_retainedDetails.Count > 0 || _followOrder.Count > 0 || _retainedSuspended) && (camera == null || !ReferenceEquals(camera, _gate.DecodeCamera)))
+        if ((_retainedDetails.Count > 0 || _followers.TrackedCount > 0 || _readiness.Suspended) && (camera == null || !ReferenceEquals(camera, _gate.DecodeCamera)))
             FailOpenRetained("gameplay camera observer lost or replaced");
     }
 
     internal void UpdateRetainedDetails(double now)
     {
-        if (_gate.CurrentSnapshot == null || _retainedStopped)
+        if (_gate.CurrentSnapshot == null || _readiness.Stopped)
             return;
-        if (_retainedDetails.Count == 0 && !_retainedSuspended && _followOrder.Count == 0)
+        if (_retainedDetails.Count == 0 && !_readiness.Suspended && _followers.TrackedCount == 0)
             return;
         try
         {
@@ -669,18 +607,18 @@ internal sealed class PcRetainedDetails
             if (!PcDecodeObserver.DesiredReady(out long generation, out _, out string reason))
             {
                 _retainedRefresh?.Abort();
-                _followRefresh?.Abort();
+                _followers.AbortRefresh();
                 // Uncertain follows never outlive their decode: reveal immediately, resume when ready again.
-                DisarmFollowers(now, reason);
-                RetainedReadinessLost(now, reason);
+                _followers.DisarmFollowers(now, reason);
+                _readiness.RetainedReadinessLost(now, reason);
                 return;
             }
-            if (_retainedSuspended)
-                TryRearmRetained(generation);
-            ArmFollowers(now);
+            if (_readiness.Suspended)
+                _readiness.TryRearmRetained(generation);
+            _followers.ArmFollowers(now);
             bool startupHealthy = StepStartupRetained(now, generation);
             if (startupHealthy)
-                StepFollowers(generation);
+                _followers.StepFollowers(generation);
         }
         catch (Exception error)
         {
@@ -695,10 +633,9 @@ internal sealed class PcRetainedDetails
             return true;
         if (!_retainedRefresh.Running)
         {
-            if (generation == _retainedGeneration)
+            if (generation == _retainedRefresh.PassGeneration)
                 return true;
-            _retainedGeneration = generation;
-            _retainedRefresh.Reset();
+            _retainedRefresh.BeginPass(generation);
         }
         _retainedRefresh.ObserveGeneration(generation);
         // Exactly one fixed budget, even after a hitch or several completed generations.
@@ -708,391 +645,32 @@ internal sealed class PcRetainedDetails
                 if (_retainedRefresh.Interrupted)
                 {
                     PcDecodeObserver.DesiredReady(out _, out _, out string interruptedReason);
-                    RetainedReadinessLost(now, interruptedReason);
+                    _readiness.RetainedReadinessLost(now, interruptedReason);
                     return false;
                 }
                 _retainedRefreshPasses++;
                 break;
             }
-        _retainedNotReadySince = double.NaN;
+        _readiness.ConfirmReady();
         return true;
-    }
-
-    private void RetainedReadinessLost(double now, string reason)
-    {
-        if (_retainedSuspended || !AnyStartupActive())
-            return;
-        if (double.IsNaN(_retainedNotReadySince))
-            _retainedNotReadySince = now;
-        if ((reason != null && reason.IndexOf("failed", StringComparison.OrdinalIgnoreCase) >= 0) || now - _retainedNotReadySince >= PcGeometryGate.ReadinessTimeout)
-            SuspendRetained(reason ?? "desired decode readiness timed out");
-    }
-
-    private bool AnyStartupActive()
-    {
-        if (!_retainedHasStartup)
-            return false;
-        foreach (var state in _retainedDetails.Values)
-            if (!state.Follower)
-                return true;
-        _retainedHasStartup = false;
-        return false;
-    }
-
-    private void ReleaseRetainedKind(List<Renderer> order, bool followers)
-    {
-        foreach (var renderer in order)
-        {
-            if (renderer == null || !_retainedDetails.TryGetValue(renderer, out var state) || state.Follower != followers)
-                continue;
-            try
-            {
-                // Validate without mutating enumeration; stable order permits relinquishment.
-                if (ValidateRetainedOwnership(renderer, state))
-                {
-                    RevealRetained(renderer, state);
-                    _gate.RecordHandoffOutcome(renderer, "released");
-                }
-            }
-            catch (Exception error)
-            {
-                Log.InfoOnce("pc-retained-release", "PC retained release threw " + error.GetType().Name +
-                    "; provenance kept so Restore retries the exact baseline.");
-            }
-            _retainedDetails.Remove(renderer);
-        }
-    }
-
-    // Readiness fail-open: release every startup retained hide (exact baselines stay in history) but remain
-    // resumable. Camera loss, topology change and real refresh errors still stop retention (FailOpenRetained).
-    private void SuspendRetained(string reason)
-    {
-        if (_retainedStopped || _retainedSuspended)
-            return;
-        _retainedSuspended = true;
-        _retainedFailure = reason;
-        _retainedRearmGeneration = -1;
-        _retainedNotReadySince = double.NaN;
-        if (_retainedRefresh != null)
-            _retainedRefresh.Running = false;
-        ReleaseRetainedKind(_retainedOrder, false);
-        _retainedHasStartup = false;
-        _gate.SafeLog("PC retained details failed open: " + reason + "; all retained hides released, retention suspended until completed desired decode is ready again");
-    }
-
-    // Re-derive the still-unclaimed bake-backed set once per completed decode: same eligibility as the original
-    // retention, minus Hi-Z claims, lifecycle releases and renderers another owner wrote while suspended.
-    private void TryRearmRetained(long generation)
-    {
-        if (generation == _retainedRearmGeneration)
-            return;
-        _retainedRearmGeneration = generation;
-        var candidates = _retainedRearmBuffer;
-        candidates.Clear();
-        foreach (var renderer in _retainedOrder)
-        {
-            if (renderer == null || !_retainedHistory.TryGetValue(renderer, out var state) || state.Follower || state.Transferred || !state.OwnEnabled || !state.OwnForced ||
-                state.Sources.Count == 0 || _retainedDetails.ContainsKey(renderer))
-                continue;
-            // A mismatch means the engine or another owner wrote the renderer after fail-open: not ours to re-hide.
-            if (renderer.enabled != state.ExpectedEnabled || renderer.forceRenderingOff != state.ExpectedForced)
-                continue;
-            foreach (var source in state.Sources)
-                if (!PcGeometryGate.TryGroupVisible(source.Component, source.Group, source.SyncRoot, _retainedGroupCounter, "retained", out _))
-                {
-                    candidates.Clear();
-                    return;
-                }
-            candidates.Add(renderer);
-        }
-        // The whole membership read must belong to one completed decode.
-        if (!PcDecodeObserver.DesiredReady(out long confirmed, out _, out _) || confirmed != generation)
-        {
-            candidates.Clear();
-            _retainedRearmGeneration = -1;
-            return;
-        }
-        int count = candidates.Count;
-        foreach (var renderer in candidates)
-        {
-            _retainedDetails.Add(renderer, _retainedHistory[renderer]);
-            _gate.RecordHandoffOutcome(renderer, "retained");
-            NotifyDetailHidden(renderer);
-        }
-        candidates.Clear();
-        _retainedSuspended = false;
-        _retainedNotReadySince = double.NaN;
-        if (count == 0)
-            return;
-        string previous = _retainedFailure;
-        _retainedHasStartup = true;
-        _retainedFailure = null;
-        _retainedResumptions++;
-        // Paced live bake-group refresh re-hides at the normal 64-step frame budget; nothing is hidden here.
-        _retainedGeneration = -1;
-        _gate.SafeLog("PC retained details resumed: " + count + " unclaimed bake-backed details re-armed at decode generation " + generation +
-            " after readiness loss (" + previous + ")");
     }
 
     internal void FailOpenRetained(string reason)
     {
-        if (_retainedStopped)
+        if (!_readiness.Stop(reason))
             return;
-        _retainedStopped = true;
-        _retainedFailure = reason;
-        _retainedSuspended = false;
         if (_retainedRefresh != null)
-            _retainedRefresh.Running = false;
-        if (_followRefresh != null)
-            _followRefresh.Running = false;
-        _followArmed = false;
+            _retainedRefresh.Stop();
+        _followers.Halt();
         ReleaseRetainedKind(_retainedOrder, false);
-        ClearFollowers();
+        _followers.ClearFollowers();
         _retainedDetails.Clear();
         _gate.SafeLog("PC retained details failed open: " + reason + "; all retained hides released, retention stopped");
     }
 
-    // ---- Hi-Z uncertain PC details follow PC live desired visibility ----
-    // The engine reports unowned CanDisable details whose Hi-Z lane is uncertain/outside. While completed matching
-    // desired decode is ready the gate hides them while any bake group's completed desired decode hides them (the same
-    // AND-visibility rule as retained details; switcher/cell terms stay frozen in D); otherwise they stay drawn exactly
-    // as before. Visible reveals immediately; occluded follower-hidden details transfer to the engine through ClaimRetainedHidden.
-    internal void FollowUncertain(Renderer renderer)
-    {
-        var snapshot = _gate.CurrentSnapshot;
-        if (renderer == null || snapshot == null || _retainedStopped || _followHeads.Count == 0 || _followTombstones.Contains(renderer))
-            return;
-        if (_retainedDetails.TryGetValue(renderer, out var active) && active.Follower)
-            return;
-        // Engine-owned, externally hidden or inactive renderers are not drawn: nothing to hand back.
-        if (!renderer.enabled || renderer.forceRenderingOff || !renderer.gameObject.activeInHierarchy || !_gate.CanDisable(renderer))
-            return;
-        // A detail without a live bake membership has nothing to follow; never create provenance for it.
-        _followScratch.Clear();
-        AppendFollowSources(renderer, _followScratch);
-        if (_followScratch.Count == 0)
-            return;
-        bool wanted = false;
-        // No state cap: follower state is keyed by renderer and only renderers with a captured bake membership
-        // (followHeads) reach here, so it is bounded by the follow-eligible PC detail population.
-        if (!_retainedHistory.TryGetValue(renderer, out var state))
-        {
-            if (!snapshot.Renderers.TryGetValue(renderer, out var baseline))
-                return;
-            state = new RetainedDetail { Baseline = baseline, Follower = true };
-            _retainedHistory[renderer] = state;
-        }
-        // Lifecycle/ownership loss is permanent; an unclaimed startup-retained detail still belongs to startup retention.
-        else if (!state.OwnEnabled || !state.OwnForced || !state.Transferred && !state.Follower)
-            return;
-        else if (state.Follower && state.Uncertain && !state.Transferred)
-            wanted = true;
-        if (ReferenceEquals(state.Sources, EmptySources))
-            state.Sources = _followListPool.Count > 0 ? _followListPool.Pop() : new List<RetainedSource>(2);
-        state.Sources.Clear();
-        state.Sources.AddRange(_followScratch);
-        _followScratch.Clear();
-        state.Follower = true;
-        state.Transferred = false;
-        state.Uncertain = true;
-        state.ExpectedEnabled = true;
-        state.ExpectedForced = false;
-        if (!wanted)
-            _followStarted++;
-        bool restart = true;
-        if (!state.InFollowOrder)
-        {
-            _followOrder.Add(renderer);
-            state.InFollowOrder = true;
-            restart = _followRefresh == null || !_followRefresh.Running;
-        }
-        if (restart)
-            _followDirty = true;
-        if (_followArmed)
-            _retainedDetails[renderer] = state;
-    }
+    #endregion
 
-    // The follow request ends; counted once however it ends (claimed, revealed, relinquished or lifecycle-released).
-    private void EndWant(RetainedDetail state)
-    {
-        if (!state.Follower || !state.Uncertain)
-            return;
-        state.Uncertain = false;
-        _followEnded++;
-    }
-
-    // Followers keep a pooled source list only while followed; dead/ended states return it.
-    private void RecycleSources(RetainedDetail state)
-    {
-        if (ReferenceEquals(state.Sources, EmptySources))
-            return;
-        state.Sources.Clear();
-        _followListPool.Push(state.Sources);
-        state.Sources = EmptySources;
-    }
-
-    // Reveal every follower, drop follower state and the membership index; history keeps exact baselines and a later
-    // valid preparation (PrepareRetainedSources) re-derives the index.
-    private void ClearFollowers()
-    {
-        ReleaseRetainedKind(_followOrder, true);
-        foreach (var renderer in _followOrder)
-            if (renderer != null && _retainedHistory.TryGetValue(renderer, out var state) && state.Follower)
-            {
-                state.Uncertain = false;
-                state.InFollowOrder = false;
-                state.Transferred = true;
-                RecycleSources(state);
-            }
-        _followOrder.Clear();
-        _followArmed = _followDirty = false;
-        _followGeneration = -1;
-        if (_followRefresh != null)
-            _followRefresh.Running = false;
-        ClearFollowIndex();
-    }
-
-    // Hi-Z decided (visible, or occluded without an engine claim): the follow ends and the engine lane owns the renderer.
-    internal void EndUncertain(Renderer renderer)
-    {
-        if (renderer == null || !_retainedHistory.TryGetValue(renderer, out var state) || !state.Follower || state.Transferred)
-            return;
-        EndWant(state);
-        if (_retainedDetails.TryGetValue(renderer, out var active) && ReferenceEquals(active, state))
-        {
-            if (ValidateRetainedOwnership(renderer, state))
-                RevealRetained(renderer, state);
-            _retainedDetails.Remove(renderer);
-        }
-        state.Transferred = true;
-    }
-
-    private void RevealUnresolvedFollower(Renderer renderer, RetainedDetail state)
-    {
-        _followUnresolved++;
-        if (ValidateRetainedOwnership(renderer, state))
-            RevealRetained(renderer, state);
-    }
-
-    // Release and resume are rate limited independently so a start-up resume line never hides the first release line.
-    private void FollowLog(double now, string message, bool release)
-    {
-        if (release)
-        {
-            if (now < _followLogNextRelease)
-                return;
-            _followLogNextRelease = now + FollowLogInterval;
-        }
-        else
-        {
-            if (now < _followLogNextResume)
-                return;
-            _followLogNextResume = now + FollowLogInterval;
-        }
-        _gate.SafeLog("PC uncertain-detail follow " + message);
-    }
-
-    private void DisarmFollowers(double now, string reason)
-    {
-        if (!_followArmed)
-            return;
-        _followArmed = false;
-        _followDisarms++;
-        int released = 0;
-        foreach (var renderer in _followOrder)
-        {
-            if (renderer == null || !_retainedDetails.TryGetValue(renderer, out var state) || !state.Follower)
-                continue;
-            try
-            {
-                if (ValidateRetainedOwnership(renderer, state))
-                {
-                    RevealRetained(renderer, state);
-                    released++;
-                }
-            }
-            catch (Exception error)
-            {
-                Log.InfoOnce("pc-follow-release", "PC uncertain-follow release threw " + error.GetType().Name +
-                    "; provenance kept so Restore retries the exact baseline.");
-            }
-            _retainedDetails.Remove(renderer);
-        }
-        if (released > 0)
-            FollowLog(now, "released " + released + " details immediately: " + (reason ?? "desired decode readiness lost") +
-                "; resumes when completed desired decode is ready", true);
-    }
-
-    private void ArmFollowers(double now)
-    {
-        if (_followArmed)
-            return;
-        _followArmed = true;
-        int armed = 0;
-        foreach (var renderer in _followOrder)
-        {
-            if (renderer == null || !_retainedHistory.TryGetValue(renderer, out var state) || !state.Follower || !state.Uncertain || state.Transferred ||
-                !state.OwnEnabled || !state.OwnForced || _retainedDetails.ContainsKey(renderer))
-                continue;
-            // Hidden by the engine or an external owner while disarmed: not ours to follow.
-            if (!renderer.enabled || renderer.forceRenderingOff)
-                continue;
-            state.ExpectedEnabled = true;
-            state.ExpectedForced = false;
-            _retainedDetails.Add(renderer, state);
-            armed++;
-        }
-        _followDirty = true;
-        if (armed > 0)
-            FollowLog(now, "resumed for " + armed + " details", false);
-    }
-
-    private void StepFollowers(long generation)
-    {
-        if (!_followArmed || _followRefresh == null || _followOrder.Count == 0)
-            return;
-        if (!_followRefresh.Running)
-        {
-            if (generation == _followGeneration && !_followDirty)
-                return;
-            _followGeneration = generation;
-            _followDirty = false;
-            CompactFollowOrder();
-            _followRefresh.Reset();
-        }
-        _followRefresh.ObserveGeneration(generation);
-        for (int step = 0; step < FollowerStepsPerFrame; step++)
-            if (!_followRefresh.MoveNext())
-            {
-                if (!_followRefresh.Interrupted)
-                    _followPasses++;
-                break;
-            }
-    }
-
-    // Drop entries that no longer want following; their history stays for exact exit restoration.
-    private void CompactFollowOrder()
-    {
-        if (_followOrder.Count < _followCompactAt)
-            return;
-        int kept = 0;
-        RetainedDetail state;
-        for (int i = 0; i < _followOrder.Count; i++)
-        {
-            var renderer = _followOrder[i];
-            if (renderer != null && _retainedHistory.TryGetValue(renderer, out state))
-            {
-                if (state.Follower && state.Uncertain && !state.Transferred && state.OwnEnabled && state.OwnForced)
-                {
-                    _followOrder[kept++] = renderer;
-                    continue;
-                }
-                state.InFollowOrder = false;
-            }
-        }
-        _followOrder.RemoveRange(kept, _followOrder.Count - kept);
-        _followCompactAt = Math.Max(1024, kept * 2);
-    }
+    #region Baseline restore and boundary reset
 
     internal bool RestoreRetainedBaseline(Renderer renderer)
     {
@@ -1127,11 +705,9 @@ internal sealed class PcRetainedDetails
     internal void ResetRetainedBoundary()
     {
         ClearRetainedDetails();
-        _retainedRefreshPasses = _retainedReveals = _retainedRehides = _retainedVetoOnlyReveals = _retainedResumptions = 0;
-        _retainedFailure = null;
-        _followPasses = _followStarted = _followEnded = _followUnresolved = _followDisarms = 0;
-        _followDeferred = 0;
-        _followLogNextRelease = _followLogNextResume = 0;
+        _retainedRefreshPasses = _retainedReveals = _retainedRehides = _retainedVetoOnlyReveals = 0;
+        _readiness.ResetBoundary();
+        _followers.ResetCounters();
     }
     internal void ClearRetainedDetails()
     {
@@ -1140,22 +716,10 @@ internal sealed class PcRetainedDetails
         _retainedOrder.Clear();
         _retainedRefresh = null;
         _retainedGroupCounter = null;
-        _retainedRearmBuffer.Clear();
         _buildingRetainedSources = false;
-        _retainedStopped = false;
-        _retainedSuspended = false;
-        _retainedHasStartup = false;
-        _retainedGeneration = -1;
-        _retainedRearmGeneration = -1;
-        _retainedNotReadySince = double.NaN;
-        _followOrder.Clear();
-        _followRefresh = null;
-        _followArmed = _followDirty = false;
-        _followGeneration = -1;
-        _followCompactAt = 1024;
-        _claimFollowers = false;
-        _followTombstones.Clear();
-        _followListPool.Clear();
-        ClearFollowIndex();
+        _readiness.ClearBoundary();
+        _followers.ClearBoundary();
     }
+
+    #endregion
 }

@@ -160,10 +160,11 @@ Func<T> FieldReader<T>(FieldInfo field,object owner){
     return System.Linq.Expressions.Expression.Lambda<Func<T>>(System.Linq.Expressions.Expression.Convert(access,typeof(T))).Compile();
 }
 // The aac2d6a engine keeps the hide/restore transition counters as fields; later builds forward them from RendererSuppression as get-only properties.
-Func<long> CounterReader(Type owningType,string name,object owner){
-    var counterField=owningType.GetField(name,flags);
-    if(counterField!=null)return FieldReader<long>(counterField,owner);
-    var counterGetter=owningType.GetProperty(name,flags)?.GetGetMethod(true)??throw new MissingMemberException(owningType.FullName,name);
+Func<long> CounterReader(object engine,string name){
+    var owner=KitOwner(engine,name);var owningType=owner.GetType();
+    var counter=KitMember(owningType,name)??throw new MissingMemberException(owningType.FullName,name);
+    if(counter is FieldInfo counterField)return FieldReader<long>(counterField,owner);
+    var counterGetter=((PropertyInfo)counter).GetGetMethod(true)??throw new MissingMemberException(owningType.FullName,name);
     return (Func<long>)Delegate.CreateDelegate(typeof(Func<long>),owner,counterGetter);
 }
 var api=KitPluginApi(assembly);var type=plugin.GetType();
@@ -557,12 +558,12 @@ try{
         slotCountNow=(Func<int>)Delegate.CreateDelegate(typeof(Func<int>),slotRegistryTarget,slotRegistryType.GetProperty("Count",flags).GetGetMethod(true));
     }
     if(ownedCountNow==null||slotCountNow==null)throw new MissingFieldException("Engine owned list/slot count absent");
-    readAge=FieldReader<int>(engineType.GetField("ResultAge",flags),expectedEngine);readRejection=FieldReader<string>(engineType.GetField("Rejection",flags),expectedEngine);
-    readHides=CounterReader(engineType,"HideTransitions",expectedEngine);readRestores=CounterReader(engineType,"RestoreTransitions",expectedEngine);
+    var ageOwner=KitOwner(expectedEngine,"ResultAge");readAge=FieldReader<int>(KitMember(ageOwner.GetType(),"ResultAge") as FieldInfo,ageOwner);readRejection=FieldReader<string>(engineType.GetField("Rejection",flags),expectedEngine);
+    readHides=CounterReader(expectedEngine,"HideTransitions");readRestores=CounterReader(expectedEngine,"RestoreTransitions");
     // Accepted/Rejected are engine fields on aac2d6a and forwarders to the ResultConsumer on later builds; CounterReader binds either.
     // Submitted lives on the query pipeline and the optic state on the optic view on later builds; KitPart returns the engine itself on the aac2d6a layout. Resolved once per engine instance, readers compiled once.
     var pipelinePart=KitPipeline(expectedEngine);var opticPart=KitOptic(expectedEngine);
-    readSubmitted=FieldReader<long>(pipelinePart.GetType().GetField("Submitted",flags),pipelinePart);readAccepted=CounterReader(engineType,"Accepted",expectedEngine);readRejected=CounterReader(engineType,"Rejected",expectedEngine);
+    readSubmitted=CounterReader(expectedEngine,"Submitted");readAccepted=CounterReader(expectedEngine,"Accepted");readRejected=CounterReader(expectedEngine,"Rejected");
     opticLiveNow=FieldReader<bool>(opticPart.GetType().GetField("_opticLive",flags),opticPart);readOpticCamera=FieldReader<Camera>(opticPart.GetType().GetField("_opticCamera",flags),opticPart);
     lastHides=readHides();lastRestores=readRestores();lastSubmitted=readSubmitted();lastAccepted=readAccepted();lastRejected=readRejected();
     Ensure(slotCountNow()+256);

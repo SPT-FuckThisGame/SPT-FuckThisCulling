@@ -47,7 +47,7 @@ object Gate()
 {
     var gate=Activator.CreateInstance(gt,true);gates.Add(gate);
     var saved=Activator.CreateInstance(gt.GetNestedType("Snapshot",BindingFlags.NonPublic),true);
-    Set(saved,"WorkerDisabled",originalWorker);Set(saved,"SwitchersAllowed",originalAllow);
+    Set(saved,"_workerDisabled",originalWorker);Set(saved,"_switchersAllowed",originalAllow);
     Set(gate,"_snapshot",saved);return gate;
 }
 string Status(object gate)=>(string)gt.GetProperty("Status",flags).GetValue(gate,null);

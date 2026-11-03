@@ -22,7 +22,6 @@ var debugAttribute=assembly.GetCustomAttributes(typeof(System.Diagnostics.Debugg
 Check(debugAttribute==null||!debugAttribute.IsJITOptimizerDisabled,"verified Release image is not a JIT-optimization-disabled debug build");
 var measurement=assembly.GetType("FuckThisCulling.Diagnostics.RuntimeMeasurement",true);
 var metrics=assembly.GetType("FuckThisCulling.Diagnostics.RuntimeMetrics",true);
-var engineType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
 var counterType=metrics.GetNestedType("Counter",BindingFlags.Public|BindingFlags.NonPublic);
 Check(counterType!=null,"recorder counter contract exists");
 var active=measurement.GetProperty("Active",statics);
@@ -124,10 +123,10 @@ try
         Check(renderWait(render)=="unavailable","unavailable metadata remains explicit after disposal");
     }
     finally{renderDispose(render);}
-    // Bare owner tokens for the recorder's engine-attach path; attaching snapshots the audit budget (from the settings) and the audit lanes' policy and counts (from the core).
+    // Owner tokens for the recorder's engine-attach path; attaching snapshots the audit budget (from the settings) and the audit lanes' policy and counts (from the core).
     var auditSettings=KitSettings(assembly);
-    var engineA=KitEmpty(engineType);KitSet(engineA,"_settings",auditSettings);KitAttachCore(engineA,assembly,auditSettings);
-    var engineB=KitEmpty(engineType);KitSet(engineB,"_settings",auditSettings);KitAttachCore(engineB,assembly,auditSettings);
+    var engineA=KitEngine(assembly,4,auditSettings,KitHost(assembly,null,0),null);
+    var engineB=KitEngine(assembly,4,auditSettings,KitHost(assembly,null,0),null);
     string first=run+"/timeline.csv";
     owned=start(first,provenance,null);var session=owned;
     Check(count(session)==0,"new session has no implicit baseline sample");

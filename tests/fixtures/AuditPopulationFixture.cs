@@ -9,7 +9,7 @@ string N(double n)=>n.ToString("R",System.Globalization.CultureInfo.InvariantCul
 Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 string dll="@@BIN@@/FuckThisCulling.dll";
 Check(System.IO.Directory.EnumerateFiles(root+"/src/FuckThisCulling","*.cs",System.IO.SearchOption.AllDirectories).All(p=>System.IO.File.GetLastWriteTimeUtc(p)<=System.IO.File.GetLastWriteTimeUtc(dll)),"build all runtime source before fixture");
-var image=Assembly.Load(System.IO.File.ReadAllBytes(dll));var measurement=image.GetType("FuckThisCulling.Diagnostics.RuntimeMeasurement",true);var engineType=image.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
+var image=Assembly.Load(System.IO.File.ReadAllBytes(dll));var measurement=image.GetType("FuckThisCulling.Diagnostics.RuntimeMeasurement",true);
 var active=KitPluginActive(image)??throw new MissingMemberException("FuckThisCulling.Diagnostics.RuntimeMeasurement","Active");
 foreach(var a in AppDomain.CurrentDomain.GetAssemblies()){var reader=KitPluginActive(a);if(reader!=null)Check(reader()==null,"do not disturb another capture");}
 string run="@@OUT@@/audit-population-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fffffff",System.Globalization.CultureInfo.InvariantCulture)+"-"+Guid.NewGuid().ToString("N");System.IO.Directory.CreateDirectory(run);
@@ -30,7 +30,7 @@ object Engine(int capacity=32,int budget=128)
     var e=KitEngine(image,capacity,settings,KitHost(image,null,"D"),null);engines.Add(e);return e;
 }
 uint Valid(object e,int index)=>(uint)KitGet(KitBox(e,index),"valid");
-void Tick(object e){KitSet(e,"_coverageFrame",-1);KitCall(e,"RefreshCoverage");Check(!(bool)KitGet(e,"_invalid"),"instrumentation must not fail culling");}
+void Tick(object e){KitSetAny(e,"_coverageFrame",-1);KitCallAny(e,"RefreshCoverage");Check(!(bool)KitGet(e,"_invalid"),"instrumentation must not fail culling");}
 void Packet(object e,int index)
 {
     int capacity=(int)KitGet(KitBoxes(e),"Capacity");var data=new uint[4+(capacity+3)/4];data[4+index/4]=1u<<((index&3)*8);KitSet(KitScheduler(e),"_budgetFrame",Time.frameCount);KitSet(KitScheduler(e),"_hideAttempts",0);KitSet(KitConfirmation(e),"_confirmationAdmissions",0);KitConsume(e,data,false);
@@ -100,14 +100,14 @@ try
     }
     // Engine cutover / null mode / reenter and separate captures retain no mixed epochs or study references.
     {
-        var first=Engine();var r=Cube("epoch subject");Driver(r.gameObject);KitRegister(first,r);var second=Engine();KitRegister(second,r);Start("epochs",first);Tick(first);KitCall(capture,"Sample",Time.frameCount,0,null,double.NaN);KitCall(capture,"Sample",Time.frameCount,3,second,double.NaN);Tick(second);Stop();var rows=Rows("epochs");Check(rows.Count==2&&rows.Select(rw=>rw["engineEpoch"]).Distinct().Count()==2,"engine epoch cutover distinct");Check(KitGet(first,"_auditStudy")==null&&KitGet(second,"_auditStudy")==null,"stop releases engine-owned study refs");Start("next-capture",second);Stop();Check(Rows("next-capture").Count==1,"new capture does not retain old subjects");KitRestoreAll(first);KitRestoreAll(second);
+        var first=Engine();var r=Cube("epoch subject");Driver(r.gameObject);KitRegister(first,r);var second=Engine();KitRegister(second,r);Start("epochs",first);Tick(first);KitCall(capture,"Sample",Time.frameCount,0,null,double.NaN);KitCall(capture,"Sample",Time.frameCount,3,second,double.NaN);Tick(second);Stop();var rows=Rows("epochs");Check(rows.Count==2&&rows.Select(rw=>rw["engineEpoch"]).Distinct().Count()==2,"engine epoch cutover distinct");Check(KitGetAny(first,"_auditStudy")==null&&KitGetAny(second,"_auditStudy")==null,"stop releases engine-owned study refs");Start("next-capture",second);Stop();Check(Rows("next-capture").Count==1,"new capture does not retain old subjects");KitRestoreAll(first);KitRestoreAll(second);
         Check(rows.Single(row=>row["exitStatus"]=="engine-cutover")["neverObservedChange"]=="0"&&rows.Single(row=>row["exitStatus"]=="capture-stop")["neverObservedChange"]=="1","premature engine cutover is censored, completed unchanged exposure is separate");
     }
     // Empty isolated engine and no-engine capture still export explicit status without false census.
     {var e=Engine();Start("empty",e);Stop();Check(Rows("empty").Count==0&&Csv(run+"/empty.csv.audit-summary.csv").Single()["initialReason"]=="__capture__","empty census has metadata status");}
     {Start("no-engine",null);Stop();var row=Csv(run+"/no-engine.csv.audit-summary.csv").Single();Check(row["engineEpoch"]=="0"&&row["exitStatus"]=="no-engine","no active engine is explicit, not population zero");}
     {
-        var e=Engine();var r=Cube("disposed subject");Driver(r.gameObject);KitRegister(e,r);Start("disposed",e);Tick(e);KitDispose(e);Check(KitGet(e,"_auditStudy")==null&&KitGet(capture,"_auditEngine")==null,"real Dispose clears both study-owned engine references");Stop();Check(Rows("disposed").Single()["exitStatus"]=="engine-disposed","real Dispose censors observation");
+        var e=Engine();var r=Cube("disposed subject");Driver(r.gameObject);KitRegister(e,r);Start("disposed",e);Tick(e);KitDispose(e);Check(KitGetAny(e,"_auditStudy")==null&&KitGet(capture,"_audit._engine")==null,"real Dispose clears both study-owned engine references");Stop();Check(Rows("disposed").Single()["exitStatus"]=="engine-disposed","real Dispose censors observation");
         Check(Rows("disposed").Single()["neverObservedChange"]=="0","premature engine disposal cannot be unchanged evidence");
     }
     // A one-off boundary failure is incomplete evidence, never a culling failure or a silently valid zero census.
@@ -117,12 +117,12 @@ try
     // Same current method, same native objects, same real visit sequence; timed batches exclude capture boundary costs.
     {
         var rs=new List<MeshRenderer>();for(int n=0;n<128;n++){var r=Cube("timing "+n);Driver(r.gameObject);rs.Add(r);}
-        var method=engineType.GetMethod("RefreshCoverage",flags);var p=System.Linq.Expressions.Expression.Parameter(typeof(object),"engine");var refresh=System.Linq.Expressions.Expression.Lambda<Action<object>>(System.Linq.Expressions.Expression.Call(System.Linq.Expressions.Expression.Convert(p,engineType),method),p).Compile();
+        Action BindRefresh(object engine){var owner=KitOwner(engine,"RefreshCoverage");return (Action)Delegate.CreateDelegate(typeof(Action),owner,owner.GetType().GetMethod("RefreshCoverage",flags));}
         var timings=new System.Text.StringBuilder("round,arm,calls,visits,elapsedMs\n");var states=new List<string>();
         for(int round=0;round<6;round++)for(int order=0;order<2;order++)
         {
-            bool on=(round+order)%2==1;var e=Engine(128);foreach(var r in rs)KitRegister(e,r);for(int n=0;n<8;n++){KitSet(e,"_coverageFrame",-1);refresh(e);}if(on)Start("timing-"+round,e);
-            long ticks=0;for(int n=0;n<32;n++){KitSet(e,"_coverageFrame",-1);long before=System.Diagnostics.Stopwatch.GetTimestamp();refresh(e);ticks+=System.Diagnostics.Stopwatch.GetTimestamp()-before;Check(KitStat(e,"CoverageAuditChecks")==128&&!(bool)KitGet(e,"_invalid"),"same full native visit sequence and nonbinding ceiling in every timed arm");}
+            bool on=(round+order)%2==1;var e=Engine(128);var refresh=BindRefresh(e);foreach(var r in rs)KitRegister(e,r);for(int n=0;n<8;n++){KitSetAny(e,"_coverageFrame",-1);refresh();}if(on)Start("timing-"+round,e);
+            long ticks=0;for(int n=0;n<32;n++){KitSetAny(e,"_coverageFrame",-1);long before=System.Diagnostics.Stopwatch.GetTimestamp();refresh();ticks+=System.Diagnostics.Stopwatch.GetTimestamp()-before;Check(KitStat(KitOwner(e,"CoverageAuditChecks"),"CoverageAuditChecks")==128&&!(bool)KitGet(e,"_invalid"),"same full native visit sequence and nonbinding ceiling in every timed arm");}
             string state=string.Join(";",Enumerable.Range(0,128).Select(n=>Valid(e,n)+":"+KitVersion(e,n)+":"+KitColdRemaining(e,n)+":"+rs[n].enabled+":"+rs[n].forceRenderingOff+":"+rs[n].shadowCastingMode));states.Add(state);Check(states.All(s=>s==state),"capture ON/OFF preserves actual native state + visit outcomes");
             if(on){Stop();Check(Rows("timing-"+round).Sum(rw=>L(rw,"visits"))==4096,"capture visits match same actual current method");}
             timings.AppendLine(string.Join(",",round,on?"capture-on":"capture-off",32,4096,N(ticks*1000.0/System.Diagnostics.Stopwatch.Frequency)));KitRestoreAll(e);

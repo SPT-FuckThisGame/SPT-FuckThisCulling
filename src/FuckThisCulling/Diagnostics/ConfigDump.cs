@@ -10,12 +10,12 @@ namespace FuckThisCulling.Diagnostics;
 // Reflection runs once; per-capture reads only call the cached PropertyInfo.
 internal static class ConfigDump
 {
-    internal readonly struct Entry
+    internal readonly struct DumpedSetting
     {
         private readonly PropertyInfo _entry;
         private readonly PropertyInfo _value;
 
-        internal Entry(PropertyInfo entry, PropertyInfo value)
+        internal DumpedSetting(PropertyInfo entry, PropertyInfo value)
         {
             _entry = entry;
             _value = value;
@@ -39,16 +39,16 @@ internal static class ConfigDump
         var name => name,
     };
 
-    private static Entry[] _entries;
+    private static DumpedSetting[] _entries;
 
     // Every ConfigEntry<> property of PluginSettings, ordered by dump name (ordinal) so output is stable.
-    internal static Entry[] Entries => _entries ??= Build();
+    internal static DumpedSetting[] Entries => _entries ??= Build();
 
-    private static Entry[] Build()
+    private static DumpedSetting[] Build()
     {
         var properties = typeof(PluginSettings).GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
         Array.Sort(properties, (a, b) => string.CompareOrdinal(DumpName(a), DumpName(b)));
-        var list = new List<Entry>(properties.Length);
+        var list = new List<DumpedSetting>(properties.Length);
         foreach (var property in properties)
         {
             if (!property.PropertyType.IsGenericType || property.PropertyType.GetGenericTypeDefinition() != typeof(ConfigEntry<>))
@@ -56,7 +56,7 @@ internal static class ConfigDump
                 continue;
             }
 
-            list.Add(new Entry(property, property.PropertyType.GetProperty("Value")));
+            list.Add(new DumpedSetting(property, property.PropertyType.GetProperty("Value")));
         }
 
         return list.ToArray();

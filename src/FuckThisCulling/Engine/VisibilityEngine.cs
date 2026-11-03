@@ -1,14 +1,14 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using FuckThisCulling.Diagnostics;
+using FuckThisCulling.Overlay;
 using FuckThisCulling.PerfectCulling;
 using UnityEngine;
 using UnityEngine.Rendering;
 
 namespace FuckThisCulling.Engine;
 
-internal sealed partial class VisibilityEngine : IDisposable
+internal sealed class VisibilityEngine : IDisposable
 {
     private readonly IEngineHost _host;
     private readonly PluginSettings _settings;
@@ -21,6 +21,39 @@ internal sealed partial class VisibilityEngine : IDisposable
     // Cached method group for EngineCore.FinishRestoreAll's hand-back callback; RestoreAll can run every frame under debug-visible, so it is created once.
     private Action<int> _behindHandBack;
     private bool _disposed, _invalid;
+    // The CPU composition root. Slot identity, the query boxes, the proof state and the slot lifecycle live in its components.
+    private readonly EngineCore _core;
+    // The cumulative overlay timings and callback counters.
+    private EngineStatistics _statistics;
+    // The audit population study of the attached capture (null when none is recording).
+    private AuditStudy _auditStudy;
+    // The consume entry (the camera callback's consume steps and the churn trace) and the staged preparation and handoff steps; the constructor builds both.
+    private readonly RetainedConsumeEntry _consume;
+    private readonly PreparedHandoff _handoff;
+    private CoverageLifecycle _coverageLifecycle;
+    private int _coverageFrame = -1;
+    private RendererRegistry Registry => _core.Registry;
+    private QueryBoxes Boxes => _core.Boxes;
+    private PacketGuards Guards => _core.Guards;
+    private CandidateTable Candidates => _core.Candidates;
+    private HideQueue HideQueue => _core.HideQueue;
+    private SuppressionLedger Ledger => _core.Ledger;
+    private GateHoldTable GateHolds => _core.GateHolds;
+    private HeldMask HeldMask => _core.HeldMask;
+    private AuditLanes AuditLanes => _core.AuditLanes;
+    private DisabledLodController DisabledLods => _core.DisabledLods;
+    private ShadowProxyController Shadows => _core.Shadows;
+    private TinyHoleStability TinyHoleStability => _core.TinyHoleStability;
+    private PcFollowLanes PcFollow => _core.PcFollow;
+    private BehindHides Behind => _core.Behind;
+    private GateHoldTracker GateHoldTracker => _core.GateHoldTracker;
+    private RendererSuppression Suppression => _core.Suppression;
+    private HideScheduler Scheduler => _core.Scheduler;
+    private ConfirmationPolicy Confirmation => _core.Confirmation;
+    private ResultConsumer Consumer => _core.Consumer;
+    private SlotLifecycle Lifecycle => _core.Lifecycle;
+    private CoverageAudit Audit => _core.Audit;
+    private RuntimeMetrics Metrics => RuntimeMeasurement.Active;
     /// <summary>The number of slots the engine owns the hide of, per renderer kind (mesh, tree, pane).</summary>
     internal int SuppressedCount(int kind) => Ledger.SuppressedCount(kind);
     // Get-only views of the audit's lane and cold-recovery state for RuntimeMetrics, Benchmark and the overlay.
@@ -88,10 +121,33 @@ internal sealed partial class VisibilityEngine : IDisposable
     internal double DiagnosticDecodeMs => Consumer.DiagnosticDecodeMs;
     internal double RestoreMs => Consumer.RestoreMs;
     internal double HideApplyMs => Consumer.HideApplyMs;
-    private Camera _diagnosticRestoringCamera;
+    /// <summary>The number of renderers the startup seed has claimed since the engine was created.</summary>
+    internal int StartupSuppressed => Ledger.StartupSuppressed;
+    // The off-screen behind hides' counters belong to BehindHides, the ledger and the suppression; the benchmark, the census and the metrics read them under their old names.
+    internal long BehindQueuedTotal => Behind.QueuedTotal;
+    internal long BehindAppliedTotal => Behind.AppliedTotal;
+    internal long BehindRevealedTotal => Suppression.BehindRevealedTotal;
+    internal long BehindFollowerTakeovers => Behind.FollowerTakeovers;
+    internal int BehindHiddenCount => Ledger.BehindHiddenCount;
+    internal int BehindQueuedCount => Behind.QueuedCount;
+    internal bool BehindActive => Behind.Active;
+    // Registered entries currently held hidden by the PC gate's own writes (retained/follower state); independent of the setting.
+    internal int PcGateHidden => GateHoldTracker.HeldCount;
+    internal string DisabledLodStatus => DisabledLods.Status;
+    // Apply never disables in these states; the census reports them as "apply-guard".
+    private bool DisabledLodApplyBlocked => Consumer.DisabledLodApplyBlocked(Context());
+    internal double CoverageMs => Lifecycle.CoverageMs;
+    internal long CoverageInvalidations => Lifecycle.CoverageInvalidations;
+    internal long CoverageRestorations => Lifecycle.CoverageRestorations;
+    internal long DynamicCapacityDrops => Registry.DynamicCapacityDrops;
+    internal int OwnerLookupScans => Registry.OwnerLookupScans;
+    internal int DynamicCount => Registry.DynamicCount;
+    internal int AuditedDynamicCount => AuditLanes.AuditCount;
+    internal bool NativeGlassActive => Lifecycle.NativeGlassActive;
+    internal int ActiveDetailPolicy => Boxes.Coverage.DetailMode;
+    internal Vector2 DetailDisplayPixels => Boxes.Coverage.DetailOutputSize;
+    internal string MeasurementAaPolicy => CullingCensus.CensusAaPolicy(_camera);
     private int _diagnosticLines;
-    private bool _diagnosticInactive;
-    private string _diagnosticStaleReason;
     private bool DiagnosticAvailable => _diagnosticLines < 64;
     private void ReportDiagnostic(string message)
     {
@@ -129,7 +185,6 @@ internal sealed partial class VisibilityEngine : IDisposable
         gameplay.pixelWidth == _pipeline.Width && gameplay.pixelHeight == _pipeline.Height && gameplay.cullingMask == _pipeline.Mask;
     internal bool PreparedCameraObjectMatches(Camera gameplay) => gameplay != null && gameplay == _camera;
     internal bool PreparationCameraAvailable => _camera != null;
-    private static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
     /// <summary>
     /// Creates the staged engine: validates the camera and the D3D11 capability, then binds the gate's hold observer. Registration and the GPU build run in
     /// <see cref="PrepareRuntime"/>, the publication in <see cref="CommitHandoff"/>; <see cref="StartupPreparation"/> drives both.
@@ -139,6 +194,7 @@ internal sealed partial class VisibilityEngine : IDisposable
     {
         _host = host;
         _settings = settings;
+        _statistics = new EngineStatistics();
         // The captured DisableHiddenLodGroups value is a constructor argument of the disabled-LOD controller, which EngineCore builds.
         _core = new EngineCore(settings, gate, settings.DisableHiddenLodGroups.Value, RestoreAll,
             new SlotLifecycle.EngineSeams(() => _preparing, () => _preparing || _host.Mode == TestMode.D, () => _pipeline.Mask, root => Walk(root, false)));
@@ -152,7 +208,12 @@ internal sealed partial class VisibilityEngine : IDisposable
         _pipeline = new QueryPipeline(settings, Boxes, HeldMask, Behind, Guards, new ActorMask(settings, host, resolveActorMaskShader), decal, nearIgnore, nearZone,
             new DetailPixelSpace(() => _camera), _optic, compute,
             new QueryPipeline.RootSeams(() => _camera, () => Metrics, () => _disposed || Frozen, Reject, RestoreAll, Fail, RecordCallback, () => DiagnosticAvailable,
-                ReportOwnedDiagnostic, () => TraceActive, () => Count, () => Registry.Capacity, () => _host.Mode == TestMode.D, CensusQueryMatrix));
+                ReportOwnedDiagnostic, () => TraceActive, () => Count, () => Registry.Capacity, () => _host.Mode == TestMode.D));
+        _consume = new RetainedConsumeEntry(host, _pipeline, _optic, Consumer, Guards, Registry, Boxes, Ledger, Confirmation, _statistics,
+            new RetainedConsumeEntry.RootSeams(() => _camera, () => DiagnosticAvailable, ReportDiagnostic, RestoreAll, Fail));
+        _handoff = new PreparedHandoff(host, settings, gate, _pipeline, Registry, Boxes, Lifecycle, Shadows, DisabledLods, Audit, AuditLanes, Confirmation,
+            new PreparedHandoff.RootSeams(() => _preparing, () => _committed, RestoreAll, DiscardPendingResults, camera => _camera = camera, () => _invalid = false,
+                BeforeOwnerMutation, AfterOwnerMutation, Walk, CreateCoverageLifecycle, AllocateStorageSteps));
         _camera = gameplay;
         _pc = gate;
         _pipeline.DepthMapping = _settings.FlipDepthY.Value;
@@ -165,30 +226,11 @@ internal sealed partial class VisibilityEngine : IDisposable
         _pc.BindHoldObserver(GateHoldTracker, _host.Report);
         _pipeline.SetLayout(_camera.pixelWidth, _camera.pixelHeight, _camera.cullingMask);
     }
-    internal System.Collections.IEnumerator PrepareRuntime(StartupPreparation preparation)
+    internal System.Collections.IEnumerator PrepareRuntime(StartupPreparation preparation) => _handoff.PrepareRuntime(preparation, this);
+    // The staged build's per-slot storage, one slice per resume: the registry seal, every component's arrays and the delta cache. The root creates and publishes the
+    // cache here, so each component that reads it is bound at the step the cache appears.
+    private System.Collections.IEnumerator AllocateStorageSteps(int capacity)
     {
-        preparation.SetPhase("Ambient");
-        var ambients = Resources.FindObjectsOfTypeAll<AmbientLight>();
-        yield return null;
-        foreach (var ambient in ambients)
-        {
-            if (PcGeometryGate.SceneObject(ambient))
-                Registry.ReserveLayers(ambient.CullingMask);
-            yield return null;
-        }
-        preparation.SetPhase("Candidates");
-        var consume = preparation.ConsumeSteps(this);
-        while (consume.MoveNext())
-            yield return null;
-        preparation.SetPhase("Coverage");
-        var coverage = InitializeCoverageSteps(true);
-        while (coverage.MoveNext())
-            yield return null;
-        Shadows.CaptureShadowPolicy(_host.Mode, _preparing);
-        if (Registry.Count == 0)
-            throw new InvalidOperationException("No loaded map renderer registry; wait for raid start");
-        preparation.SetPhase("Storage");
-        int capacity = Registry.Count + _settings.DynamicReserve.Value;
         Registry.Seal(capacity);
         Boxes.AllocateBoxes(capacity);
         yield return null;
@@ -215,184 +257,10 @@ internal sealed partial class VisibilityEngine : IDisposable
         Lifecycle.Allocate(capacity);
         _pc.ReserveHandoffRenderers(Registry.Count, Shadows.SiblingProxyCount);
         yield return null;
-        preparation.SetPhase("ShadowTopology");
-        yield return null; // Publish even an empty shadow topology as a cancellable phase.
-        var shadows = PrepareShadowLods();
-        while (shadows.MoveNext())
-            yield return null;
-        preparation.SetPhase("Audit");
-        Audit.InitializeLanes();
-        yield return null;
-        preparation.SetPhase("GPU");
-        _pipeline.AllocateBounds(capacity);
-        yield return null;
-        _pipeline.AllocateAxes(capacity);
-        yield return null;
-        _pipeline.AllocateHeldMask();
-        yield return null;
-        _pipeline.AllocateInfo();
-        yield return null;
-        _pipeline.AllocateChangeScan(capacity);
-        yield return null;
-        var ring = _pipeline.AllocateRingSteps();
-        while (ring.MoveNext())
-            yield return null;
-        var hierarchy = _pipeline.PrepareCameraHierarchySteps();
-        while (hierarchy.MoveNext())
-            yield return null;
-        _pipeline.CheckHierarchyCapacity();
-        _pipeline.ResolveKernels();
-        yield return null;
-        _pipeline.CreateTiming();
-        _pipeline.CreateCommands();
     }
-    internal System.Collections.IEnumerator RefreshPreparedCameraSteps(Camera gameplay)
-    {
-        if (gameplay == null || gameplay.orthographic || gameplay.actualRenderingPath != RenderingPath.DeferredShading)
-            throw new InvalidOperationException("Perspective deferred FPS camera required");
-        // Registry, bounds buffers and ownership survive a camera replacement.
-        bool active = !_preparing;
-        if (active)
-        {
-            RestoreAll();
-            DiscardPendingResults();
-            _pipeline.WaitBusyReadbacks();
-            _pipeline.DetachCameraCommands();
-        }
-        // Loading/handoff has never dispatched queries or attached camera commands.
-        _camera = gameplay;
-        _pipeline.SetLayout(gameplay.pixelWidth, gameplay.pixelHeight, gameplay.cullingMask);
-        _pipeline.ResetActorMaskForCamera();
-        Boxes.RefreshDetailOutputSize(_pipeline.DetailDisplaySize());
-        _pipeline.ResetHierarchy();
-        var work = _pipeline.PrepareCameraHierarchySteps();
-        while (work.MoveNext())
-            yield return null;
-        _pipeline.CheckHierarchyCapacity();
-        _pipeline.CreateTiming();
-        if (active)
-        {
-            _invalid = false;
-            Confirmation.ResetClassification();
-            for (int i = 0; i < Registry.Count; i++)
-            {
-                if (Registry.IsRetired(i))
-                    continue;
-                if (Boxes.Valid(i) == 1)
-                    Registry.RemoveEligible(Registry.Kind(i));
-                Boxes.Set(i, Lifecycle.MakeBox(i, Registry.RawBounds(i)));
-                if (Boxes.Valid(i) == 1)
-                    Registry.AddEligible(Registry.Kind(i));
-                Lifecycle.MarkBoundsDirty(i);
-                yield return null;
-            }
-            _pipeline.AttachCameraCommands();
-        }
-    }
-    internal System.Collections.IEnumerator AbsorbPreparedMutationsSteps(CoverageLifecycle hooks)
-    {
-        var owners = new List<Component>(hooks.ChangedOwners);
-        var renderers = new List<MeshRenderer>(hooks.ChangedRenderers);
-        hooks.ChangedOwners.Clear();
-        hooks.ChangedRenderers.Clear();
-        foreach (var renderer in renderers)
-        {
-            if (!ReferenceEquals(renderer, null) && Registry.TryGetSlot(renderer, out int index))
-            {
-                Lifecycle.MarkHandoffDirty(index);
-                hooks.RevalidatedEntries++;
-            }
-            yield return null;
-        }
-        foreach (var owner in owners)
-        {
-            if (owner == null)
-            {
-                yield return null;
-                continue;
-            }
-            if (hooks.Retiring(owner))
-            {
-                BeforeOwnerMutation(owner, true);
-                yield return null;
-                continue;
-            }
-            // Keep a resumable local walk: newly spawned loot need not have existed
-            // in the original map/loot snapshot. Never traverse player equipment.
-            if (PcGeometryGate.SceneObject(owner) && owner.GetComponentInParent<EFT.Player>(true) == null)
-            {
-                var additions = new StartupPreparation();
-                try
-                {
-                    additions.AddRoot(owner.transform, false);
-                    while (!additions.Complete)
-                    {
-                        additions.Advance(0);
-                        yield return null;
-                    }
-                    var consume = additions.ConsumeSteps(this);
-                    while (consume.MoveNext())
-                        yield return null;
-                }
-                finally
-                {
-                    additions.Cancel();
-                }
-            }
-            // Mutations arriving after this finite snapshot are serviced by the
-            // existing active owner queue, not a startup quiescence requirement.
-            AfterOwnerMutation(owner, true);
-            yield return null;
-        }
-    }
-    internal System.Collections.IEnumerator RefreshPcMembershipSteps()
-    {
-        DisabledLods.BeginShadowTopology();
-        if (_committed)
-            RestoreAll();
-        Shadows.ResetTopology();
-        foreach (int clearSlot in Registry.Slots())
-        {
-            Shadows.ClearSlot(clearSlot);
-            yield return null;
-        }
-        foreach (var renderer in _pc.Owned)
-        {
-            if (renderer is MeshRenderer mesh && mesh != null && !Registry.IsScanned(mesh) && mesh.GetComponentInParent<EFT.Player>(true) == null)
-            {
-                var filter = mesh.GetComponent<MeshFilter>();
-                var materials = mesh.sharedMaterials;
-                if (filter != null && filter.sharedMesh != null && PreparationWalker.ValidMaterials(materials) && mesh.shadowCastingMode != ShadowCastingMode.ShadowsOnly)
-                    AddCandidate(mesh, filter, materials);
-            }
-            yield return null;
-        }
-        for (int i = 0; i < Registry.Count; i++)
-        {
-            var entryRenderer = Registry.Renderer(i);
-            bool ownedNow = _pc.Owned.Contains(entryRenderer);
-            bool proxyNow = _pc.Proxies.Contains(entryRenderer);
-            if (Registry.IsPc(i) != ownedNow || Registry.IsProxy(i) != proxyNow)
-            {
-                Registry.SetPcMembership(i, ownedNow, proxyNow);
-                Lifecycle.MarkHandoffDirty(i);
-                if (_committed)
-                {
-                    Lifecycle.Invalidate(i);
-                    if (Boxes.Valid(i) == 1)
-                        Registry.RemoveEligible(Registry.Kind(i));
-                    Boxes.Set(i, Lifecycle.MakeBox(i, Registry.RawBounds(i)));
-                    if (Boxes.Valid(i) == 1)
-                        Registry.AddEligible(Registry.Kind(i));
-                    Lifecycle.MarkBoundsDirty(i);
-                }
-            }
-            yield return null;
-        }
-        var work = PrepareShadowLods();
-        while (work.MoveNext())
-            yield return null;
-    }
+    internal System.Collections.IEnumerator RefreshPreparedCameraSteps(Camera gameplay) => _handoff.RefreshPreparedCameraSteps(gameplay);
+    internal System.Collections.IEnumerator AbsorbPreparedMutationsSteps(CoverageLifecycle hooks) => _handoff.AbsorbPreparedMutationsSteps(hooks, this);
+    internal System.Collections.IEnumerator RefreshPcMembershipSteps() => _handoff.RefreshPcMembershipSteps();
     internal void BeginPreparedHandoff(CoverageLifecycle hooks)
     {
         _committed = true; // Partial seeding owns flags and must be synchronously disposable.
@@ -414,45 +282,124 @@ internal sealed partial class VisibilityEngine : IDisposable
             return;
         Lifecycle.AfterHandoffMutation(owner, initialized);
     }
-    internal System.Collections.IEnumerator SnapshotRendererSteps()
+    internal System.Collections.IEnumerator SnapshotRendererSteps() => _handoff.SnapshotRendererSteps();
+    internal System.Collections.IEnumerator ReconcileSeedSteps(bool dirtyOnly) => _handoff.ReconcileSeedSteps(dirtyOnly);
+    internal System.Collections.IEnumerator ShadowFinalizeSteps() => _handoff.ShadowFinalizeSteps();
+    internal void CollectSiblingShadowProxy(MeshRenderer renderer) => _handoff.CollectSiblingShadowProxy(renderer);
+
+    #region Coverage glue
+
+    internal void AddPreparedCandidate(RendererRegistry.Candidate candidate) => Lifecycle.AddPreparedCandidate(candidate);
+    private void CreateCoverageLifecycle() => _coverageLifecycle = new CoverageLifecycle(BeforeOwnerMutation, AfterOwnerMutation, Fail);
+    private void BeforeOwnerMutation(Component owner, bool retire)
     {
-        for (int i = 0; i < Registry.Count; i++)
+        if (_disposed)
+            return;
+        Lifecycle.BeforeOwnerMutation(owner, retire);
+    }
+    private void AfterOwnerMutation(Component owner, bool initialized)
+    {
+        if (_disposed)
+            return;
+        Lifecycle.AfterOwnerMutation(owner, initialized);
+    }
+    private void RefreshCoverage()
+    {
+        AttachAuditPopulation(Metrics);
+        _auditStudy?.Batch();
+        _coverageLifecycle?.ReportMutations(_host);
+        long start = Stopwatch.GetTimestamp();
+        if (_coverageFrame != Time.frameCount)
         {
-            _pc.CaptureRendererBaseline(Registry.Renderer(i));
-            yield return null;
+            _coverageFrame = Time.frameCount;
+            Lifecycle.BeginCoverageFrame();
+            Audit.BeginFrame();
         }
-        var baselines = Shadows.CaptureHandoffBaselines();
-        while (baselines.MoveNext())
-            yield return null;
-    }
-    internal System.Collections.IEnumerator ReconcileSeedSteps(bool dirtyOnly)
-    {
-        DisabledLods.BeginShadowTopology();
-        Lifecycle.CaptureNativeGlass();
-        Shadows.CaptureShadowPolicy(_host.Mode, _preparing);
-        if (dirtyOnly)
+        Lifecycle.BeginCoveragePass();
+        try
         {
-            int remaining = Lifecycle.HandoffDirtyCount;
-            while (remaining-- > 0)
-            {
-                Lifecycle.ReconcileNextDirty();
-                yield return null;
-            }
+            Lifecycle.SyncNativeGlass();
+            if (!Frozen)
+                Lifecycle.DrainOwnerQueue();
+            // Hook-covered loot/doors/windows never enter this audit list:
+            // they retain cached bounds until a native lifecycle mutation.
+            // Only unrecognized entries have a bounded fallback audit.
+            // A queued hide still checks its actual geometry before writing.
+            Audit.Refresh();
         }
-        else
-            for (int i = 0; i < Registry.Count; i++)
-            {
-                Lifecycle.ReconcileSeedEntry(i);
-                yield return null;
-            }
+        catch (Exception ex)
+        {
+            Fail(ex);
+        }
+        finally
+        {
+            Lifecycle.RecordCoverageTime(start);
+        }
     }
-    private void ShadowFinalize()
+    // After a restore (not a reveal through the consume loop) the renderer is drawn and unowned: PC follow lanes go back to the follower.
+    private void BehindHandBack(int index) => Consumer.BehindHandBack(index, _disposed, EffectiveDebugVisible);
+
+    #endregion
+
+    #region Diagnostics
+
+    // The audit population study, the churn trace, the census and the overlay figures are extracted components; these are the engine's external names for them.
+
+    /// <summary>Attaches the capture's audit population study to this engine, unless the engine is disposed.</summary>
+    /// <param name="metrics">The active capture, or null.</param>
+    internal void AttachAuditPopulation(RuntimeMetrics metrics)
     {
-        var work = Shadows.FinalizeSteps();
-        while (work.MoveNext())
-        { }
+        if (metrics != null && !_disposed)
+            metrics.AttachAuditEngine(this);
     }
-    internal System.Collections.IEnumerator ShadowFinalizeSteps() => Shadows.FinalizeSteps();
+    /// <summary>Starts the audit population study of a capture and binds it as the observer of the lifecycle, the audit and the suppression.</summary>
+    /// <param name="metrics">The capture the study belongs to.</param>
+    /// <param name="epoch">The study's engine epoch within the capture.</param>
+    internal AuditStudy BeginAuditPopulation(RuntimeMetrics metrics, int epoch)
+    {
+        _auditStudy = new AuditStudy(metrics, epoch, Registry, Boxes, Candidates, HideQueue, Ledger, AuditLanes, Lifecycle, Shadows);
+        Suppression.BindAuditObserver(_auditStudy);
+        Lifecycle.BindAuditObserver(_auditStudy);
+        Audit.BindAuditObserver(_auditStudy);
+        _auditStudy.Boundary(true);
+        return _auditStudy;
+    }
+    /// <summary>Closes the audit population study, detaches it from its capture and unbinds the observers. Does nothing when no study records.</summary>
+    /// <param name="status">The exit status the study stamps on its still-observing subjects.</param>
+    internal void EndAuditPopulation(string status)
+    {
+        var study = _auditStudy;
+        if (study == null)
+            return;
+        study.Close(status);
+        study.Metrics.DetachAuditEngine(this);
+        _auditStudy = null;
+        Suppression.BindAuditObserver(null);
+        Lifecycle.BindAuditObserver(null);
+        Audit.BindAuditObserver(null);
+    }
+    internal bool TraceActive => _consume.TraceActive;
+    internal bool TraceComplete => _consume.TraceComplete;
+    internal string StartTrace(string label, int frames = 64) => _consume.StartTrace(label, frames);
+    internal string ExportTrace() => _consume.ExportTrace();
+    internal OverlayHistory.Input OverlayMetrics() =>
+        _statistics.OverlayInput(Registry, Ledger, GateHoldTracker, Suppression, Shadows, Consumer, _pipeline, ResultAge, _retained != null);
+    internal string ExportCullingCensus()
+    {
+        if (_disposed || _invalid)
+            return "Culling census needs an active Hi-Z engine";
+        // No future/in-flight query may stand in for the applied frozen pose.
+        int token = Frozen ? FrozenToken : Confirmation.AdmissionToken;
+        QuerySlot query = _pipeline.FindSlot(token);
+        if (query == null)
+            return "Culling census needs a consumed Hi-Z query; enable Hi-Z culling and let it evaluate first";
+        return new CullingCensus(_settings, _host, _pc, _camera, Registry, Boxes, Guards, Candidates, HideQueue, Ledger, Behind, DisabledLods, Shadows, GateHoldTracker,
+            Lifecycle, _deltaCache, _pipeline.Mask, Frozen, () => DisabledLodApplyBlocked).Export(query);
+    }
+    internal static string ExportCullingCensus(PluginSettings settings, IEngineHost host, PcGeometryGate pc, Camera camera) =>
+        CullingCensus.ExportModeA(settings, pc, camera);
+
+    #endregion
     internal void CommitHandoff(CoverageLifecycle hooks, double registrationMs)
     {
         if (!PreparedCameraMatches(_camera) || _camera.orthographic || _camera.actualRenderingPath != RenderingPath.DeferredShading)
@@ -474,7 +421,7 @@ internal sealed partial class VisibilityEngine : IDisposable
             hooks.Attach(BeforeOwnerMutation, AfterOwnerMutation, Fail);
         }
         else if (_coverageLifecycle == null)
-            _coverageLifecycle = new CoverageLifecycle(BeforeOwnerMutation, AfterOwnerMutation, Fail);
+            CreateCoverageLifecycle();
         _pipeline.AttachCameraCommands();
         Camera.onPreCull += PreCull;
         Camera.onPreRender += PreRender;
@@ -555,22 +502,8 @@ internal sealed partial class VisibilityEngine : IDisposable
         _behindHandBack ??= BehindHandBack;
         _core.FinishRestoreAll(_deltaCache, Guards.Generation, _behindHandBack);
     }
-    private string Stale(QuerySlot slot, Camera current)
-    {
-        var sample = SampleOf(slot);
-        return Consumer.Stale(in sample, current, Guards.Generation, _pipeline.Width, _pipeline.Height, _pipeline.Mask);
-    }
     private QuerySlot _retained;
-    // The consumer gets a copy of the values it reads, never the pipeline's ring slot.
-    private RetainedSample SampleOf(QuerySlot slot) =>
-        new RetainedSample(slot.token, slot.frame, slot.generation, slot.position, slot.rotation, slot.projection, slot.queryProjection, Guards.Invalidated(slot.index), _pipeline.Words, _pipeline.CompactWords);
     private ConsumeContext Context() => new ConsumeContext(EffectiveDebugVisible, _optic.Live, Frozen, _disposed, _invalid, _host.Mode, Guards.Generation);
-    private Action<int> _traceLane;
-    private void TraceRetainedLane(int index)
-    {
-        if (QuerySlot.TryPacketRaw(_retained, index, out int raw))
-            TraceClassification(index, (byte)raw);
-    }
     private static double MillisecondsSince(long start) => (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
     private bool RefreshConfirmationPolicy(int phases, int cycle, int required)
     {
@@ -608,58 +541,8 @@ internal sealed partial class VisibilityEngine : IDisposable
         DiscardPendingResults();
         Rejection = "depth Y mapping changed; awaiting fresh result";
     }
-    private void OtherCamera(Camera c)
-    {
-        if (_pipeline.PrepareOpticCamera(c))
-            return;
-        var metrics = Metrics;
-        long inclusiveStart = metrics?.Begin() ?? 0;
-        metrics?.Add(RuntimeMetrics.Counter.OtherCameraCalls);
-        int count = Consumer.BeginOtherCamera(c, inclusiveStart);
-        if (count < 0)
-            return;
-        long start = Stopwatch.GetTimestamp();
-        if (!ReferenceEquals(_diagnosticRestoringCamera, c) && DiagnosticAvailable)
-        {
-            _diagnosticRestoringCamera = c;
-            _optic.ReportOtherCameraRestore(c, count);
-        }
-        try
-        {
-            RestoreAll();
-            Consumer.RecordOtherRestoration(count);
-        }
-        catch (Exception ex)
-        {
-            Fail(ex);
-        }
-        finally
-        {
-            OverlayOtherMs += Consumer.EndOtherCamera(start, inclusiveStart);
-        }
-    }
-    // The slot-specific half of a retained-result consume: the stale diagnostic, the packet validation and the trace begin sit between the consumer's two steps.
-    private void ConsumeRetained(string reason)
-    {
-        if (_diagnosticStaleReason != reason)
-        {
-            _diagnosticStaleReason = reason;
-            if (reason != "" && !ResultConsumer.IncrementalPoseReason(reason) && _host.EngineLive && DiagnosticAvailable)
-                ReportDiagnostic("Stale restore: reason=" + reason + " SourceTranslation=" + SourceTranslation + " SourceRotation=" + SourceRotation + " SourceProjectionDelta=" + SourceProjectionDelta +
-                    " pixels current=" + _camera.pixelWidth + "x" + _camera.pixelHeight + " slot=" + _retained.diagnosticWidth + "x" + _retained.diagnosticHeight +
-                    " mask current=0x" + _camera.cullingMask.ToString("X8") + " slot=0x" + _retained.diagnosticMask.ToString("X8") +
-                    " generation=" + Guards.Generation + "/" + _retained.generation + " owned=" + Ledger.OwnedCount);
-        }
-        var consumer = Consumer;
-        var ctx = Context();
-        bool opticHold = _optic.OpticHoldActive && !_retained.opticMerged;
-        if (consumer.BeginRetained(reason, _retained.token, opticHold, in ctx, ref Rejection) != ResultConsumer.Outcome.Decode)
-            return;
-        Guards.Validate(_retained.index, _retained.data);
-        TraceFrameBegin(_retained);
-        var sample = SampleOf(_retained);
-        consumer.DecodeRetained(_retained.data, in sample, in ctx, _trace == null ? null : _traceLane ??= TraceRetainedLane);
-    }
+    private void OtherCamera(Camera c) => _consume.OtherCamera(c);
+    private void ConsumeRetained(string reason) => _consume.ConsumeRetained(reason, _retained, Context(), ref Rejection);
     private void PreCull(Camera c)
     {
         if (_disposed || _invalid)
@@ -691,7 +574,7 @@ internal sealed partial class VisibilityEngine : IDisposable
             {
                 Consumer.RecordTransitions(beforeHides, beforeRestores);
                 ConsumeMs = Registry.DynamicCount > 0 ? MillisecondsSince(start) : 0;
-                OverlayConsumeMs += ConsumeMs;
+                _statistics.AddConsume(ConsumeMs);
                 if (metrics != null)
                 {
                     metrics.Elapsed(RuntimeMetrics.Counter.ConsumeMs, start);
@@ -711,48 +594,15 @@ internal sealed partial class VisibilityEngine : IDisposable
         Consumer.BeginGameplayCallback();
         try
         {
-            // Unrelated cameras see restored geometry; supported optics use
-            // the merged query and never trigger this restore/reapply path.
-            if (!_host.EngineLive || _host.Mode != TestMode.D)
-            {
-                if (!_diagnosticInactive && _host.EngineLive && DiagnosticAvailable)
-                    ReportDiagnostic("ConsumeInactive restore: EngineLive=" + _host.EngineLive + " SuppressionMode=" + (_host.Mode == TestMode.D) + " owned=" + Ledger.OwnedCount);
-                _diagnosticInactive = true;
-                metrics?.Add(RuntimeMetrics.Counter.ConsumeInactive);
-                Consumer.RestoreAllApplied();
+            if (!_consume.BeginGameplay(metrics))
                 return;
-            }
-            _diagnosticInactive = false;
-            _pipeline.SyncDecalPolicy();
-            Consumer.SyncBehindSetting(EffectiveDebugVisible);
             // SSAA changes the shared native cycle for TAA/DLSS/FSR and render scale.
             // A new jitter position set restarts proof; a repeat-count change does not.
             // While the optic (own TAA, shared statics) is live the FPS policy is held.
             if (!_optic.Live && !RefreshConfirmationPolicy(JitterConfirmation.NativePhases(), JitterConfirmation.NativeCycleFrames(), JitterConfirmation.RequiredFor(_settings)))
                 return;
-            _retained = _pipeline.TakeNewest(_retained, Consumer.LastConsumedToken, metrics);
-            if (_retained == null)
-            {
-                metrics?.Add(RuntimeMetrics.Counter.ConsumeAwaitingResult);
-                Consumer.HoldUntilFreshResult();
-                Rejection = "awaiting result; visibility retained";
-                return;
-            }
-            ResultAge = Time.frameCount - _retained.frame;
-            string reason = Stale(_retained, c);
-            metrics?.Add(RuntimeMetrics.Counter.ConsumedSourceAgeFrames, ResultAge);
-            metrics?.Add(RuntimeMetrics.Counter.ConsumedAgeSamples);
-            if (metrics != null)
-            {
-                if (_retained.metricReadSession == metrics.Id)
-                {
-                    metrics.Add(RuntimeMetrics.Counter.ConsumedCompletionAgeFrames, Time.frameCount - _retained.metricReadFrame);
-                    metrics.Add(RuntimeMetrics.Counter.ConsumedCompletionAgeSamples);
-                }
-                else
-                    metrics.Add(RuntimeMetrics.Counter.ConsumedCompletionAgeUnknown);
-            }
-            ConsumeRetained(reason);
+            if (_consume.TakeRetained(c, ref _retained, ref Rejection, ref ResultAge, metrics, out string reason))
+                ConsumeRetained(reason);
         }
         catch (Exception ex)
         {
@@ -761,7 +611,7 @@ internal sealed partial class VisibilityEngine : IDisposable
         finally
         {
             ConsumeMs = MillisecondsSince(start);
-            OverlayConsumeMs += ConsumeMs;
+            _statistics.AddConsume(ConsumeMs);
             metrics?.Duration(RuntimeMetrics.Counter.ConsumeMs, ConsumeMs);
             metrics?.Add(RuntimeMetrics.Counter.ConsumeCalls);
             Consumer.RecordTransitions(beforeHides, beforeRestores);
@@ -834,7 +684,7 @@ internal sealed partial class VisibilityEngine : IDisposable
         finally
         {
             PrepareMs = _watch.Elapsed.TotalMilliseconds;
-            OverlayPrepareMs += PrepareMs;
+            _statistics.AddPrepare(PrepareMs);
             metrics?.Duration(RuntimeMetrics.Counter.PrepareMs, PrepareMs);
             metrics?.Add(RuntimeMetrics.Counter.PrepareCalls);
         }
@@ -865,7 +715,7 @@ internal sealed partial class VisibilityEngine : IDisposable
     private void RecordCallback(double milliseconds)
     {
         CallbackMs = milliseconds;
-        OverlayCallbackMs += CallbackMs;
+        _statistics.AddCallback(CallbackMs);
     }
     private void ReportOwnedDiagnostic(string message) => ReportDiagnostic(message + " owned=" + Ledger.OwnedCount);
     public void Dispose()

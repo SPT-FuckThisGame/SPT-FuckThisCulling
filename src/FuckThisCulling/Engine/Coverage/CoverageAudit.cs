@@ -42,9 +42,8 @@ internal sealed class CoverageAudit
     private int _coldRecoveryMetricsFrame = -1;
     private int _coldRecoveryOverrunFrame = -1;
 
-    // The audit population study's visit events; the study is engine-private, so they arrive as delegates (null when no study runs).
-    private Action<int> _studyVisit;
-    private Action<int, AuditLane> _studyVisitLane;
+    // The audit population study's visit events (null when no study runs).
+    private IAuditStudyObserver _auditObserver;
 
     private static RuntimeMetrics Metrics => RuntimeMeasurement.Active;
 
@@ -86,15 +85,10 @@ internal sealed class CoverageAudit
     #region Study
 
     /// <summary>
-    /// Binds (or, with nulls, unbinds) the audit population study's visit events. Called by the engine when a study begins and ends.
+    /// Binds (or, with null, unbinds) the audit population study's observer, which receives the visit events. Called by the engine when a study begins and ends.
     /// </summary>
-    /// <param name="visit">The slot was visited by the background audit.</param>
-    /// <param name="visitLane">The lane the visited slot was taken from.</param>
-    internal void BindStudy(Action<int> visit, Action<int, AuditLane> visitLane)
-    {
-        _studyVisit = visit;
-        _studyVisitLane = visitLane;
-    }
+    /// <param name="observer">The observer while a study records; null when none does.</param>
+    internal void BindAuditObserver(IAuditStudyObserver observer) => _auditObserver = observer;
 
     #endregion
 
@@ -265,8 +259,8 @@ internal sealed class CoverageAudit
         Metrics?.Add(RuntimeMetrics.Counter.AuditVisits);
         Metrics?.Add(cold ? RuntimeMetrics.Counter.ColdRecoveryVisits : RuntimeMetrics.Counter.FastAuditVisits);
         Metrics?.Add(!_ledger.IsOwned(index) && !_hideQueue.IsPending(index) && !_candidates.IsDesired(index) && !_candidates.IsWaiting(index) ? RuntimeMetrics.Counter.AuditColdVisits : RuntimeMetrics.Counter.AuditActiveProofVisits);
-        _studyVisit?.Invoke(index);
-        _studyVisitLane?.Invoke(index, cold ? AuditLane.ColdRecovery : AuditLane.Fast);
+        _auditObserver?.Visit(index);
+        _auditObserver?.VisitLane(index, cold ? AuditLane.ColdRecovery : AuditLane.Fast);
         CoverageAuditChecks++;
         if (_lifecycle.RefreshDynamicEntryCore(index, true, cold))
             CoverageAuditBoundsReads++;

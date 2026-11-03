@@ -105,11 +105,11 @@ Action<int> IntSetter(object owner,string field)
     }
     var slot=KitNewQuerySlot(engine);KitSet(slot,"queryProjection",Matrix4x4.identity);KitSet(engine,"_retained",slot);
     int compactWords=4+(lanes+3)/4,maskWords=(compactWords-4+31)/32;
-    KitSet(KitPipeline(engine),"_compactWords",compactWords);KitSet(KitPipeline(engine),"_dirtyMaskWords",maskWords);KitSet(KitPipeline(engine),"_words",compactWords+1+maskWords);KitSet(KitConsumer(engine),"_lastDecodedToken",-1);KitSet(KitConfirmation(engine),"_admissionToken",-1);
+    KitSet(KitPipeline(engine),"_compactWords",compactWords);KitSet(KitPipeline(engine),"_dirtyMaskWords",maskWords);KitSet(KitPipeline(engine),"_words",compactWords+1+maskWords);KitSet(KitDecoder(engine),"_lastDecodedToken",-1);KitSet(KitConfirmation(engine),"_admissionToken",-1);
     // The consumer's ConsumeData, compiled once (no reflection or allocation per call): it copies the retained slot's sample and the engine-root context on every call, as the engine does.
     var consumeData=KitConsumeFns(engine).consume;
-    var setToken=IntSetter(slot,"token");var setBudget=IntSetter(KitScheduler(engine),"_budgetFrame");var setLastDecoded=IntSetter(KitConsumer(engine),"_lastDecodedToken");
-    return (engine,consumeData,token=>{setToken(token);setBudget(-1);},()=>setLastDecoded(-1),()=>new[]{KitStat(engine,"ChangedRenderers"),KitStat(engine,"ScanPath"),KitStat(engine,"StateWrites"),(long)KitOwnedCount(engine)});
+    var setToken=IntSetter(slot,"token");var setBudget=IntSetter(KitScheduler(engine),"_budgetFrame");var setLastDecoded=IntSetter(KitDecoder(engine),"_lastDecodedToken");
+    return (engine,consumeData,token=>{setToken(token);setBudget(-1);},()=>setLastDecoded(-1),()=>new[]{KitStat(KitOwner(engine,"ChangedRenderers"),"ChangedRenderers"),KitStat(KitOwner(engine,"ScanPath"),"ScanPath"),KitStat(KitOwner(engine,"StateWrites"),"StateWrites"),(long)KitOwnedCount(engine)});
 }
 
 // ---- timed harness (shared) ------------------------------------------------------------------------------------------------------

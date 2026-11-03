@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using EFT.Interactive;
 using FuckThisCulling.Diagnostics;
@@ -9,8 +8,9 @@ using UnityEngine;
 namespace FuckThisCulling.Engine;
 
 /// <summary>
-/// The lifecycle of a registered slot: registration, invalidation, retirement, promotion, owner-mutation handling, the dynamic geometry refresh, the
-/// handoff dirty journal and the eligibility rules that decide whether a slot is a query candidate.
+/// The lifecycle of a registered slot: registration, invalidation, retirement, promotion, owner-mutation handling and the box publish. The dynamic geometry
+/// refresh, the handoff dirty journal and the eligibility rules live in the parts it owns and forwards to, so its non-private surface stays the one its
+/// callers use.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -19,14 +19,19 @@ namespace FuckThisCulling.Engine;
 /// changes what a slot's proof means (a retire, a promotion, an owner or geometry change, a policy change) goes through it.
 /// </para>
 /// <para>
-/// Owns the per-slot handoff flags (<c>seeded</c>, <c>dirty</c>) and the dirty journal, the coverage pass counter, the native-glass flag and the
-/// lifecycle counters. Writes the other tables only through their owners. It sits above every L1/L2 component and never references
-/// <see cref="ResultConsumer"/>, which calls it. Main thread only.
+/// Owns the coverage pass counter and the lifecycle counters. The per-slot handoff flags and the dirty journal belong to its <see cref="HandoffReconciler"/>,
+/// the native-glass flag to its <see cref="SlotEligibility"/>. Writes the other tables only through their owners. It sits above every L1/L2 component and
+/// never references <see cref="ResultConsumer"/>, which calls it. Main thread only.
 /// </para>
 /// <para>
 /// Four edges still reach into the engine as <see cref="EngineSeams"/>, because the state or operation is engine-root owned: the preparation flag, the
 /// coverage-active predicate (preparing, or mode D), the gameplay camera's culling mask and the subtree walk. The packet invalidation goes straight to
-/// <see cref="PacketGuards"/>. The audit population study is engine-private, so its events arrive as delegates (<see cref="BindAuditStudy"/>).
+/// <see cref="PacketGuards"/>. The audit population study's events go to an <see cref="IAuditStudyObserver"/> the engine root binds (<see cref="BindAuditObserver"/>).
+/// </para>
+/// <para>
+/// Three parts hold the other responsibilities and call back into this lifecycle for every mutation: <see cref="SlotEligibility"/> (the eligibility rules and
+/// the native-glass flag, a leaf), <see cref="DynamicGeometryRefresh"/> (the dynamic geometry refresh) and <see cref="HandoffReconciler"/> (the handoff dirty
+/// journal and the seed reconcile). <see cref="Invalidate"/> stays here, so the purge order has one home.
 /// </para>
 /// </remarks>
 internal sealed class SlotLifecycle
@@ -62,13 +67,6 @@ internal sealed class SlotLifecycle
         }
     }
 
-    private struct Handoff
-    {
-        internal bool seeded;
-        internal bool dirty;
-    }
-
-    private readonly PluginSettings _settings;
     // Null when the engine runs without a PC gate: no retained or follower state exists.
     private readonly PcGeometryGate _gate;
     private readonly RendererRegistry _registry;
@@ -90,6 +88,9 @@ internal sealed class SlotLifecycle
     private readonly EngineSeams _seams;
     // Created late by the staged engine; null until AttachDeltaCache.
     private VisibilityDeltaCache _deltaCache;
+    private readonly SlotEligibility _eligibility;
+    private readonly DynamicGeometryRefresh _refresh;
+    private readonly HandoffReconciler _reconciler;
 
     private static RuntimeMetrics Metrics => RuntimeMeasurement.Active;
 
@@ -118,7 +119,6 @@ internal sealed class SlotLifecycle
         ShadowProxyController shadows, GateHoldTracker gateHoldTracker, PcFollowLanes pcFollow, RendererSuppression suppression, BehindHides behind,
         HideScheduler scheduler, ConfirmationPolicy confirmation, PacketGuards guards, EngineSeams seams)
     {
-        _settings = settings;
         _gate = gate;
         _registry = registry;
         _boxes = boxes;
@@ -137,54 +137,45 @@ internal sealed class SlotLifecycle
         _confirmation = confirmation;
         _guards = guards;
         _seams = seams;
+        _eligibility = new SlotEligibility(settings, registry, seams);
+        _refresh = new DynamicGeometryRefresh(this, registry, boxes, candidates, hideQueue, ledger, auditLanes);
+        _reconciler = new HandoffReconciler(this, registry, boxes, candidates, auditLanes, pcFollow, suppression);
     }
 
     /// <summary>Sizes the per-slot handoff flags to the slot capacity.</summary>
     /// <param name="capacity">The registry capacity.</param>
-    internal void Allocate(int capacity) => _handoff = new Handoff[capacity];
+    internal void Allocate(int capacity) => _reconciler.Allocate(capacity);
 
     /// <summary>Binds the delta cache the engine creates when the staged preparation allocates it.</summary>
     /// <param name="cache">The delta cache.</param>
     internal void AttachDeltaCache(VisibilityDeltaCache cache) => _deltaCache = cache;
 
-    /// <summary>
-    /// Binds (or, with nulls, unbinds) the audit population study's slot-keyed events. Transitional: the study is engine-private until it is extracted.
-    /// </summary>
-    /// <param name="added">A dynamic slot joined the audit.</param>
-    /// <param name="removed">A slot left the audit.</param>
-    /// <param name="query">The slot's query validity was observed.</param>
-    /// <param name="deferred">A cold-recovery refresh was deferred.</param>
-    /// <param name="policy">The slot's eligibility was evaluated.</param>
-    /// <param name="change">The slot changed (kind 0 invalidation, 1 parent, 2 owners, 3 geometry, 4 retirement).</param>
-    internal void BindAuditStudy(Action<int> added, Action<int> removed, Action<int, uint> query, Action<int> deferred, Action<int, AuditReason> policy, Action<int, int> change)
-    {
-        _auditAdded = added;
-        _auditRemoved = removed;
-        _auditQuery = query;
-        _auditDeferred = deferred;
-        _auditPolicy = policy;
-        _auditChange = change;
-    }
+    /// <summary>Binds (or, with null, unbinds) the audit population study's observer, which receives the slot-keyed audit events.</summary>
+    /// <param name="observer">The observer while a study records; null when none does.</param>
+    internal void BindAuditObserver(IAuditStudyObserver observer) => _auditObserver = observer;
 
     #endregion
 
     #region State
 
-    private Handoff[] _handoff;
-    // Slots the handoff must re-reconcile, in journal order. A slot reused after queuing is skipped by its fresh dirty flag.
-    private readonly Queue<int> _handoffDirty = new Queue<int>();
-    private Action<int> _auditAdded;
-    private Action<int> _auditRemoved;
-    private Action<int, uint> _auditQuery;
-    private Action<int> _auditDeferred;
-    private Action<int, AuditReason> _auditPolicy;
-    private Action<int, int> _auditChange;
-    private bool _nativeGlassActive;
+    private IAuditStudyObserver _auditObserver;
     private int _coveragePass;
     private int _ownerInspections;
 
+    /// <summary>The Perfect Culling gate; null when the engine has none. The parts read it here at each use, so a rebound gate is never stale.</summary>
+    internal PcGeometryGate Gate => _gate;
+
+    /// <summary>The delta cache; null until the staged engine attaches it.</summary>
+    internal VisibilityDeltaCache DeltaCache => _deltaCache;
+
+    /// <summary>The audit population study's observer; null when none records.</summary>
+    internal IAuditStudyObserver AuditObserver => _auditObserver;
+
+    /// <summary>The current coverage pass; a slot already checked in the pass is not refreshed again by the audit.</summary>
+    internal int CoveragePass => _coveragePass;
+
     /// <summary>Whether the native window manager owns glass panes; panes are not covered while it does.</summary>
-    internal bool NativeGlassActive => _nativeGlassActive;
+    internal bool NativeGlassActive => _eligibility.NativeGlassActive;
 
     /// <summary>Milliseconds spent in coverage work this frame (owner drain, pending geometry validation, audit); reset by <see cref="BeginCoverageFrame"/>.</summary>
     internal double CoverageMs { get; private set; }
@@ -196,7 +187,7 @@ internal sealed class SlotLifecycle
     internal long CoverageRestorations { get; private set; }
 
     /// <summary>The number of slots in the handoff dirty journal (including entries a later reuse made stale).</summary>
-    internal int HandoffDirtyCount => _handoffDirty.Count;
+    internal int HandoffDirtyCount => _reconciler.DirtyCount;
 
     #endregion
 
@@ -230,7 +221,7 @@ internal sealed class SlotLifecycle
         {
             DetachDisabledLod(index);
             registry.Place(index, candidate);
-            _handoff[index] = default;
+            _reconciler.Reset(index);
             _candidates.ResetSlot(index);
             _hideQueue.ResetSlot(index);
             _suppression.ResetSlot(index);
@@ -251,7 +242,7 @@ internal sealed class SlotLifecycle
         {
             // Late preparation/handoff additions already contributed their initial
             // box count; reconciliation must replace, not double-count, that box.
-            _handoff[index].seeded = true;
+            _reconciler.MarkSeeded(index);
             MarkHandoffDirty(index);
             if (_gate.IsOff)
                 _gate.CaptureRendererBaseline(renderer);
@@ -279,7 +270,7 @@ internal sealed class SlotLifecycle
     /// <summary>Reads the native window manager's state: panes are covered only while it is inactive. Called where the engine captures its coverage policy.</summary>
     internal void CaptureNativeGlass()
     {
-        _nativeGlassActive = WindowsManager.Instance != null && WindowsManager.Instance.isActiveAndEnabled;
+        _eligibility.CaptureNativeGlass();
     }
 
     /// <summary>Joins the slot to the dynamic audit when it qualifies, leaves it when it no longer does, and otherwise re-syncs its audit lane.</summary>
@@ -292,7 +283,7 @@ internal sealed class SlotLifecycle
         {
             _auditLanes.AddAudited(index);
             _auditLanes.Sync(index);
-            _auditAdded?.Invoke(index);
+            _auditObserver?.Added(index);
         }
         else if (!audit)
             RemoveCoverageAudit(index);
@@ -305,7 +296,7 @@ internal sealed class SlotLifecycle
         _auditLanes.SetColdRemaining(index, 0);
         if (!_auditLanes.IsAudited(index))
             return;
-        _auditRemoved?.Invoke(index);
+        _auditObserver?.Removed(index);
         _auditLanes.RemoveAudited(index);
         _auditLanes.Sync(index);
     }
@@ -321,26 +312,38 @@ internal sealed class SlotLifecycle
         SyncCoverageAudit(index);
     }
 
-    // The slot is retired, rebound or reused: a gate hold it still carries is released, then its LOD group is released and invalidated.
-    private void DetachDisabledLod(int index)
+    /// <summary>The slot is retired, rebound or reused: a gate hold it still carries is released, then its LOD group is released and invalidated.</summary>
+    /// <param name="index">The slot.</param>
+    internal void DetachDisabledLod(int index)
     {
         _gateHoldTracker.ReleaseIfHeld(index);
         _disabledLods.Detach(index);
     }
 
-    private void AttachShadowGroups(int index)
+    /// <summary>Links the slot to its shadow groups; re-syncs its audit lane when the link changed its membership.</summary>
+    /// <param name="index">The slot.</param>
+    internal void AttachShadowGroups(int index)
     {
         if (_shadows.Attach(index))
             _auditLanes.SyncIfAudited(index);
     }
 
-    private void DetachShadowGroups(int index)
+    /// <summary>Unlinks the slot from its shadow groups; re-syncs its audit lane when the unlink changed its membership.</summary>
+    /// <param name="index">The slot.</param>
+    internal void DetachShadowGroups(int index)
     {
         if (_shadows.Detach(index))
             _auditLanes.SyncIfAudited(index);
     }
 
-    private void UpdateShadowBounds(int index, Bounds value, Bounds local, bool staticBatched)
+    /// <summary>
+    /// Stores the slot's current raw bounds. A change across the shadow policy's preserved size restores an owned slot and revokes its proof first.
+    /// </summary>
+    /// <param name="index">The slot.</param>
+    /// <param name="value">The renderer's world bounds.</param>
+    /// <param name="local">The renderer's local bounds.</param>
+    /// <param name="staticBatched">Whether the renderer is part of a static batch.</param>
+    internal void UpdateShadowBounds(int index, Bounds value, Bounds local, bool staticBatched)
     {
         bool changed = _shadows.CrossesPreservedSize(index, value);
         _registry.SetBounds(index, value, local, staticBatched);
@@ -363,7 +366,7 @@ internal sealed class SlotLifecycle
     internal bool EligibleNow(int index)
     {
         var reason = EligibilityReason(index, true);
-        _auditPolicy?.Invoke(index, reason);
+        _auditObserver?.Policy(index, reason);
         return reason == AuditReason.Eligible;
     }
 
@@ -371,96 +374,18 @@ internal sealed class SlotLifecycle
     /// <param name="index">The slot.</param>
     /// <param name="count">Whether the evaluation is counted in the runtime metrics.</param>
     /// <returns>The reason; <see cref="AuditReason.Eligible"/> when the slot qualifies.</returns>
-    internal AuditReason EligibilityReason(int index, bool count) => EligibilityReason(_registry.CoverageFacts(index), count);
+    internal AuditReason EligibilityReason(int index, bool count) => _eligibility.EligibilityReason(_registry.CoverageFacts(index), count);
 
     /// <summary>The eligibility reason of a renderer's facts (the census evaluates unregistered renderers).</summary>
     /// <param name="f">The renderer's facts.</param>
     /// <param name="count">Whether the evaluation is counted in the runtime metrics.</param>
     /// <returns>The reason; <see cref="AuditReason.Eligible"/> when the renderer qualifies.</returns>
-    internal AuditReason EligibilityReason(in CoverageClassifier.Facts f, bool count)
-    {
-        var metrics = count ? Metrics : null;
-        if (f.Retired)
-        {
-            metrics?.Add(RuntimeMetrics.Counter.EligibilityRetired);
-            return AuditReason.Retired;
-        }
-        if (f.Renderer == null)
-        {
-            metrics?.Add(RuntimeMetrics.Counter.EligibilityMissingRenderer);
-            return AuditReason.MissingRenderer;
-        }
-        if (f.Proxy)
-        {
-            metrics?.Add(RuntimeMetrics.Counter.EligibilityProxy);
-            return AuditReason.Proxy;
-        }
-        if (f.Sky)
-        {
-            metrics?.Add(RuntimeMetrics.Counter.EligibilitySky);
-            return AuditReason.Sky;
-        }
-        var coverage = CoverageReason(f, count);
-        if (coverage != AuditReason.Eligible)
-        {
-            metrics?.Add(RuntimeMetrics.Counter.EligibilityCoverage);
-            return coverage;
-        }
-        var gameObject = f.GameObject ?? f.Renderer.gameObject;
-        if (!gameObject.activeInHierarchy)
-        {
-            metrics?.Add(RuntimeMetrics.Counter.EligibilityInactive);
-            return AuditReason.Inactive;
-        }
-        int layer = 1 << gameObject.layer;
-        if ((_seams.CameraMask() & layer) == 0 || (_registry.ReservedLayerMask & layer) != 0)
-        {
-            metrics?.Add(RuntimeMetrics.Counter.EligibilityLayer);
-            return AuditReason.Layer;
-        }
-        bool eligible = _seams.CoverageActive() && (f.Kind != 2 || _settings.IncludePanes.Value);
-        metrics?.Add(eligible ? RuntimeMetrics.Counter.EligibilityAccepted : RuntimeMetrics.Counter.EligibilityPolicy);
-        return eligible ? AuditReason.Eligible : AuditReason.Policy;
-    }
+    internal AuditReason EligibilityReason(in CoverageClassifier.Facts f, bool count) => _eligibility.EligibilityReason(in f, count);
 
     /// <summary>Whether a renderer's facts pass the coverage rules (the census explains an unregistered renderer with it).</summary>
     /// <param name="f">The renderer's facts.</param>
     /// <returns>True when only the coverage rules are checked and they pass.</returns>
-    internal bool CoverageEligible(in CoverageClassifier.Facts f) => CoverageReason(f, true) == AuditReason.Eligible;
-
-    private AuditReason CoverageReason(in CoverageClassifier.Facts f, bool count)
-    {
-        var reason = CoverageClassifier.Coverage(f, _nativeGlassActive, _settings);
-        if (count)
-            RecordCoverageReason(reason);
-        return reason;
-    }
-
-    private static void RecordCoverageReason(AuditReason reason)
-    {
-        var metrics = Metrics;
-        switch (reason)
-        {
-            case AuditReason.Player:
-                metrics?.Add(RuntimeMetrics.Counter.CoveragePlayer);
-                break;
-            case AuditReason.UnknownDriver:
-                metrics?.Add(RuntimeMetrics.Counter.CoverageUnknownDriver);
-                break;
-            case AuditReason.NativeGlass:
-                metrics?.Add(RuntimeMetrics.Counter.CoverageNativeGlass);
-                break;
-            case AuditReason.Window:
-                metrics?.Add(RuntimeMetrics.Counter.CoverageWindow);
-                break;
-            case AuditReason.Loot:
-                metrics?.Add(RuntimeMetrics.Counter.CoverageLoot);
-                break;
-            case AuditReason.Movable:
-                metrics?.Add(RuntimeMetrics.Counter.CoverageMovable);
-                break;
-        }
-    }
+    internal bool CoverageEligible(in CoverageClassifier.Facts f) => _eligibility.CoverageEligible(in f);
 
     /// <summary>Builds the slot's query box over the given world bounds, evaluating the slot's eligibility.</summary>
     /// <param name="index">The slot.</param>
@@ -489,7 +414,7 @@ internal sealed class SlotLifecycle
         // Adopt retained PC flags before either owner can write another hide.
         if (!_seams.Preparing())
             _suppression.SeedStartupVisibility(index);
-        _auditQuery?.Invoke(index, _boxes.Valid(index));
+        _auditObserver?.Query(index, _boxes.Valid(index));
         _auditLanes.Sync(index);
         _boxes.MarkDirty(index);
     }
@@ -541,7 +466,7 @@ internal sealed class SlotLifecycle
         _confirmation.RemoveDesired(index);
         _confirmation.RemoveWaiting(index);
         _scheduler.RemoveRetry(index);
-        _auditChange?.Invoke(index, 0);
+        _auditObserver?.Change(index, 0);
         _candidates.SetLastState(index, CandidateTable.NoState);
         _auditLanes.SetColdRemaining(index, 0);
         _candidates.SetAdmitted(index, false);
@@ -596,7 +521,7 @@ internal sealed class SlotLifecycle
         _boxes.SetValid(index, 20);
         MarkBoundsDirty(index);
         registry.MarkRetired(index);
-        _auditChange?.Invoke(index, 4);
+        _auditObserver?.Change(index, 4);
         RemoveCoverageAudit(index);
         registry.Unregister(index);
     }
@@ -750,16 +675,16 @@ internal sealed class SlotLifecycle
         Metrics?.Add(RuntimeMetrics.Counter.CoverageCalls);
     }
 
+    private static double MillisecondsSince(long start) => (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
+
     /// <summary>
     /// Follows the native window manager's activation: when it flips, every pane (including static ones) is invalidated and re-evaluated before the
     /// native path can take over. Ownership transitions are rare.
     /// </summary>
     internal void SyncNativeGlass()
     {
-        bool manager = WindowsManager.Instance != null && WindowsManager.Instance.isActiveAndEnabled;
-        if (manager == _nativeGlassActive)
+        if (!_eligibility.SyncNativeGlass())
             return;
-        _nativeGlassActive = manager;
         // Ownership transitions are rare; invalidate every pane,
         // including static panes, before the native path can take over.
         for (int i = 0; i < _registry.Count; i++)
@@ -816,25 +741,7 @@ internal sealed class SlotLifecycle
     /// </summary>
     /// <param name="index">The slot.</param>
     /// <returns>True when the slot is still registered at the same version and has a valid box.</returns>
-    internal bool ValidatePendingGeometry(int index)
-    {
-        if (!_registry.IsDynamic(index))
-            return true;
-        long start = Stopwatch.GetTimestamp();
-        int version = _registry.Version(index);
-        try
-        {
-            if (RejectPlayerAncestry(index))
-                return false;
-            // The audit scope and the scheduled-cold flag are set only inside the background audit, which never reaches a hide pump.
-            RefreshDynamicEntryCore(index, false, false);
-            return !_registry.IsRetired(index) && _registry.Version(index) == version && _boxes.Valid(index) == 1;
-        }
-        finally
-        {
-            RecordCoverageTime(start);
-        }
-    }
+    internal bool ValidatePendingGeometry(int index) => _refresh.ValidatePendingGeometry(index);
 
     /// <summary>
     /// Re-reads a dynamic slot's native geometry and owner state and rebuilds its box when the proof volume no longer covers it. Cheap exits (retired,
@@ -844,248 +751,7 @@ internal sealed class SlotLifecycle
     /// <param name="auditScope">Whether the background audit is visiting the slot.</param>
     /// <param name="scheduledCold">Whether the visit is a cold-recovery visit.</param>
     /// <returns>True when native bounds were read.</returns>
-    internal bool RefreshDynamicEntryCore(int index, bool auditScope, bool scheduledCold)
-    {
-        var registry = _registry;
-        var boxes = _boxes;
-        bool fullRefresh = false;
-        try
-        {
-            if (registry.IsRetired(index))
-            {
-                _auditLanes.SetColdRemaining(index, 0);
-                Metrics?.Add(RuntimeMetrics.Counter.AuditRetired);
-                return false;
-            }
-
-            if (_auditLanes.ColdRemaining(index) != 0
-                && (!auditScope
-                    || !registry.IsDynamic(index)
-                    || registry.AttachedToPlayer(index)
-                    || boxes.Valid(index) != 0
-                    || _ledger.IsOwned(index)
-                    || _hideQueue.IsPending(index)
-                    || _candidates.IsDesired(index)
-                    || _candidates.IsWaiting(index)
-                    || _hideQueue.IsRetry(index)
-                    || _candidates.IsAdmitted(index)))
-                _auditLanes.SetColdRemaining(index, 0);
-            if (registry.IsChecked(index, _coveragePass))
-            {
-                Metrics?.Add(RuntimeMetrics.Counter.AuditAlreadyChecked);
-                return false;
-            }
-            var r = registry.Renderer(index);
-            if (r == null)
-            {
-                Metrics?.Add(RuntimeMetrics.Counter.AuditMissingRenderer);
-                Retire(index);
-                return false;
-            }
-            bool playerChecked = _ledger.IsOwned(index) || registry.AttachedToPlayer(index);
-            if (playerChecked && RejectPlayerAncestry(index))
-            {
-                Metrics?.Add(RuntimeMetrics.Counter.AuditPlayer);
-                registry.MarkChecked(index, _coveragePass);
-                return false;
-            }
-            var transform = registry.Transform(index) ?? r.transform;
-            var parent = transform.parent;
-            var anchor = registry.Anchor(index);
-            if (_auditLanes.ColdRemaining(index) != 0)
-            {
-                // Only anchor-parent/eligibility metadata may wait. Renderer
-                // liveness and the actual sibling-group parent retain cadence.
-                if (parent == registry.Parent(index) && anchor != null && registry.HasUnsupportedDriver(index))
-                {
-                    _auditLanes.SetColdRemaining(index, (byte)(_auditLanes.ColdRemaining(index) - 1));
-                    Metrics?.Add(RuntimeMetrics.Counter.AuditColdDeferred);
-                    _auditDeferred?.Invoke(index);
-                    // Do not dedupe a later direct/pending validation this pass.
-                    return false;
-                }
-                _auditLanes.SetColdRemaining(index, 0);
-            }
-            bool ownerChanged = parent != registry.Parent(index) || anchor == null || (ReferenceEquals(anchor, transform) ? parent : anchor.parent) != registry.AnchorParent(index);
-            if (ownerChanged)
-            {
-                if (parent != registry.Parent(index))
-                    _auditChange?.Invoke(index, 1);
-                _auditChange?.Invoke(index, 2);
-                _gate?.Retained.ReleaseRetainedForMutation(r);
-                Invalidate(index);
-                if (boxes.Valid(index) == 1)
-                    registry.RemoveEligible(registry.Kind(index));
-                DetachShadowGroups(index);
-                DetachDisabledLod(index);
-                boxes.SetValid(index, 0);
-                RebindOwners(index);
-                registry.SetParent(index, parent);
-                registry.SetAttachedToPlayer(index, !playerChecked && r.GetComponentInParent<EFT.Player>(true) != null);
-                playerChecked = true;
-                MarkBoundsDirty(index);
-                AttachShadowGroups(index);
-            }
-            fullRefresh = true;
-            _auditLanes.SetUnsupportedDriver(index, registry.HasUnsupportedDriver(index));
-            bool eligible = EligibleNow(index);
-            if (!eligible || !_ledger.IsOwned(index) && (!r.enabled || r.forceRenderingOff) && _gate?.Retained.HasRetainedHidden(r) != true)
-            {
-                Metrics?.Add(RuntimeMetrics.Counter.AuditIneligibleOrDisabled);
-                Metrics?.Add(eligible ? RuntimeMetrics.Counter.AuditExternalDisabled : RuntimeMetrics.Counter.AuditIneligible);
-                if (boxes.Valid(index) == 1 || _ledger.IsOwned(index) || _hideQueue.IsPending(index) || _candidates.IsDesired(index))
-                {
-                    Invalidate(index);
-                    if (boxes.Valid(index) == 1)
-                        registry.RemoveEligible(registry.Kind(index));
-                    boxes.SetValid(index, 0);
-                    MarkBoundsDirty(index);
-                }
-
-                if (auditScope
-                    && !scheduledCold
-                    && registry.IsDynamic(index)
-                    && !registry.AttachedToPlayer(index)
-                    && boxes.Valid(index) == 0
-                    && !_ledger.IsOwned(index)
-                    && !_hideQueue.IsPending(index)
-                    && !_candidates.IsDesired(index)
-                    && !_candidates.IsWaiting(index)
-                    && !_hideQueue.IsRetry(index)
-                    && !_candidates.IsAdmitted(index)
-                    && registry.Anchor(index) != null
-                    && registry.HasUnsupportedDriver(index))
-                    _auditLanes.SetColdRemaining(index, 3);
-                registry.MarkChecked(index, _coveragePass);
-                return false;
-            }
-            // Unity permits custom world bounds independent of matrix, sharedMesh
-            // and localBounds. Unchanged cached geometry cannot skip this read.
-            var b = r.bounds;
-            var matrix = r.localToWorldMatrix;
-            var filter = registry.Filter(index);
-            var mesh = filter == null ? null : filter.sharedMesh;
-            var local = r.localBounds;
-            bool staticBatched = r.isPartOfStaticBatch;
-            Metrics?.Add(RuntimeMetrics.Counter.AuditBoundsRead);
-            Metrics?.Add(RuntimeMetrics.Counter.BoundsReads);
-            Metrics?.Add(
-                !_ledger.IsOwned(index) && !_hideQueue.IsPending(index) && !_candidates.IsDesired(index) && !_candidates.IsWaiting(index)
-                    ? RuntimeMetrics.Counter.AuditColdBoundsRead
-                    : RuntimeMetrics.Counter.AuditActiveProofBoundsRead);
-            if (ownerChanged || matrix != registry.Matrix(index) || parent != registry.Parent(index))
-            {
-                if (!playerChecked)
-                    registry.SetAttachedToPlayer(index, r.GetComponentInParent<EFT.Player>(true) != null);
-                if (registry.AttachedToPlayer(index))
-                    eligible = false;
-            }
-            uint valid = mesh != null && eligible ? 1u : 0u;
-            var coverage = boxes.Coverage;
-            bool axesChanged = coverage.OrientedBounds && (!local.Equals(registry.LocalBounds(index)) || staticBatched != registry.StaticBatched(index));
-            if (ownerChanged || matrix != registry.Matrix(index) || parent != registry.Parent(index) || mesh != registry.Mesh(index) || !b.Equals(registry.RawBounds(index)) || axesChanged || valid != boxes.Valid(index))
-            {
-                if (matrix != registry.Matrix(index) || parent != registry.Parent(index) || mesh != registry.Mesh(index) || !b.Equals(registry.RawBounds(index)) || axesChanged)
-                    _gate?.Retained.ReleaseRetainedForMutation(r);
-                if (_auditChange != null && (matrix != registry.Matrix(index) || mesh != registry.Mesh(index) || !b.Equals(registry.RawBounds(index)) || axesChanged))
-                    _auditChange(index, 3);
-                var tested = boxes.Get(index);
-                var volume = new Bounds(tested.center, tested.extent * 2);
-                bool smallTag = coverage.SmallDistanceEnabled && b.extents.magnitude * 2 <= coverage.SmallDiameter;
-                // Proof belongs to the tested world-space volume. Ordinary
-                // movement inside that volume does not invalidate occlusion of
-                // the entire region. Mesh/owner/eligibility changes still do.
-                // AABB containment cannot retain a changed oriented proof.
-                bool withinProof = !boxes.IsOriented(index)
-                    && !axesChanged
-                    && !ownerChanged
-                    && mesh == registry.Mesh(index)
-                    && valid == 1
-                    && tested.valid == 1
-                    && volume.Contains(b.min)
-                    && volume.Contains(b.max)
-                    && ((tested.tag & 256u) != 0) == smallTag;
-                if (withinProof)
-                {
-                    Metrics?.Add(RuntimeMetrics.Counter.AuditWithinProof);
-                    registry.SetMatrix(index, matrix);
-                    registry.SetParent(index, parent);
-                    UpdateShadowBounds(index, b, local, staticBatched);
-                    registry.MarkChecked(index, _coveragePass);
-                    return true;
-                }
-                if (!ownerChanged)
-                {
-                    Invalidate(index);
-                    if (boxes.Valid(index) == 1)
-                        registry.RemoveEligible(registry.Kind(index));
-                }
-                registry.SetMatrix(index, matrix);
-                registry.SetParent(index, parent);
-                registry.SetMesh(index, mesh);
-                UpdateShadowBounds(index, b, local, staticBatched);
-                boxes.Set(index, MakeBox(index, b));
-                boxes.SetValid(index, valid);
-                if (valid == 1)
-                {
-                    registry.AddEligible(registry.Kind(index));
-                    registry.NoteEligibleLayer((registry.GameObject(index) ?? r.gameObject).layer);
-                }
-                MarkBoundsDirty(index);
-                Metrics?.Add(RuntimeMetrics.Counter.AuditRebuilt);
-            }
-            else
-                Metrics?.Add(RuntimeMetrics.Counter.AuditUnchanged);
-            registry.SetLocalBounds(index, local, staticBatched);
-            _auditQuery?.Invoke(index, boxes.Valid(index));
-            registry.MarkChecked(index, _coveragePass);
-            return true;
-        }
-        finally
-        {
-            if (fullRefresh)
-                _auditLanes.ClearWake(index);
-            // Never-cold supported entries cannot change lanes; membership events synchronize separately.
-            _auditLanes.SyncIfColdCapable(index);
-        }
-    }
-
-    private bool RejectPlayerAncestry(int index)
-    {
-        var registry = _registry;
-        var renderer = registry.Renderer(index);
-        if (renderer == null)
-            return true;
-        bool player = renderer.GetComponentInParent<EFT.Player>(true) != null;
-        if (player)
-        {
-            _gate?.Retained.ReleaseRetainedForMutation(renderer);
-            DetachDisabledLod(index);
-            if (!registry.AttachedToPlayer(index) || _ledger.IsOwned(index) || _hideQueue.IsPending(index) || _candidates.IsDesired(index) || _boxes.Valid(index) == 1)
-            {
-                Invalidate(index);
-                if (_boxes.Valid(index) == 1)
-                    registry.RemoveEligible(registry.Kind(index));
-                _boxes.SetValid(index, 0);
-                MarkBoundsDirty(index);
-            }
-            registry.SetAttachedToPlayer(index, true);
-            return true;
-        }
-        if (registry.AttachedToPlayer(index))
-        {
-            Invalidate(index);
-            if (_boxes.Valid(index) == 1)
-                registry.RemoveEligible(registry.Kind(index));
-            _boxes.SetValid(index, 0);
-            registry.SetAttachedToPlayer(index, false);
-            RebindOwners(index);
-            MarkBoundsDirty(index);
-        }
-        return false;
-    }
-
-    private static double MillisecondsSince(long start) => (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
+    internal bool RefreshDynamicEntryCore(int index, bool auditScope, bool scheduledCold) => _refresh.RefreshDynamicEntryCore(index, auditScope, scheduledCold);
 
     #endregion
 
@@ -1093,89 +759,17 @@ internal sealed class SlotLifecycle
 
     /// <summary>Queues the slot for the handoff's next dirty reconciliation (a no-op while it is already dirty).</summary>
     /// <param name="index">The slot.</param>
-    internal void MarkHandoffDirty(int index)
-    {
-        if (_handoff[index].dirty)
-            return;
-        _handoff[index].dirty = true;
-        _handoffDirty.Enqueue(index);
-    }
+    internal void MarkHandoffDirty(int index) => _reconciler.MarkDirty(index);
 
     /// <summary>Takes the oldest journal entry and reconciles its slot when it is still dirty; a slot reused after queuing reads a fresh, clean flag and is skipped.</summary>
-    internal void ReconcileNextDirty()
-    {
-        int index = _handoffDirty.Dequeue();
-        if (_handoff[index].dirty)
-            ReconcileSeedEntry(index);
-    }
+    internal void ReconcileNextDirty() => _reconciler.ReconcileNext();
 
     /// <summary>
     /// Reconciles the slot with the PC gate's seed at the handoff: revokes a previous seeding, re-reads its geometry and owners, rebuilds its box and
     /// lets the startup seed adopt a retained hide. Retires a slot whose renderer or mesh is gone.
     /// </summary>
     /// <param name="i">The slot.</param>
-    internal void ReconcileSeedEntry(int i)
-    {
-        var registry = _registry;
-        bool changed = _handoff[i].dirty;
-        _handoff[i].dirty = false;
-        if (registry.IsRetired(i))
-            return;
-        var renderer = registry.Renderer(i);
-        var filter = registry.Filter(i);
-        if (renderer == null || filter == null || filter.sharedMesh == null)
-        {
-            Retire(i);
-            return;
-        }
-        if (_handoff[i].seeded)
-        {
-            Invalidate(i);
-            if (_boxes.Valid(i) == 1)
-                registry.RemoveEligible(registry.Kind(i));
-        }
-        registry.SetPcMembership(i, _gate.Owned.Contains(renderer), _gate.Proxies.Contains(renderer));
-        var matrix = renderer.localToWorldMatrix;
-        var parent = registry.Transform(i).parent;
-        var mesh = filter.sharedMesh;
-        var local = renderer.localBounds;
-        bool staticBatched = renderer.isPartOfStaticBatch;
-        bool ownersChanged = changed || registry.NeedsOwnerRevalidation(i);
-        if (ownersChanged)
-        {
-            DetachShadowGroups(i);
-            RebindOwners(i);
-            registry.Reclassify(i);
-            _auditLanes.SetUnsupportedDriver(i, registry.HasUnsupportedDriver(i));
-            registry.SetParent(i, parent);
-            registry.SetAttachedToPlayer(i, renderer.GetComponentInParent<EFT.Player>(true) != null);
-            AttachShadowGroups(i);
-            SyncCoverageAudit(i);
-        }
-        if (registry.IsDynamic(i) || ownersChanged || parent != registry.Parent(i) || matrix != registry.Matrix(i) || mesh != registry.Mesh(i)
-            || _boxes.Coverage.OrientedBounds && (!local.Equals(registry.LocalBounds(i)) || staticBatched != registry.StaticBatched(i)))
-        {
-            UpdateShadowBounds(i, renderer.bounds, local, staticBatched);
-            registry.SetMatrix(i, matrix);
-            registry.SetParent(i, parent);
-            registry.SetMesh(i, mesh);
-        }
-        registry.SetStartupCandidate(i, _gate.HasStartupHidden(renderer) || _gate.Retained.HasRetainedHidden(renderer));
-        _boxes.Set(i, MakeBox(i, registry.RawBounds(i)));
-        _candidates.SetLastState(i, 3);
-        if (mesh == null)
-            _boxes.SetValid(i, 0);
-        _deltaCache.Configure(i, registry.Kind(i), _boxes.Valid(i) == 1);
-        _pcFollow.Sync(i, _deltaCache);
-        if (_boxes.Valid(i) == 1)
-        {
-            registry.AddEligible(registry.Kind(i));
-            registry.NoteEligibleLayer(registry.GameObject(i).layer);
-        }
-        _suppression.SeedStartupVisibility(i);
-        _auditLanes.Sync(i);
-        _handoff[i].seeded = true;
-    }
+    internal void ReconcileSeedEntry(int i) => _reconciler.ReconcileSeedEntry(i);
 
     #endregion
 }

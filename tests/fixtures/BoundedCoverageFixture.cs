@@ -38,47 +38,47 @@ try
         var r=KitRenderer(engine,i);captureBaseline.Invoke(writer,new object[]{i,r.shadowCastingMode});setAppliedShadow.Invoke(writer,new object[]{i,r.shadowCastingMode});
         setOwned.Invoke(writer,new object[]{i,true});r.forceRenderingOff=true;addOwned.Invoke(writer,new object[]{i});incrementSuppressed.Invoke(writer,new object[]{0});
     }
-    KitCall(engine,"RefreshCoverage");int first=(int)KitGet(engine,"CoverageAuditChecks");
+    KitCallAny(engine,"RefreshCoverage");int first=(int)KitGetAny(engine,"CoverageAuditChecks");
     Check(first>0&&first<=128,"10507 held entries have bounded audit count");
-    KitCall(engine,"RefreshCoverage");
-    Check((int)KitGet(engine,"CoverageAuditChecks")==first,"repeated callbacks share frame budget; no pre-render sweep");
+    KitCallAny(engine,"RefreshCoverage");
+    Check((int)KitGetAny(engine,"CoverageAuditChecks")==first,"repeated callbacks share frame budget; no pre-render sweep");
     Check(KitOwnedCount(engine)==count,"unchanged ownership remains held");
     int before=KitVersion(engine,count-1);objects[count].transform.position+=Vector3.one*10;
-    KitCall(engine,"BeforeOwnerMutation",objects[count].transform,false);
+    KitCallAny(engine,"BeforeOwnerMutation",objects[count].transform,false);
     Check(!KitOwned(engine,count-1),"lifecycle hook restores outside audit slice immediately");
     Check(KitVersion(engine,count-1)>before,"lifecycle hook invalidates pending/inflight proof");
     // Force the cursor to the last entry to check the bounded fallback for an
     // unknown transform write, including while the visibility snapshot is held.
     int lastVersion=KitVersion(engine,count-2);objects[count-1].transform.position+=Vector3.one*10;
-    KitSet(KitAudit(engine),"_refreshCursor",count-2);KitSet(engine,"_coverageFrame",-1);KitSet(engine,"Frozen",true);KitCall(engine,"RefreshCoverage");
+    KitSet(KitAudit(engine),"_refreshCursor",count-2);KitSetAny(engine,"_coverageFrame",-1);KitSet(engine,"Frozen",true);KitCallAny(engine,"RefreshCoverage");
     Check(!KitOwned(engine,count-2)&&KitVersion(engine,count-2)>lastVersion,"bounded fallback releases unhooked motion while frozen");
     KitSet(engine,"Frozen",false);KitSet(settings,"MaxDynamicAuditMilliseconds._typedValue",.15f);
     var rigid=objects[1].AddComponent<Rigidbody>();rigid.isKinematic=true;SetOwner(engine,0,"Body",rigid);
     Check(!CoverageEligible(engine,0),"unhooked physics driver stays visible");SetOwner(engine,0,"Body",null);
     var animator=objects[1].AddComponent<Animator>();SetOwner(engine,0,"Animator",animator);
     Check(!CoverageEligible(engine,0),"unhooked animation driver stays visible");SetOwner(engine,0,"Animator",null);
-    long invalidationsBeforeMeasure=(long)KitGet(engine,"CoverageInvalidations");
+    long invalidationsBeforeMeasure=(long)KitGetAny(engine,"CoverageInvalidations");
     var timings=new List<double>();int maxChecks=0;
     // Resolved once so the timing excludes the kit's per-call method scan.
-    var refreshCoverage=et.GetMethod("RefreshCoverage",KitAll);
+    var refreshOwner=KitOwner(engine,"RefreshCoverage");var refreshCoverage=refreshOwner.GetType().GetMethod("RefreshCoverage",KitAll);
     for(int i=0;i<40;i++)
     {
-        KitSet(engine,"_coverageFrame",-1);var timer=System.Diagnostics.Stopwatch.StartNew();
-        refreshCoverage.Invoke(engine,null);timer.Stop();
+        KitSetAny(engine,"_coverageFrame",-1);var timer=System.Diagnostics.Stopwatch.StartNew();
+        refreshCoverage.Invoke(refreshOwner,null);timer.Stop();
         if(i>=8)timings.Add(timer.Elapsed.TotalMilliseconds);
-        maxChecks=Math.Max(maxChecks,(int)KitGet(engine,"CoverageAuditChecks"));
+        maxChecks=Math.Max(maxChecks,(int)KitGetAny(engine,"CoverageAuditChecks"));
     }
     Check(maxChecks<=128,"count bound holds across frames");
-    Check((long)KitGet(engine,"CoverageInvalidations")==invalidationsBeforeMeasure,"stationary passes do not invalidate geometry");
+    Check((long)KitGetAny(engine,"CoverageInvalidations")==invalidationsBeforeMeasure,"stationary passes do not invalidate geometry");
     var lootRoot=new GameObject("HiZ settled-loot hook owner");objects.Add(lootRoot);lootRoot.SetActive(false);
     var loot=lootRoot.AddComponent<EFT.Interactive.LootItem>();
     for(int i=0;i<count;i++){SetOwner(engine,i,"Loot",loot);KitCall(KitLifecycle(engine),"SyncCoverageAudit",i);}
-    Check((int)KitGet(engine,"AuditedDynamicCount")==0,"10507 settled loot entries have no periodic audit membership");
-    KitSet(engine,"_coverageFrame",-1);KitCall(engine,"RefreshCoverage");
-    Check((int)KitGet(engine,"CoverageAuditChecks")==0,"settled loot causes zero periodic geometry checks");
+    Check((int)KitGetAny(engine,"AuditedDynamicCount")==0,"10507 settled loot entries have no periodic audit membership");
+    KitSetAny(engine,"_coverageFrame",-1);KitCallAny(engine,"RefreshCoverage");
+    Check((int)KitGetAny(engine,"CoverageAuditChecks")==0,"settled loot causes zero periodic geometry checks");
     SetOwner(engine,0,"Loot",null);KitCall(KitLifecycle(engine),"SyncCoverageAudit",0);
-    Check((int)KitGet(engine,"AuditedDynamicCount")==1,"unknown owner re-enters bounded fallback");
-    KitRetire(engine,0);Check((int)KitGet(engine,"AuditedDynamicCount")==0,"retirement removes audit membership");
+    Check((int)KitGetAny(engine,"AuditedDynamicCount")==1,"unknown owner re-enters bounded fallback");
+    KitRetire(engine,0);Check((int)KitGetAny(engine,"AuditedDynamicCount")==0,"retirement removes audit membership");
     timings.Sort();string result="BOUNDED_COVERAGE_PASS checks="+checks+" dynamic="+count+" maxAudits="+maxChecks+" combinedCullRenderMeanMs="+timings.Average()+" p50="+timings[timings.Count/2]+" max="+timings.Last();
     System.IO.File.WriteAllText("@@OUT@@/bounded-coverage-0.1.7.txt",result);return result;
 }

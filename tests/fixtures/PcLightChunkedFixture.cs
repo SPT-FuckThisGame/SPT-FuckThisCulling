@@ -104,7 +104,7 @@ void SuspendVisibility(CullingObject light,bool eligible)
     Check(NativeWorker(light)!=null,"controlled eligibility retains a native continuation");
 }
 void SuspendEnable(CullingObject light)=>SuspendVisibility(light,true);
-bool Written(object gate,CullingObject light)=>((System.Collections.IEnumerable)Get(Get(gate,"_snapshot"),"WrittenLights")).Cast<CullingObject>().Contains(light);
+bool Written(object gate,CullingObject light)=>((System.Collections.IEnumerable)Get(Get(gate,"_snapshot"),"_writtenLights")).Cast<CullingObject>().Contains(light);
 (Renderer renderer,bool enabled,bool forced,UnityEngine.Rendering.ShadowCastingMode shadow)[] RendererState(Renderer[] renderers)=>renderers.Select(r=>(renderer:r,enabled:r.enabled,forced:r.forceRenderingOff,shadow:r.shadowCastingMode)).ToArray();
 void CheckRenderers((Renderer renderer,bool enabled,bool forced,UnityEngine.Rendering.ShadowCastingMode shadow)[] expected,string why)
 {
@@ -113,13 +113,13 @@ void CheckRenderers((Renderer renderer,bool enabled,bool forced,UnityEngine.Rend
 object Gate(Array components,Behaviour[] writers)
 {
     var gate=Activator.CreateInstance(gt,true);var saved=Activator.CreateInstance(snapshotType,true);
-    Set(saved,"WorkerDisabled",WorkerFlag());Set(saved,"SwitchersAllowed",SwitcherFlag());Set(gate,"_snapshot",saved);gates.Add(gate);
+    Set(saved,"_workerDisabled",WorkerFlag());Set(saved,"_switchersAllowed",SwitcherFlag());Set(gate,"_snapshot",saved);gates.Add(gate);
     collect.Invoke(gate,new object[]{components,Array.CreateInstance(switcherType,0),layout});
     Set(gate,"_preparedComponents",components);Set(gate,"_preparedSwitchers",Array.CreateInstance(switcherType,0));Set(gate,"_preparedLayout",layout);
     Set(gate,"_preparedGeneration",gt.GetProperty("TopologyGeneration",staticFlags).GetValue(null,null));
     // Reproduce only fixture-owned static writers and the screen-switch gate. Dynamic workers stay live.
     // Do NOT invoke PauseDrain here: it also visits live PC jobs; PcDynamicGridFixture covers that boundary.
-    var savedWriters=(System.Collections.IDictionary)Get(saved,"Writers");
+    var savedWriters=(System.Collections.IDictionary)Get(saved,"_writers");
     foreach(var writer in writers){savedWriters.Add(writer,writer.enabled);writer.enabled=false;}
     SetStatic(switcher,"AllowRuntimeUpdate",false);return gate;
 }
@@ -136,7 +136,7 @@ void Snapshot(object gate,Renderer[] renderers)
 {
     var before=RendererState(renderers);var work=Cursor(gate,"SnapshotSteps");
     try{while(work.MoveNext())CheckRenderers(before,"Snapshot never writes a renderer before capture");}finally{DisposeCursor(work);}
-    var captured=(System.Collections.IDictionary)Get(Get(gate,"_snapshot"),"Renderers");
+    var captured=(System.Collections.IDictionary)Get(Get(gate,"_snapshot"),"_renderers");
     foreach(var r in renderers)Check(captured.Contains(r),"Snapshot includes bake-owned, native-only, proxy and shadow renderer baselines");
 }
 void Reconcile(object gate,bool keep)

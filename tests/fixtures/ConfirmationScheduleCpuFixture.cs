@@ -20,14 +20,14 @@ void Consume(bool fresh=true,bool frame=true)
 }
 try
 {
-    Consume();Check(KitWaitingCount(engine)==n&&(int)KitGet(engine,"ConfirmationVisits")==0,"all candidates schedule without a confirmation scan");
-    Consume();Check((int)KitGet(engine,"ConfirmationVisits")==0,"not-yet-due candidates are not visited");Consume();
-    Check(KitWaitingCount(engine)==n&&(int)KitGet(engine,"ConfirmationVisits")==0,"mature cohort waits without a bulk admission when budget is zero");
+    Consume();Check(KitWaitingCount(engine)==n&&(int)KitGetAny(engine,"ConfirmationVisits")==0,"all candidates schedule without a confirmation scan");
+    Consume();Check((int)KitGetAny(engine,"ConfirmationVisits")==0,"not-yet-due candidates are not visited");Consume();
+    Check(KitWaitingCount(engine)==n&&(int)KitGetAny(engine,"ConfirmationVisits")==0,"mature cohort waits without a bulk admission when budget is zero");
     foreach(int index in new[]{0,512,1023}){int shift=(index&3)*8;data[4+index/4]&=~(255u<<shift);}Consume();
     Check(KitWaitingCount(engine)==n-3&&!KitWaiting(engine,0)&&!KitWaiting(engine,512)&&!KitWaiting(engine,1023),"new visible results cancel head middle and tail");
     Check(KitConfirmationHead(engine)==1&&KitConfirmationTail(engine)==1022,"FIFO endpoints survive O1 cancellations");
     KitSet(hideBudget,"_typedValue",2);Consume();
-    Check((int)KitGet(engine,"ConfirmationVisits")==2&&KitWaitingCount(engine)==n-5,"only two mature admissions drain under budget");
+    Check((int)KitGetAny(engine,"ConfirmationVisits")==2&&KitWaitingCount(engine)==n-5,"only two mature admissions drain under budget");
     Check(KitAdmitted(engine,1)&&KitAdmitted(engine,2)&&!KitAdmitted(engine,3),"FIFO order is independent of swap-removed list order");
     long clock=KitConfirmationClock(engine);Consume(false,false);
     Check(KitConfirmationClock(engine)==clock&&KitWaitingCount(engine)==n-5,"same retained token neither advances proof nor exceeds frame budget");
@@ -37,10 +37,10 @@ try
     KitSet(hideBudget,"_typedValue",0);Consume();
     Check(KitWaiting(engine,5)&&KitConfirmationTail(engine)==5&&!KitAdmitted(engine,5),"invalidated same-state lane starts a fresh deadline at tail");
     KitSet(KitConsumer(engine),"_holdNewOcclusion",true);clock=KitConfirmationClock(engine);Consume();
-    Check(KitConfirmationClock(engine)==clock&&(int)KitGet(engine,"ConfirmationVisits")==0,"moving stale data cannot advance or drain new-hide proof");
+    Check(KitConfirmationClock(engine)==clock&&(int)KitGetAny(engine,"ConfirmationVisits")==0,"moving stale data cannot advance or drain new-hide proof");
     KitSet(KitConsumer(engine),"_holdNewOcclusion",false);KitCall(KitConfirmation(engine),"ResetClassification");
     Check(KitWaitingCount(engine)==0&&KitConfirmationHead(engine)==-1&&KitConfirmationTail(engine)==-1,"proof generation reset clears list and queue");
-    Check((long)KitGet(engine,"StateWrites")==0,"null-renderer scheduling fixture never writes native state");
+    Check((long)KitGetAny(engine,"StateWrites")==0,"null-renderer scheduling fixture never writes native state");
     string result="CONFIRMATION_SCHEDULE_CPU_PASS checks="+checks+"; large cohort, due clock, no waiting scan, budgeted maturity, head/middle/tail cancellation, FIFO order, retained token/frame budget, geometry reproof, stale holds and reset. CPU-only.";
     System.IO.File.WriteAllText("@@OUT@@/confirmation-schedule-cpu.txt",result);return result;
 }

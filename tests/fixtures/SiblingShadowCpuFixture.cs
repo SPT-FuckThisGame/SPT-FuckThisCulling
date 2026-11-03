@@ -27,7 +27,7 @@ object Engine(bool preserve,float threshold,int mask=-1)
     var settings=KitSettings(assembly,("KeepShadows",preserve),("PreservedShadowMinDiameter",threshold),("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("BoundsScale",1.05f),("BoundsPadding",.75f),("DisableHiddenLodGroups",false));
     var engine=KitEngine(assembly,64,settings,KitHost(assembly,null,"D"),null);engines.Add(engine);KitSet(KitPipeline(engine),"_mask",mask);return engine;
 }
-void Walk(object engine,GameObject node)=>KitCall(engine,"Walk",node.transform,false);
+void Walk(object engine,GameObject node)=>KitCallAny(engine,"Walk",node.transform,false);
 int Index(object engine,MeshRenderer r)
 {
     int slot=KitSlotOf(engine,r);if(slot<0)throw new KeyNotFoundException("Sibling shadow fixture: renderer not registered "+r.name);return slot;
@@ -57,10 +57,10 @@ void Totals(object engine,int groups,int proxies,int suppressed,string label)
 }
 void Repeat(object engine,string method,int index,string label)
 {
-    long writes=KitStat(KitShadows(engine),"ShadowLodWrites"),all=KitStat(engine,"StateWrites");
+    long writes=KitStat(KitShadows(engine),"ShadowLodWrites"),all=KitStat(KitOwner(engine,"StateWrites"),"StateWrites");
     // Hide/Restore live on RendererSuppression and Retire on SlotLifecycle behind the kit primitives; every other method is still an engine method.
-    if(method=="Hide")KitHide(engine,index);else if(method=="Restore")KitRestore(engine,index);else if(method=="Retire")KitRetire(engine,index);else KitCall(engine,method,index);
-    Check(KitStat(KitShadows(engine),"ShadowLodWrites")==writes&&KitStat(engine,"StateWrites")==all,label+" duplicate has zero writes");
+    if(method=="Hide")KitHide(engine,index);else if(method=="Restore")KitRestore(engine,index);else if(method=="Retire")KitRetire(engine,index);else KitCallAny(engine,method,index);
+    Check(KitStat(KitShadows(engine),"ShadowLodWrites")==writes&&KitStat(KitOwner(engine,"StateWrites"),"StateWrites")==all,label+" duplicate has zero writes");
 }
 try
 {
@@ -82,14 +82,14 @@ try
         var noMaterials=Cube("missing materials",parent.transform,true);noMaterials.sharedMaterials=new Material[0];
         var nullMaterial=Cube("null material",parent.transform,true);nullMaterial.sharedMaterials=new Material[]{null};
         var player=Node("inactive player",parent.transform);player.SetActive(false);player.AddComponent<EFT.Player>();var playerProxy=Cube("player subtree",player.transform,true);
-        var inheritedBlocked=Cube("active inherited player-block flag",null,true);KitCall(engine,"Walk",inheritedBlocked.transform,true);
+        var inheritedBlocked=Cube("active inherited player-block flag",null,true);KitCallAny(engine,"Walk",inheritedBlocked.transform,true);
         var wrongScene=Cube("wrong scene",null,true);UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(wrongScene.gameObject,previousScene);
         Walk(engine,wrongScene.gameObject);Walk(engine,parent);Walk(engine,parent);
         var adopted=(System.Collections.IDictionary)KitGet(KitShadows(engine),"_siblingProxies");
         Check(adopted.Count==1&&adopted.Contains(eligible),"real Walk adopts only eligible standalone proxy once");
         foreach(var rejected in new[]{owned,proxy,lod,disabled,inactive,forced,wrong,reserved,noMesh,noMaterials,nullMaterial,playerProxy,inheritedBlocked,wrongScene})
             Check(!adopted.Contains(rejected),"real Walk rejects "+rejected.name);
-        KitCall(engine,"InitializeShadowLods");Totals(engine,1,1,0,"discovery");Counts(Group(engine,parent.transform),0,0,0,"unlinked discovery");
+        KitCallAny(engine,"InitializeShadowLods");Totals(engine,1,1,0,"discovery");Counts(Group(engine,parent.transform),0,0,0,"unlinked discovery");
         Check(KitStat(KitShadows(engine),"ShadowLodWrites")==0&&Drawn(eligible),"unlinked group never written");
         var late=Cube("post-initialization proxy",parent.transform,true);Walk(engine,late.gameObject);
         Check(adopted.Count==1&&!adopted.Contains(late),"later Walk cannot adopt a new proxy");
@@ -99,7 +99,7 @@ try
     {
         var engine=Engine(true,0);var parent=Node("default");var a=Cube("default A",parent.transform);var b=Cube("default B",parent.transform);
         var p=Cube("default proxy A",parent.transform,true);var q=Cube("default proxy B",parent.transform,true);
-        Walk(engine,parent);KitCall(engine,"InitializeShadowLods");int ai=Index(engine,a),bi=Index(engine,b);var group=Group(engine,parent.transform);
+        Walk(engine,parent);KitCallAny(engine,"InitializeShadowLods");int ai=Index(engine,a),bi=Index(engine,b);var group=Group(engine,parent.transform);
         Counts(group,2,2,2,"default initial");Totals(engine,1,2,0,"default initial");
         for(int iteration=0;iteration<3;iteration++)
         {
@@ -115,7 +115,7 @@ try
         var engine=Engine(preserve,preserve?10f:0f);var pa=Node("policy A "+preserve);var pb=Node("policy B "+preserve);var pu=Node("unlinked "+preserve);
         var a=Cube("linked A",pa.transform);var b=Cube("linked B",pa.transform);var c=Cube("independent C",pb.transform);
         var p=Cube("proxy A",pa.transform,true);var q=Cube("second proxy A",pa.transform,true);var r=Cube("proxy B",pb.transform,true);var u=Cube("unlinked proxy",pu.transform,true);
-        Walk(engine,pa);Walk(engine,pb);Walk(engine,pu);KitCall(engine,"InitializeShadowLods");
+        Walk(engine,pa);Walk(engine,pb);Walk(engine,pu);KitCallAny(engine,"InitializeShadowLods");
         int ai=Index(engine,a),bi=Index(engine,b),ci=Index(engine,c);var ga=Group(engine,pa.transform);var gb=Group(engine,pb.transform);var gu=Group(engine,pu.transform);int size=preserve?0:1;
         Counts(ga,2,2,2*size,"policy initial A");Counts(gb,1,1,size,"policy initial B");Counts(gu,0,0,0,"policy unlinked");Totals(engine,3,4,0,"policy initial");
         KitHide(engine,ai);Check(Drawn(p)&&Drawn(q)&&Drawn(r)&&Drawn(u)&&KitStat(KitShadows(engine),"ShadowLodWrites")==0,"one hidden link cannot suppress siblings");Repeat(engine,"Hide",ai,"partial hide");
@@ -143,14 +143,14 @@ try
     }
     {
         var engine=Engine(false,0);var parent=Node("destroyed");var a=Cube("destroyed detail",parent.transform);var p=Cube("destroyed proxy",parent.transform,true);
-        Walk(engine,parent);KitCall(engine,"InitializeShadowLods");int ai=Index(engine,a);Object.DestroyImmediate(p.gameObject);
+        Walk(engine,parent);KitCallAny(engine,"InitializeShadowLods");int ai=Index(engine,a);Object.DestroyImmediate(p.gameObject);
         long writes=KitStat(KitShadows(engine),"ShadowLodWrites");KitHide(engine,ai);Repeat(engine,"Hide",ai,"destroyed hide");KitRestoreAll(engine);KitRestoreAll(engine);
         Check(KitStat(KitShadows(engine),"ShadowLodWrites")==writes,"destroyed proxy hide/restore/teardown never throws or writes");Totals(engine,1,1,0,"destroyed restored");
     }
     // Sibling suppression uses enabled=false (not forceRenderingOff); drawing re-enables; disabledByUs tracks ownership.
     {
         var engine=Engine(false,0);var parent=Node("disable");var a=Cube("disable detail",parent.transform);var p=Cube("disable proxy",parent.transform,true);
-        Walk(engine,parent);KitCall(engine,"InitializeShadowLods");int ai=Index(engine,a);var state=SiblingState(engine,p);
+        Walk(engine,parent);KitCallAny(engine,"InitializeShadowLods");int ai=Index(engine,a);var state=SiblingState(engine,p);
         Check(Drawn(p)&&!OwnedOff(state)&&KitStat(KitShadows(engine),"ShadowLodWrites")==0,"disable: initial proxy drawn, not owned, no writes");
         KitHide(engine,ai);Check(Off(p)&&OwnedOff(state)&&KitStat(KitShadows(engine),"SiblingShadowSuppressed")==1,"disable: suppressed sibling ends enabled=false, forceRenderingOff=false and records disabledByUs");
         Repeat(engine,"Hide",ai,"disable hide");
@@ -167,7 +167,7 @@ try
         var engine=Engine(false,0);var parent=Node("external writer");var a=Cube("external detail",parent.transform);
         var guarded=Cube("external guarded proxy",parent.transform,true);var free=Cube("external free proxy",parent.transform,true);
         ((HashSet<Renderer>)KitGet(KitGate(engine),"_externalEnabledWriters")).Add(guarded);
-        Walk(engine,parent);KitCall(engine,"InitializeShadowLods");int ai=Index(engine,a);var gs=SiblingState(engine,guarded);var fs=SiblingState(engine,free);
+        Walk(engine,parent);KitCallAny(engine,"InitializeShadowLods");int ai=Index(engine,a);var gs=SiblingState(engine,guarded);var fs=SiblingState(engine,free);
         KitHide(engine,ai);Check(Forced(guarded)&&!OwnedOff(gs),"external writer: sibling keeps forceRenderingOff with enabled=true and no disabledByUs");
         Check(Off(free)&&OwnedOff(fs),"external writer: neighbour without writer disables via enabled=false");Repeat(engine,"Hide",ai,"external writer hide");
         KitRestore(engine,ai);Check(Drawn(guarded)&&Drawn(free)&&!OwnedOff(gs)&&!OwnedOff(fs),"external writer: draw clears force path and re-enables disabled neighbour");
@@ -176,8 +176,8 @@ try
     // Without a gate the contract falls back to forceRenderingOff and never disables.
     {
         var engine=Engine(false,0);var gate=KitGate(engine);var parent=Node("no gate");var p=Cube("no gate proxy",parent.transform,true);
-        // The gate lives in three owners now (engine, shadow policy, disabled-LOD controller); "no gate" clears all of them.
-        var shadows=KitShadows(engine);var lods=KitDisabledLods(engine);
+        // The gate lives in three owners now (engine, shadow policy, disabled-LOD membership); "no gate" clears all of them.
+        var shadows=KitShadows(engine);var lods=KitLodMembership(engine);
         try
         {
             KitSet(engine,"_pc",null);KitSet(shadows,"_gate",null);KitSet(lods,"_pc",null);
@@ -191,9 +191,9 @@ try
     {
         var engine=Engine(false,0);var parent=Node("relinquish");var a=Cube("relinquish detail",parent.transform);
         var p=Cube("relinquish proxy",parent.transform,true);var q=Cube("relinquish second proxy",parent.transform,true);
-        Walk(engine,parent);KitCall(engine,"InitializeShadowLods");int ai=Index(engine,a);var ps=SiblingState(engine,p);var qs=SiblingState(engine,q);
+        Walk(engine,parent);KitCallAny(engine,"InitializeShadowLods");int ai=Index(engine,a);var ps=SiblingState(engine,p);var qs=SiblingState(engine,q);
         KitHide(engine,ai);Check(Off(p)&&Off(q)&&OwnedOff(ps)&&OwnedOff(qs),"relinquish: both proxies disabled by us");
-        KitCall(engine,"ShadowFinalize");
+        KitCallAny(engine,"ShadowFinalize");
         Check(ReferenceEquals(KitGet(ps,"renderer"),p)&&ReferenceEquals(KitGet(qs,"renderer"),q)&&Off(p)&&Off(q)&&OwnedOff(ps)&&OwnedOff(qs),"relinquish: finalization never classifies a sibling disabled by us as externally ineligible");
         long writes=KitStat(KitShadows(engine),"ShadowLodWrites");p.enabled=true;KitCall(KitShadows(engine),"WriteShadowLod",ps);
         Check(p.enabled&&KitGet(ps,"renderer")==null&&KitStat(KitShadows(engine),"ShadowLodWrites")==writes,"relinquish: external re-enable is never overwritten with enabled=false and the sibling is dropped");

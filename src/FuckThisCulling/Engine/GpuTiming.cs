@@ -34,12 +34,30 @@ internal sealed class GpuTiming : IDisposable
 
     internal IntPtr Callback { get; private set; }
 
-    internal double HiZ;
-    internal double Query;
-    internal double TotalMs;
-    internal int Drops;
-    internal int Invalid;
-    internal int Samples;
+    private double _hiZ;
+    private double _query;
+    private double _totalMs;
+    private int _drops;
+    private int _invalid;
+    private int _samples;
+
+    /// <summary>The last GPU Hi-Z pass time in milliseconds.</summary>
+    internal double HiZ => _hiZ;
+
+    /// <summary>The last GPU query pass time in milliseconds.</summary>
+    internal double Query => _query;
+
+    /// <summary>The accumulated GPU time of both passes in milliseconds.</summary>
+    internal double TotalMs => _totalMs;
+
+    /// <summary>Timestamp records the native helper dropped in the last drain.</summary>
+    internal int Drops => _drops;
+
+    /// <summary>Timestamp records the native helper reported invalid in the last drain.</summary>
+    internal int Invalid => _invalid;
+
+    /// <summary>The number of completed timing samples.</summary>
+    internal int Samples => _samples;
 
     internal GpuTiming(string directory, RenderTexture texture)
     {
@@ -62,13 +80,13 @@ internal sealed class GpuTiming : IDisposable
 
     internal void Drain()
     {
-        int count = ftfx25_gpu_take(_records, _records.Length, out Drops, out Invalid);
+        int count = ftfx25_gpu_take(_records, _records.Length, out _drops, out _invalid);
         for (int i = 0; i < count; i++)
         {
-            HiZ = _records[i].hizMs;
-            Query = _records[i].queryMs;
-            TotalMs += HiZ + Query;
-            Samples++;
+            _hiZ = _records[i].hizMs;
+            _query = _records[i].queryMs;
+            _totalMs += _hiZ + _query;
+            _samples++;
         }
     }
 

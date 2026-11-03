@@ -205,12 +205,12 @@ try
         renderer.enabled=false;renderer.forceRenderingOff=true;Set(bake,"isGroupEnabled",false);
         proxyRenderer.enabled=true;proxyRenderer.forceRenderingOff=false;shadow.enabled=true;shadow.forceRenderingOff=false;
         var gate=Activator.CreateInstance(gt,true);gates.Add(gate);var saved=Activator.CreateInstance(snapshotType,true);
-        Set(saved,"WorkerDisabled",workerBefore);Set(saved,"SwitchersAllowed",originalSwitchers);Set(gate,"_snapshot",saved);
+        Set(saved,"_workerDisabled",workerBefore);Set(saved,"_switchersAllowed",originalSwitchers);Set(gate,"_snapshot",saved);
         Set(gate,"_preparedLayout",layout);Set(gate,"_preparedCameras",Typed(cameraType,camera));Set(gate,"_preparedSamplers",Typed(samplerType,sampler));
-        var writers=(System.Collections.IDictionary)Get(saved,"Writers");foreach(var writer in new[]{camera,sampler,groupOwner,switcher})writers.Add(writer,writer.enabled);
-        ((System.Collections.IDictionary)Get(saved,"Groups")).Add(bake,false);Call(gate,"CaptureRendererBaseline",renderer);
+        var writers=(System.Collections.IDictionary)Get(saved,"_writers");foreach(var writer in new[]{camera,sampler,groupOwner,switcher})writers.Add(writer,writer.enabled);
+        ((System.Collections.IDictionary)Get(saved,"_groups")).Add(bake,false);Call(gate,"CaptureRendererBaseline",renderer);
         Call(gate,"CaptureRendererBaseline",proxyRenderer);Call(gate,"CaptureRendererBaseline",shadow);
-        Method(gt,"PauseDrain",statics,snapshotType,cameraType.MakeArrayType(),samplerType.MakeArrayType(),layout.GetType()).Invoke(null,new object[]{saved,Typed(cameraType,camera),Typed(samplerType,sampler),layout});
+        Method(assembly.GetType("FuckThisCulling.PerfectCulling.PcNativeDrain",true),"PauseDrain",statics,snapshotType,cameraType.MakeArrayType(),samplerType.MakeArrayType(),layout.GetType()).Invoke(null,new object[]{saved,Typed(cameraType,camera),Typed(samplerType,sampler),layout});
         Method(pt,"Engage",statics,typeof(object)).Invoke(null,new object[]{gate});
         // Simulate Hi-Z's colour/proxy/shadow ownership after the exact native baseline was captured.
         proxyRenderer.enabled=false;shadow.forceRenderingOff=true;

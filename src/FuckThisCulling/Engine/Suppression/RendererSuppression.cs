@@ -42,7 +42,7 @@ internal sealed class RendererSuppression
     // Bound by the engine when the staged allocation creates the delta cache; null before, which leaves its ownership mirror untouched.
     private VisibilityDeltaCache _deltaCache;
     // Bound only while an audit-population study is recording; null otherwise.
-    private Action<int, int> _auditChange;
+    private IAuditStudyObserver _auditObserver;
     private long _stateWrites;
     private long _hideTransitions;
     private long _restoreTransitions;
@@ -88,11 +88,11 @@ internal sealed class RendererSuppression
     internal void AttachDeltaCache(VisibilityDeltaCache cache) => _deltaCache = cache;
 
     /// <summary>
-    /// Binds or unbinds the audit-population observer: it receives <c>(slot, kind)</c> with kind 5 after a hide and 6 after a restore, at the step the
-    /// transition contract places the audit-study change event.
+    /// Binds or unbinds the audit-population observer: it receives <see cref="IAuditStudyObserver.Change"/> with kind 5 after a hide and 6 after a restore, at the
+    /// step the transition contract places the audit-study change event.
     /// </summary>
     /// <param name="observer">The observer while a study records; null when none does.</param>
-    internal void BindAuditObserver(Action<int, int> observer) => _auditChange = observer;
+    internal void BindAuditObserver(IAuditStudyObserver observer) => _auditObserver = observer;
 
     /// <summary>
     /// A slot reused by a different renderer starts like a new one: the ledger drops stale membership and zeroes the slot's record. The caller has already
@@ -165,7 +165,7 @@ internal sealed class RendererSuppression
         _writer.IncrementSuppressed(_registry.Kind(slot));
         _hideTransitions++;
         LodOwnerChanged(slot, true);
-        _auditChange?.Invoke(slot, 5);
+        _auditObserver?.Change(slot, 5);
         Metrics?.Add(RuntimeMetrics.Counter.HideApplied);
         _hideQueue.RecordQueueAge(slot, true);
         _shadows.OwnershipChanged(slot, true);
@@ -222,7 +222,7 @@ internal sealed class RendererSuppression
         _writer.SetDisabledHide(slot, false);
         _writer.SetOwned(slot, false);
         _heldMask.Sync(slot);
-        _auditChange?.Invoke(slot, 6);
+        _auditObserver?.Change(slot, 6);
         _shadows.OwnershipChanged(slot, false);
         if (_deltaCache != null && _deltaCache.GetRawState(slot) == 3)
             _candidates.SetAdmitted(slot, false);

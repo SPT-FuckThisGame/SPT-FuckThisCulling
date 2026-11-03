@@ -118,8 +118,9 @@ try
     var camera=cameraObject.AddComponent<Camera>();camera.enabled=false;camera.transform.position=new Vector3(30000,10000,-10);
     camera.nearClipPlane=.1f;camera.farClipPlane=100;KitSet(engine,"_camera",camera);
     KitSet(settings,"EnableHiZCulling._typedValue",true);
-    var hashMethod=engineType.GetMethod("CensusConfigSha256",BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic);
-    var policyMethod=engineType.GetMethod("CensusPolicy",BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic);
+    var censusOwner=KitStaticOwner(assembly,"CensusConfigSha256","CullingCensus");var policyOwner=KitStaticOwner(assembly,"CensusPolicy","CullingCensus");
+    var hashMethod=censusOwner.GetMethod("CensusConfigSha256",BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic);
+    var policyMethod=policyOwner.GetMethod("CensusPolicy",BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic);
     Check(hashMethod!=null&&policyMethod!=null,"shared static census hash/policy entrypoints exist");
     string dConfigHash=(string)hashMethod.Invoke(null,new object[]{settings,camera});
     string dFullPolicy=(string)policyMethod.Invoke(null,new object[]{settings,camera});
@@ -179,7 +180,7 @@ try
         Check(KitSlotOf(engine,renderer)<0&&!((System.Collections.IEnumerable)KitGet(gate,"Owned")).Cast<Renderer>().Contains(renderer)
             &&!((System.Collections.IEnumerable)KitGet(gate,"Proxies")).Cast<Renderer>().Contains(renderer)
             &&!((System.Collections.IEnumerable)KitGet(gate,"ShadowLods")).Cast<Renderer>().Contains(renderer),"standalone sibling proxy has no registered entry or PC ownership");
-        if(collectedSiblings)KitCall(engine,"CollectSiblingShadowProxy",renderer);
+        if(collectedSiblings)KitCallAny(engine,"CollectSiblingShadowProxy",renderer);
     }
     if(!collectedSiblings)
     {
@@ -194,7 +195,7 @@ try
     }
     var siblingMembership=(System.Collections.IDictionary)KitGet(KitShadows(engine),"_siblingProxies");
     Check(siblingMembership!=null&&siblingMembership.Count==2,"exactly two sibling proxies recognized by "+(collectedSiblings?"runtime collector":"reflected membership fallback"));
-    KitCall(engine,"InitializeShadowLods");
+    KitCallAny(engine,"InitializeShadowLods");
     Check(KitStat(KitShadows(engine),"SiblingShadowGroups")==2&&KitStat(KitShadows(engine),"SiblingShadowProxies")==2&&KitStat(KitShadows(engine),"SiblingShadowSuppressed")==1,"runtime initialization reports two sibling groups/proxies and one suppressed");
     for(int i=0;i<siblingProxies.Count;i++)
     {
@@ -236,9 +237,9 @@ try
     KitSetPacketCoverageRecorded(engine,query,true);
     // Synthetic packed lanes, not GPU evidence. The actual matrix helper captures the real camera projection.
     var packet=new uint[4+(EntryCount()+3)/4];packet[4]=0x03020100u;packet[5]=0x00030201u;KitSet(query,"data",packet);
-    KitCall(engine,"CensusQueryMatrix",query,camera.worldToCameraMatrix);
+    KitCallAny(engine,"CensusQueryMatrix",query,camera.worldToCameraMatrix);
     var slots=Array.CreateInstance(slotType,3);slots.SetValue(query,0);KitSet(KitPipeline(engine),"_slots",slots);KitSet(engine,"_retained",query);
-    KitSet(KitConfirmation(engine),"_admissionToken",token);KitSet(engine,"<Frozen>k__BackingField",true);KitSet(engine,"<FrozenToken>k__BackingField",token);KitSet(engine,"<FrozenFrame>k__BackingField",Time.frameCount);
+    KitSet(KitConfirmation(engine),"_admissionToken",token);KitSet(engine,"<Frozen>k__BackingField",true);KitSet(engine,"<FrozenToken>k__BackingField",token);KitSetAny(engine,"<FrozenFrame>k__BackingField",Time.frameCount);
     // Snapshot every existing scene renderer as well as all ten fixture renderers.
     var before=Resources.FindObjectsOfTypeAll<Renderer>().Where(r=>r!=null&&r.gameObject.scene.IsValid()&&r.gameObject.scene.isLoaded)
         .Select(r=>new{Renderer=r,Enabled=r.enabled,Forced=r.forceRenderingOff,Shadow=r.shadowCastingMode}).ToArray();

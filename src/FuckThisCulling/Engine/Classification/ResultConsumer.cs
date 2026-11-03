@@ -3,7 +3,6 @@ using System.Diagnostics;
 using FuckThisCulling.Diagnostics;
 using FuckThisCulling.PerfectCulling;
 using UnityEngine;
-using UnityEngine.Rendering;
 
 namespace FuckThisCulling.Engine;
 
@@ -13,10 +12,12 @@ namespace FuckThisCulling.Engine;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Owns the per-consume state: the signed apply queue, the last consumed token, the applied and hold-new-occlusion flags, the packet-chain decode token,
-/// the age-expiry frame and the phase timings and counters the benchmark and the overlay read. Everything per-slot lives in the L1 tables; this
-/// component writes them only through their owners (<see cref="ConfirmationPolicy"/>, <see cref="HideScheduler"/>, <see cref="RendererSuppression"/>,
-/// <see cref="BehindHides"/>, <see cref="PcFollowLanes"/>, <see cref="DisabledLodController"/>).
+/// Owns the consume's flow state: the last consumed token, the applied and hold-new-occlusion flags and the order of a consume. The work is split by
+/// responsibility into <see cref="PacketDecoder"/> (the delta-cache scan and the packet-chain token), <see cref="LaneClassifier"/> (the changed-lane loop and
+/// the apply queue), <see cref="BehindFollowLanes"/> (follow lanes and the behind queue), <see cref="SuppressionPump"/> (the end-of-pump sequence) and
+/// <see cref="RestoreTriggers"/> (stale results, the age expiry and other cameras); the phase timings and counters live in <see cref="ConsumeStatistics"/>.
+/// Everything per-slot lives in the L1 tables; this component writes them only through their owners (<see cref="ConfirmationPolicy"/>,
+/// <see cref="HideScheduler"/>, <see cref="RendererSuppression"/>, <see cref="BehindHides"/>, <see cref="PcFollowLanes"/>, <see cref="DisabledLodController"/>).
 /// </para>
 /// <para>
 /// The packet slot, the freeze and the failure flags are engine-root state. The engine copies what a consume reads into a <see cref="RetainedSample"/>
@@ -31,33 +32,23 @@ internal sealed class ResultConsumer
     #region Construction
 
     private readonly PluginSettings _settings;
-    // Null when the engine runs without a PC gate: no uncertain follower exists.
-    private readonly PcGeometryGate _gate;
-    private readonly RendererRegistry _registry;
-    private readonly QueryBoxes _boxes;
     private readonly CandidateTable _candidates;
-    private readonly HideQueue _hideQueue;
-    private readonly SuppressionLedger _ledger;
-    private readonly AuditLanes _auditLanes;
     private readonly TinyHoleStability _tinyHole;
-    private readonly DisabledLodController _disabledLods;
-    private readonly GateHoldTracker _gateHoldTracker;
-    private readonly ShadowProxyController _shadows;
-    private readonly PcFollowLanes _pcFollow;
     private readonly RendererSuppression _suppression;
-    private readonly BehindHides _behind;
     private readonly HideScheduler _scheduler;
     private readonly ConfirmationPolicy _confirmation;
-    // Revalidates a dequeued dynamic slot's geometry (refreshing it, or retiring it when it became a player part) and mirrors the frustum counts.
-    private readonly SlotLifecycle _lifecycle;
-    // Full restore: it spans the engine root's freeze and packet generation. Replaced when those leave the engine root.
-    private readonly Action _restoreAll;
+    private readonly ConsumeStatistics _stats;
+    private readonly PacketDecoder _decoder;
+    private readonly LaneClassifier _lanes;
+    private readonly BehindFollowLanes _follow;
+    private readonly SuppressionPump _pump;
+    private readonly RestoreTriggers _triggers;
     // Created late by the staged engine; null until AttachDeltaCache.
     private VisibilityDeltaCache _deltaCache;
 
     private static RuntimeMetrics Metrics => RuntimeMeasurement.Active;
 
-    /// <summary>Creates the consumer with no per-slot storage; <see cref="Allocate"/> sizes the apply queue.</summary>
+    /// <summary>Creates the consumer and its parts with no per-slot storage; <see cref="Allocate"/> sizes the apply queue.</summary>
     /// <param name="settings">The plugin settings; the stale thresholds, the hide budget and the confirmation requirement are read live.</param>
     /// <param name="gate">The Perfect Culling gate; null when the engine has none.</param>
     /// <param name="registry">The slot registry.</param>
@@ -83,51 +74,43 @@ internal sealed class ResultConsumer
         HideScheduler scheduler, ConfirmationPolicy confirmation, SlotLifecycle lifecycle, Action restoreAll)
     {
         _settings = settings;
-        _gate = gate;
-        _registry = registry;
-        _boxes = boxes;
         _candidates = candidates;
-        _hideQueue = hideQueue;
-        _ledger = ledger;
-        _auditLanes = auditLanes;
         _tinyHole = tinyHoleStability;
-        _disabledLods = disabledLods;
-        _gateHoldTracker = gateHoldTracker;
-        _shadows = shadows;
-        _pcFollow = pcFollow;
         _suppression = suppression;
-        _behind = behind;
         _scheduler = scheduler;
         _confirmation = confirmation;
-        _lifecycle = lifecycle;
-        _restoreAll = restoreAll;
+        _stats = new ConsumeStatistics();
+        _follow = new BehindFollowLanes(gate, registry, boxes, ledger, hideQueue, lifecycle, suppression, pcFollow, shadows, behind);
+        _decoder = new PacketDecoder(registry, boxes, ledger, pcFollow, behind, suppression, lifecycle, _follow, _stats);
+        _lanes = new LaneClassifier(registry, boxes, candidates, hideQueue, ledger, auditLanes, pcFollow, suppression, behind, scheduler, confirmation, _follow, _stats);
+        _pump = new SuppressionPump(registry, scheduler, confirmation, behind, lifecycle, disabledLods, gateHoldTracker, _follow, _stats, restoreAll);
+        _triggers = new RestoreTriggers(settings, registry, ledger, suppression, confirmation, _follow, _stats);
     }
 
     /// <summary>Sizes the apply queue to the slot capacity.</summary>
     /// <param name="capacity">The registry capacity.</param>
-    internal void Allocate(int capacity) => _applyQueue = new int[capacity];
+    internal void Allocate(int capacity) => _lanes.Allocate(capacity);
 
     /// <summary>Binds the delta cache the engine creates when the staged preparation allocates it.</summary>
     /// <param name="cache">The delta cache.</param>
-    internal void AttachDeltaCache(VisibilityDeltaCache cache) => _deltaCache = cache;
+    internal void AttachDeltaCache(VisibilityDeltaCache cache)
+    {
+        _deltaCache = cache;
+        _follow.AttachDeltaCache(cache);
+        _decoder.AttachDeltaCache(cache);
+        _lanes.AttachDeltaCache(cache);
+    }
 
     /// <summary>Marks the delta cache's lanes as configured: the staged engine configured them while it built the boxes, so the first consume skips the lazy pass.</summary>
-    internal void MarkClassificationReady() => _classificationCacheReady = true;
+    internal void MarkClassificationReady() => _decoder.MarkClassificationReady();
 
     #endregion
 
     #region State
 
-    // Signed slot indices (-slot - 1) of the lanes a consume restores after its classification loop.
-    private int[] _applyQueue;
     private int _lastConsumed = -1;
     private bool _applied;
     private bool _holdNewOcclusion;
-    // The token of the last packet the delta cache decoded; a consecutive token may take the GPU change-mask chain.
-    private int _lastDecodedToken = -1;
-    private int _expiryFrame = -1;
-    private bool _classificationCacheReady;
-    private Camera _lastOtherCamera;
 
     /// <summary>Whether the last consume applied a result: a consume of the same token pumps instead of decoding again.</summary>
     internal bool Applied => _applied;
@@ -147,7 +130,7 @@ internal sealed class ResultConsumer
     /// <summary>Forgets the decoded and consumed tokens and the applied result: the packets they referred to were discarded with their generation.</summary>
     internal void ResetPacketState()
     {
-        _lastDecodedToken = -1;
+        _decoder.ForgetDecodedToken();
         _lastConsumed = -1;
         _applied = false;
     }
@@ -156,148 +139,132 @@ internal sealed class ResultConsumer
 
     #region Timings and counters
 
+    // The timings and counters live in ConsumeStatistics; the engine root, the benchmark and the overlay read them here under their names.
+
     /// <summary>Time spent decoding, classifying and confirming in the last consume, in milliseconds.</summary>
-    internal double DecodeMs { get; private set; }
+    internal double DecodeMs => _stats.DecodeMs;
 
     /// <summary>Time spent restoring and hiding in the last consume, in milliseconds.</summary>
-    internal double ApplyMs { get; private set; }
+    internal double ApplyMs => _stats.ApplyMs;
 
     /// <summary>Decode phase: confirmation policy, TinyHole preparation and cache set-up.</summary>
-    internal double DecodeSetupMs { get; private set; }
+    internal double DecodeSetupMs => _stats.DecodeSetupMs;
 
     /// <summary>Decode phase: the packed-word scan.</summary>
-    internal double PackedScanMs { get; private set; }
+    internal double PackedScanMs => _stats.PackedScanMs;
 
     /// <summary>Decode phase: the changed-lane classification loop.</summary>
-    internal double ClassificationMs { get; private set; }
+    internal double ClassificationMs => _stats.ClassificationMs;
 
     /// <summary>The confirmation drain.</summary>
-    internal double ConfirmationMs { get; private set; }
+    internal double ConfirmationMs => _stats.ConfirmationMs;
 
     /// <summary>The armed trace's lane observation.</summary>
-    internal double DiagnosticDecodeMs { get; private set; }
+    internal double DiagnosticDecodeMs => _stats.DiagnosticDecodeMs;
 
     /// <summary>Restores: the consume's apply queue, the age expiry and full restores.</summary>
-    internal double RestoreMs { get; private set; }
+    internal double RestoreMs => _stats.RestoreMs;
 
     /// <summary>The hide pump, net of restores.</summary>
-    internal double HideApplyMs { get; private set; }
+    internal double HideApplyMs => _stats.HideApplyMs;
 
     /// <summary>Changed lanes that passed the registry and box filter.</summary>
-    internal int ActionableRenderers { get; private set; }
+    internal int ActionableRenderers => _stats.ActionableRenderers;
 
     /// <summary>Packed words the cache scanned.</summary>
-    internal int ScannedWords { get; private set; }
+    internal int ScannedWords => _stats.ScannedWords;
 
     /// <summary>Changed lanes before the action filter.</summary>
-    internal int ChangedRenderers { get; private set; }
+    internal int ChangedRenderers => _stats.ChangedRenderers;
 
     /// <summary>Words the cache examined for changes.</summary>
-    internal int DecodedWords { get; private set; }
+    internal int DecodedWords => _stats.DecodedWords;
 
     /// <summary>Retries the consume made (kept for the benchmark's column).</summary>
-    internal int ExternalRetries { get; private set; }
+    internal int ExternalRetries => _stats.ExternalRetries;
 
     /// <summary>The scan mode of the last decode (-1 when none ran).</summary>
-    internal int ScanPath { get; private set; }
+    internal int ScanPath => _stats.ScanPath;
 
     /// <summary>Words the last decode examined only because a forced revisit was pending.</summary>
-    internal int ScanForcedWords { get; private set; }
+    internal int ScanForcedWords => _stats.ScanForcedWords;
 
     /// <summary>Words the last decode examined only to repair CPU-guarded lanes.</summary>
-    internal int ScanRepairWords { get; private set; }
+    internal int ScanRepairWords => _stats.ScanRepairWords;
 
     /// <summary>Hides plus restores of the last consume.</summary>
-    internal int ApplyOperations { get; private set; }
+    internal int ApplyOperations => _stats.ApplyOperations;
 
     /// <summary>Hide transitions of the last consume.</summary>
-    internal int LastNewHides { get; private set; }
+    internal int LastNewHides => _stats.LastNewHides;
 
     /// <summary>Restore transitions of the last consume.</summary>
-    internal int LastNewRestores { get; private set; }
+    internal int LastNewRestores => _stats.LastNewRestores;
 
     /// <summary>Packets consumed as fresh evidence.</summary>
-    internal long Accepted { get; private set; }
+    internal long Accepted => _stats.Accepted;
 
     /// <summary>Packets consumed while new occlusion was held, or rejected as stale.</summary>
-    internal long Rejected { get; private set; }
+    internal long Rejected => _stats.Rejected;
 
     /// <summary>Packets held to a stale pose that still revealed geometry.</summary>
-    internal long IncrementalPoseResults { get; private set; }
+    internal long IncrementalPoseResults => _stats.IncrementalPoseResults;
 
     /// <summary>Owned slots the age expiry restored.</summary>
-    internal long StaleExpiryRestores { get; private set; }
+    internal long StaleExpiryRestores => _stats.StaleExpiryRestores;
 
     /// <summary>Packets the optic hold made reveal-only.</summary>
-    internal long OpticHoldConsumes { get; private set; }
+    internal long OpticHoldConsumes => _stats.OpticHoldConsumes;
 
     /// <summary>Chained GPU change-mask decodes.</summary>
-    internal long GpuMaskQueries { get; private set; }
+    internal long GpuMaskQueries => _stats.GpuMaskQueries;
 
     /// <summary>Camera translation, in metres, between the packet's source pose and the current pose.</summary>
-    internal float SourceTranslation { get; private set; }
+    internal float SourceTranslation => _stats.SourceTranslation;
 
     /// <summary>Camera rotation, in degrees, between the packet's source pose and the current pose.</summary>
-    internal float SourceRotation { get; private set; }
+    internal float SourceRotation => _stats.SourceRotation;
 
     /// <summary>The largest projection-matrix difference between the packet's source and the current camera, excluding the jitter terms.</summary>
-    internal float SourceProjectionDelta { get; private set; }
+    internal float SourceProjectionDelta => _stats.SourceProjectionDelta;
 
     /// <summary>Gameplay-camera callbacks.</summary>
-    internal long GameplayCallbacks { get; private set; }
+    internal long GameplayCallbacks => _stats.GameplayCallbacks;
 
     /// <summary>Other-camera callbacks.</summary>
-    internal long OtherCallbacks { get; private set; }
+    internal long OtherCallbacks => _stats.OtherCallbacks;
 
     /// <summary>Other-camera callbacks that restored the owned set.</summary>
-    internal long OtherRestorations { get; private set; }
+    internal long OtherRestorations => _stats.OtherRestorations;
 
     /// <summary>Renderers those other-camera restorations returned.</summary>
-    internal long OtherRestoredRenderers { get; private set; }
+    internal long OtherRestoredRenderers => _stats.OtherRestoredRenderers;
 
     /// <summary>Duration of the last other-camera restoration.</summary>
-    internal double OtherRestoreMs { get; private set; }
+    internal double OtherRestoreMs => _stats.OtherRestoreMs;
 
     /// <summary>Name of the last other camera seen.</summary>
-    internal string OtherCameraName { get; private set; } = "none";
+    internal string OtherCameraName => _stats.OtherCameraName;
 
     /// <summary>Zeroes the phase timings and the per-consume decode counters.</summary>
-    internal void ClearPhases()
-    {
-        DecodeSetupMs = PackedScanMs = ClassificationMs = ConfirmationMs = DiagnosticDecodeMs = RestoreMs = HideApplyMs = 0;
-        ActionableRenderers = ScannedWords = 0;
-        ScanPath = -1;
-        ScanForcedWords = ScanRepairWords = 0;
-    }
+    internal void ClearPhases() => _stats.ClearPhases();
 
     /// <summary>Starts a gameplay-camera callback: counts it and clears the per-consume timings and counters.</summary>
     internal void BeginGameplayCallback()
     {
-        GameplayCallbacks++;
-        ClearPhases();
-        DecodeMs = ApplyMs = 0;
-        ApplyOperations = ChangedRenderers = DecodedWords = ExternalRetries = 0;
+        _stats.BeginGameplayCallback();
         _confirmation.ResetVisits();
         _scheduler.ResetDisabledChecks();
     }
 
     /// <summary>Clears every consume timing and counter the freeze reports as zero.</summary>
-    internal void ResetForFreeze()
-    {
-        DecodeMs = ApplyMs = 0;
-        ApplyOperations = LastNewHides = LastNewRestores = ChangedRenderers = DecodedWords = ExternalRetries = 0;
-        ClearPhases();
-    }
+    internal void ResetForFreeze() => _stats.ResetForFreeze();
 
     /// <summary>Records the hide and restore transitions since the consume began.</summary>
     /// <param name="beforeHides">The hide transition total when the consume began.</param>
     /// <param name="beforeRestores">The restore transition total when the consume began.</param>
-    internal void RecordTransitions(long beforeHides, long beforeRestores)
-    {
-        LastNewHides = (int)(_suppression.HideTransitions - beforeHides);
-        LastNewRestores = (int)(_suppression.RestoreTransitions - beforeRestores);
-        ApplyOperations = LastNewHides + LastNewRestores;
-    }
+    internal void RecordTransitions(long beforeHides, long beforeRestores) =>
+        _stats.RecordTransitions((int)(_suppression.HideTransitions - beforeHides), (int)(_suppression.RestoreTransitions - beforeRestores));
 
     #endregion
 
@@ -334,33 +301,8 @@ internal sealed class ResultConsumer
     /// <param name="width">The pixel width the engine was prepared for.</param>
     /// <param name="height">The pixel height the engine was prepared for.</param>
     /// <param name="mask">The culling mask the engine was prepared for.</param>
-    internal string Stale(in RetainedSample sample, Camera current, int generation, int width, int height, int mask)
-    {
-        SourceTranslation = Vector3.Distance(sample.Position, current.transform.position);
-        SourceRotation = Quaternion.Angle(sample.Rotation, current.transform.rotation);
-        SourceProjectionDelta = 0;
-        var p = current.projectionMatrix;
-        var source = sample.Projection;
-        for (int i = 0; i < 16; i++)
-            if (i != 8 && i != 9)
-                SourceProjectionDelta = Math.Max(SourceProjectionDelta, Math.Abs(p[i] - source[i]));
-        if (sample.Generation != generation)
-            return "generation";
-        if (current.pixelWidth != width || current.pixelHeight != height || current.cullingMask != mask || current.orthographic)
-            return "camera layout";
-        if (Time.frameCount - sample.Frame > _settings.MaxAge.Value)
-            return "age";
-        if (SourceTranslation > _settings.MotionDistance.Value)
-            return "translation/cut";
-        if (SourceRotation > _settings.MotionAngle.Value)
-            return "rotation/cut";
-        for (int i = 0; i < 16; i++)
-            if (i != 8 && i != 9 && Math.Abs(p[i] - source[i]) > 1e-4)
-                return "projection";
-        if (Math.Abs(p.m02 - source.m02) > 8f / width || Math.Abs(p.m12 - source.m12) > 8f / height)
-            return "projection jitter";
-        return "";
-    }
+    internal string Stale(in RetainedSample sample, Camera current, int generation, int width, int height, int mask) =>
+        _triggers.Stale(in sample, current, generation, width, height, mask);
 
     /// <summary>
     /// First half of a retained-result consume: decides what the result may do. A stale result restores the owned set; an age-stale one first expires
@@ -373,14 +315,13 @@ internal sealed class ResultConsumer
     /// <param name="rejection">The engine's rejection text; written at the positions the engine wrote it.</param>
     internal Outcome BeginRetained(string reason, int token, bool opticHold, in ConsumeContext ctx, ref string rejection)
     {
-        ClearPhases();
-        DecodeMs = ApplyMs = 0;
+        _stats.BeginResult();
         _holdNewOcclusion = reason != "";
         if (_holdNewOcclusion && !IncrementalPoseReason(reason))
         {
             if (_lastConsumed != token)
             {
-                Rejected++;
+                _stats.CountRejected();
                 _lastConsumed = token;
                 ObserveFullQueryConsume(false);
             }
@@ -390,31 +331,30 @@ internal sealed class ResultConsumer
             return Outcome.Held;
         }
         if (reason == "age")
-            ExpireHeldVisibility(in ctx);
+            _triggers.ExpireHeldVisibility(in ctx);
         rejection = reason == "" ? "none" : reason;
         _holdNewOcclusion |= opticHold;
         if (opticHold)
         {
-            OpticHoldConsumes++;
+            _stats.CountOpticHold();
             Metrics?.Add(RuntimeMetrics.Counter.OpticHoldConsumes);
         }
         if (_lastConsumed == token && _applied)
         {
             PumpSuppression(in ctx);
-            DecodeMs = ConfirmationMs;
-            ApplyMs = RestoreMs + HideApplyMs;
+            _stats.CompletePumped();
             return Outcome.Pumped;
         }
         if (_lastConsumed != token)
         {
             if (_holdNewOcclusion)
             {
-                Rejected++;
+                _stats.CountRejected();
                 if (reason != "")
-                    IncrementalPoseResults++;
+                    _stats.CountIncrementalPose();
             }
             else
-                Accepted++;
+                _stats.CountAccepted();
             _lastConsumed = token;
         }
         return Outcome.Decode;
@@ -430,10 +370,10 @@ internal sealed class ResultConsumer
         // An older moving-camera sample may reveal geometry, but cannot
         // admit or apply a new hide. Existing suppression, packed states,
         // queues and proof history survive normal walking and turning.
-        double priorRestore = RestoreMs;
+        double priorRestore = _stats.RestoreMs;
         ConsumeData(data, in sample, in ctx, traceLane);
-        RestoreMs += priorRestore;
-        ApplyMs += priorRestore;
+        _stats.AddRestore(priorRestore);
+        _stats.AddApply(priorRestore);
         _applied = true;
     }
 
@@ -441,31 +381,6 @@ internal sealed class ResultConsumer
     {
         Metrics?.Add(RuntimeMetrics.Counter.FullQueryConsumes);
         return valid;
-    }
-
-    // Restores the owned slots the age expiry may release this frame (bounded by the hide budget), newest first, and remembers them for the pump's re-queue.
-    private void ExpireHeldVisibility(in ConsumeContext ctx)
-    {
-        if (_expiryFrame == Time.frameCount)
-            return;
-        _expiryFrame = Time.frameCount;
-        long start = Stopwatch.GetTimestamp();
-        int count = Math.Min(_ledger.OwnedCount, _settings.HideBudget.Value);
-        _confirmation.BeginExpiry(count);
-        for (int i = 0; i < count; i++)
-        {
-            int index = _ledger.OwnedAt(_ledger.OwnedCount - 1);
-            bool behind = _ledger.IsBehindHide(index);
-            _suppression.Restore(index);
-            _confirmation.RecordExpired(index);
-            StaleExpiryRestores++;
-            if (behind)
-                BehindRequeueOrHandBack(index, in ctx);
-        }
-        double elapsed = MillisecondsSince(start);
-        RestoreMs += elapsed;
-        Metrics?.Duration(RuntimeMetrics.Counter.RestoreMs, elapsed);
-        Metrics?.Add(RuntimeMetrics.Counter.RestoreCalls);
     }
 
     #endregion
@@ -487,11 +402,11 @@ internal sealed class ResultConsumer
         long beforeHides = _suppression.HideTransitions;
         long beforeRestores = _suppression.RestoreTransitions;
         long start = Stopwatch.GetTimestamp();
-        ClearPhases();
+        _stats.ClearPhases();
         if (_confirmation.ClassificationInvalid)
             _confirmation.ResetClassification();
-        SyncBehindSetting(debugVisible);
-        EnsureClassificationCache();
+        _decoder.SyncBehindSetting(debugVisible);
+        _decoder.EnsureClassificationCache();
         bool freshSample = !sample.Present || _confirmation.AdmissionToken != sample.Token;
         bool validSample = freshSample && !_holdNewOcclusion;
         _confirmation.SetValidSample(validSample);
@@ -501,8 +416,6 @@ internal sealed class ResultConsumer
         if (!ctx.OpticLive)
             _confirmation.SetEffectiveConfirmationQueries(Math.Max(1, JitterConfirmation.RequiredFor(_settings)));
         _confirmation.ResetVisits();
-        var candidates = _candidates;
-        var hideQueue = _hideQueue;
         _confirmation.ReconfirmDesired();
         // Tokens identify accepted samples; gaps never count as additional evidence.
         if (freshSample)
@@ -511,374 +424,67 @@ internal sealed class ResultConsumer
             _tinyHole.Prepare(_deltaCache, ctx.Mode, debugVisible);
         else
             _tinyHole.Prepare(_deltaCache, ctx.Mode, debugVisible, sample.Position, sample.Rotation, in sample.QueryProjection);
-        DecodeSetupMs = MillisecondsSince(start);
+        _stats.SetDecodeSetup(ConsumeStatistics.MillisecondsSince(start));
         long phaseStart = Stopwatch.GetTimestamp();
-        UpdateVisibilityCache(data, in sample);
-        _lifecycle.CopyFrustumCounts();
-        PackedScanMs = MillisecondsSince(phaseStart);
-        ChangedRenderers = _deltaCache.RawChangedCount;
-        ActionableRenderers = 0;
-        ScannedWords = _deltaCache.ScannedWords;
-        DecodedWords = _deltaCache.ExaminedWords;
-        ExternalRetries = 0;
-        int count = 0;
+        _decoder.Scan(data, in sample);
+        _stats.SetPackedScan(ConsumeStatistics.MillisecondsSince(phaseStart));
+        _decoder.PublishCounts();
         phaseStart = Stopwatch.GetTimestamp();
-        // Detailed reasons are observed only during an explicitly armed trace.
-        if (traceLane != null)
-            for (int i = 0; i < _registry.Count; i++)
-                if (_boxes.Valid(i) == 1)
-                    traceLane(i);
-        DiagnosticDecodeMs = MillisecondsSince(phaseStart);
+        _decoder.ObserveLanes(traceLane);
+        _stats.SetDiagnosticDecode(ConsumeStatistics.MillisecondsSince(phaseStart));
         phaseStart = Stopwatch.GetTimestamp();
-        PcFollowBeginConsume(debugVisible);
-        var boxes = _boxes;
-        var ledger = _ledger;
-        for (int change = 0; change < _deltaCache.ChangedCount; change++)
-        {
-            int i = _deltaCache.ChangedIndices[change];
-            if (i >= _registry.Count || boxes.Valid(i) != 1)
-                continue;
-            ActionableRenderers++;
-            byte state = _deltaCache.CurrentStates[change];
-            candidates.SetLastState(i, state);
-            if (_pcFollow.IsFollow(i) && !debugVisible)
-                PcFollowTransition(i, state);
-            bool behindFar = false;
-            bool revealBehind = false;
-            if (_behind.Active)
-            {
-                bool behindHold = state == 3 && _deltaCache.IsBehindHold(i);
-                behindFar = behindHold && _deltaCache.IsBehindFar(i);
-                if (ledger.IsBehindHide(i))
-                {
-                    if (state == 1)
-                        _suppression.ConvertBehindToProven(i);
-                    else
-                        revealBehind = !behindHold;
-                }
-            }
-            if (state == 1)
-            {
-                _confirmation.AddDesired(i);
-                if (ledger.IsOwned(i))
-                {
-                    candidates.SetAdmitted(i, true);
-                    _confirmation.RemoveWaiting(i);
-                }
-                else if (!candidates.IsAdmitted(i))
-                    _confirmation.AddWaiting(i);
-                else
-                    _scheduler.QueueHide(i);
-            }
-            else if (state == 3 && ledger.IsOwned(i) && !revealBehind)
-            {
-                // A forced metadata revisit must preserve the same held
-                // ownership invariant as a filtered outside transition.
-                // A behind hide stays out of desired/admitted/held state: it has no occlusion proof.
-                if (!ledger.IsBehindHide(i))
-                {
-                    _confirmation.AddDesired(i);
-                    candidates.SetAdmitted(i, true);
-                    _confirmation.RemoveWaiting(i);
-                    _scheduler.CancelHide(i);
-                    _scheduler.RemoveRetry(i);
-                }
-            }
-            else
-            {
-                if (hideQueue.IsPending(i))
-                    _scheduler.CancelHide(i);
-                if (candidates.IsDesired(i))
-                    _confirmation.RemoveDesired(i);
-                if (hideQueue.IsRetry(i))
-                    _scheduler.RemoveRetry(i);
-                if (candidates.IsWaiting(i))
-                    _confirmation.RemoveWaiting(i);
-                candidates.SetOccludedSamples(i, 0);
-                candidates.SetAdmitted(i, false);
-                // Leaving the query frustum is not evidence of visibility.
-                // Keep an existing hide until a visible/uncertain result;
-                // cancel future hides and admission for offscreen candidates.
-                // A behind hide is the exception: it reveals as soon as its lane is no longer behind.
-                if (ledger.IsOwned(i) && (state != 3 || revealBehind))
-                    _applyQueue[count++] = -i - 1;
-            }
-            if (_behind.Active)
-                _behind.Observe(i, state, behindFar, data, ctx.Generation);
-            _auditLanes.Sync(i);
-        }
-        ClassificationMs = MillisecondsSince(phaseStart);
+        _follow.BeginConsume(debugVisible);
+        int count = _lanes.Classify(data, debugVisible, ctx.Generation);
+        _stats.SetClassification(ConsumeStatistics.MillisecondsSince(phaseStart));
         var metrics = Metrics;
         if (metrics != null)
         {
-            metrics.Duration(RuntimeMetrics.Counter.SetupMs, DecodeSetupMs);
-            metrics.Duration(RuntimeMetrics.Counter.ScanMs, PackedScanMs);
-            metrics.Duration(RuntimeMetrics.Counter.ClassificationMs, ClassificationMs);
-            metrics.Duration(RuntimeMetrics.Counter.DiagnosticDecodeMs, DiagnosticDecodeMs);
-            metrics.Add(RuntimeMetrics.Counter.ActionableChanges, ActionableRenderers);
+            metrics.Duration(RuntimeMetrics.Counter.SetupMs, _stats.DecodeSetupMs);
+            metrics.Duration(RuntimeMetrics.Counter.ScanMs, _stats.PackedScanMs);
+            metrics.Duration(RuntimeMetrics.Counter.ClassificationMs, _stats.ClassificationMs);
+            metrics.Duration(RuntimeMetrics.Counter.DiagnosticDecodeMs, _stats.DiagnosticDecodeMs);
+            metrics.Add(RuntimeMetrics.Counter.ActionableChanges, _stats.ActionableRenderers);
         }
         metrics?.Add(RuntimeMetrics.Counter.SetupCalls);
         metrics?.Add(RuntimeMetrics.Counter.ScanCalls);
         metrics?.Add(RuntimeMetrics.Counter.ClassificationCalls);
         metrics?.Add(RuntimeMetrics.Counter.DiagnosticDecodeCalls);
         if (completedObservation)
-            candidates.AdvanceConfirmationClock();
-        DrainTimedConfirmations();
-        DecodeMs = MillisecondsSince(start);
+            _candidates.AdvanceConfirmationClock();
+        _pump.DrainTimedConfirmations(_holdNewOcclusion);
+        _stats.SetDecode(ConsumeStatistics.MillisecondsSince(start));
         start = Stopwatch.GetTimestamp();
-        metrics?.Duration(RuntimeMetrics.Counter.DecodeMs, DecodeMs);
+        metrics?.Duration(RuntimeMetrics.Counter.DecodeMs, _stats.DecodeMs);
         metrics?.Add(RuntimeMetrics.Counter.DecodeCalls);
-        for (int i = 0; i < count; i++)
-        {
-            int restored = -_applyQueue[i] - 1;
-            _suppression.Restore(restored);
-            if (!debugVisible)
-                PcFollowAfterRestore(restored);
-        }
-        RestoreMs = MillisecondsSince(start);
-        Metrics?.Duration(RuntimeMetrics.Counter.RestoreMs, RestoreMs);
+        _lanes.RestoreQueued(count, debugVisible);
+        _stats.SetRestore(ConsumeStatistics.MillisecondsSince(start));
+        Metrics?.Duration(RuntimeMetrics.Counter.RestoreMs, _stats.RestoreMs);
         Metrics?.Add(RuntimeMetrics.Counter.RestoreCalls);
-        ApplyTimedSuppression(in ctx);
-        ApplyMs = MillisecondsSince(start);
+        _pump.ApplyTimedSuppression(in ctx, _holdNewOcclusion);
+        _stats.SetApply(ConsumeStatistics.MillisecondsSince(start));
         RecordTransitions(beforeHides, beforeRestores);
     }
 
-    // The GPU word mask is the only change detection. Update(data) is its internal resync step, taken for the first packet, a token gap
-    // (the mask was built against a packet the CPU never consumed) and a dense mask (UpdateGpuMask falls back itself).
-    private void UpdateVisibilityCache(uint[] data, in RetainedSample sample)
-    {
-        if (sample.Present)
-            foreach (int index in sample.InvalidatedEntries)
-                _deltaCache.MarkGpuRepair(index);
-        // A packet that does not carry this engine's mask layout (Read validates the length) is scanned in full.
-        bool chain = sample.Present && _lastDecodedToken >= 0 && data.Length == sample.Words && data[sample.CompactWords] == (uint)_lastDecodedToken;
-        bool used = false;
-        if (chain)
-            used = _deltaCache.UpdateGpuMask(data, sample.CompactWords + 1);
-        else
-            _deltaCache.Update(data);
-        if (used)
-            GpuMaskQueries++;
-        var metrics = Metrics;
-        if (metrics != null && sample.Present && _lastDecodedToken >= 0 && sample.Token - _lastDecodedToken > 1)
-        {
-            metrics.Add(RuntimeMetrics.Counter.DecoderTokenGapEvents);
-            metrics.Add(RuntimeMetrics.Counter.DecoderSkippedTokens, sample.Token - _lastDecodedToken - 1);
-        }
-        if (metrics != null)
-            metrics.Add(!chain
-                ? (_lastDecodedToken < 0 ? RuntimeMetrics.Counter.ScanInitialFallback : RuntimeMetrics.Counter.ScanTokenGapFallback)
-                : used ? RuntimeMetrics.Counter.ScanGpuSparse
-                : _deltaCache.LastScanMode == 3 ? RuntimeMetrics.Counter.ScanDenseFallback
-                : RuntimeMetrics.Counter.ScanInitialFallback);
-        ScanPath = _deltaCache.LastScanMode;
-        ScanForcedWords = _deltaCache.LastForcedWords;
-        ScanRepairWords = _deltaCache.LastRepairWords;
-        _deltaCache.AdvanceGpuRepairs();
-        if (sample.Present)
-            _lastDecodedToken = sample.Token;
-    }
-
-    private void EnsureClassificationCache()
-    {
-        if (_classificationCacheReady)
-            return;
-        // Constructor configures this during its existing bounds walk.
-        // Uninitialized isolated fixtures initialize once on first consume.
-        for (int i = 0; i < _registry.Count; i++)
-        {
-            _deltaCache.Configure(i, _registry.Kind(i), _boxes.Valid(i) == 1);
-            _pcFollow.Sync(i, _deltaCache);
-            _behind.SyncLane(i, _deltaCache);
-            _deltaCache.SetOwned(i, _ledger.IsOwned(i));
-        }
-        _deltaCache.EnableActionFiltering();
-        _classificationCacheReady = true;
-        _lifecycle.CopyFrustumCounts();
-    }
-
     #endregion
 
-    #region Pump
+    #region Pump, behind and cameras
 
     /// <summary>Runs the suppression pump for a result that was already decoded: the confirmation drain (unless held) and the hide pump.</summary>
-    private void PumpSuppression(in ConsumeContext ctx)
-    {
-        if (!ctx.DebugVisible && !_holdNewOcclusion)
-            DrainTimedConfirmations();
-        ApplyTimedSuppression(in ctx);
-    }
-
-    // The end-of-pump sequence: the pending-hide queue, the behind queue, the gate-hold catch-up and the LOD disables.
-    private void PumpSuppressionOnly(in ConsumeContext ctx)
-    {
-        if (ctx.DebugVisible)
-        {
-            RestoreAllMeasured();
-            return;
-        }
-        if (_holdNewOcclusion)
-            return;
-        _confirmation.RequeueDesired(_registry.Count);
-        BeginSuppressionBudget();
-        _scheduler.BeginPump();
-        _scheduler.RunRetryPass();
-        // Stale, invalid or externally disabled entries cost a visit but not the apply budget, so the queue drains fast to real hides.
-        while (_scheduler.TryDequeue(out int index, out bool valid))
-        {
-            if (valid && _lifecycle.ValidatePendingGeometry(index))
-                _scheduler.ApplyHide(index);
-            else
-                Metrics?.Add(RuntimeMetrics.Counter.HideInvalidDequeued);
-        }
-        if (_behind.QueuedCount > 0 && !ctx.OpticLive)
-            ApplyBehindHides(in ctx);
-        StepDisabledLodCatchup(in ctx);
-        ApplyDisabledLods(in ctx);
-    }
-
-    private void BeginSuppressionBudget()
-    {
-        if (!_scheduler.BeginFrame())
-            return;
-        _confirmation.BeginFrame();
-        _behind.BeginFrame();
-    }
-
-    private void DrainConfirmations()
-    {
-        if (_holdNewOcclusion)
-            return;
-        BeginSuppressionBudget();
-        _confirmation.Drain(_scheduler.EffectiveHideBudget);
-    }
-
-    private void DrainTimedConfirmations()
-    {
-        long start = Stopwatch.GetTimestamp();
-        DrainConfirmations();
-        double elapsed = MillisecondsSince(start);
-        ConfirmationMs += elapsed;
-        Metrics?.Duration(RuntimeMetrics.Counter.ConfirmationMs, elapsed);
-        Metrics?.Add(RuntimeMetrics.Counter.ConfirmationCalls);
-    }
-
-    private void ApplyTimedSuppression(in ConsumeContext ctx)
-    {
-        double before = RestoreMs;
-        long start = Stopwatch.GetTimestamp();
-        PumpSuppressionOnly(in ctx);
-        double elapsed = Math.Max(0, MillisecondsSince(start) - (RestoreMs - before));
-        HideApplyMs += elapsed;
-        Metrics?.Duration(RuntimeMetrics.Counter.HideApplyMs, elapsed);
-        Metrics?.Add(RuntimeMetrics.Counter.HideApplyCalls);
-    }
-
-    private void RestoreAllMeasured()
-    {
-        long start = Stopwatch.GetTimestamp();
-        _restoreAll();
-        double elapsed = MillisecondsSince(start);
-        RestoreMs += elapsed;
-        Metrics?.Duration(RuntimeMetrics.Counter.RestoreMs, elapsed);
-        Metrics?.Add(RuntimeMetrics.Counter.RestoreCalls);
-    }
+    /// <param name="ctx">The engine-root values.</param>
+    internal void PumpSuppression(in ConsumeContext ctx) => _pump.PumpSuppression(in ctx, _holdNewOcclusion);
 
     /// <summary>Restores everything the engine owns, timed into <see cref="RestoreMs"/>, and reports that time as the whole apply phase.</summary>
-    internal void RestoreAllApplied()
-    {
-        RestoreAllMeasured();
-        ApplyMs = RestoreMs;
-    }
-
-    // Slow queue pump, after the normal hide pump. The caller has already excluded debug-visible and hold-new-occlusion consumes.
-    private void ApplyBehindHides(in ConsumeContext ctx)
-    {
-        if (!_behind.Active || _behind.QueuedCount == 0 || ctx.Frozen || ctx.Disposed || ctx.Invalid)
-            return;
-        BeginSuppressionBudget();
-        _behind.BeginPump();
-        while (_behind.TryDequeue(_deltaCache, ctx.Generation, out int index, out bool valid))
-        {
-            if (!valid || !_lifecycle.ValidatePendingGeometry(index))
-                continue;
-            // A drawn uncertain follower is released first (single owner); Hide then uses the ordinary PC-detail flavour.
-            // Hide's own preconditions are checked beforehand so a release is never followed by a refusal.
-            var r = _registry.Renderer(index);
-            bool released = false;
-            if (_gate != null && _pcFollow.IsFollow(index) && r.enabled && !r.forceRenderingOff && (_registry.GameObject(index) ?? r.gameObject).activeInHierarchy)
-            {
-                released = _gate.Retained.TryReleaseDrawnFollower(r);
-                if (released)
-                    _behind.RecordFollowerTakeover();
-            }
-            // Hide with the behind flavour sets it before the held mask syncs, so the held-glimpse bit never covers a hide without occlusion proof;
-            // a stale metric session reports "age unknown" instead of a bogus queue age.
-            _hideQueue.ClearMetricSession(index);
-            if (!_suppression.Hide(index, HideKind.Behind))
-            {
-                if (released)
-                    BehindHandBack(index, ctx.Disposed, ctx.DebugVisible);
-                continue;
-            }
-            _behind.RecordApplied();
-        }
-    }
-
-    // The catch-up replay of gate hides lives in GateHoldTracker; a disposed engine never runs it.
-    private void StepDisabledLodCatchup(in ConsumeContext ctx)
-    {
-        if (ctx.Disposed)
-            return;
-        _gateHoldTracker.StepCatchup();
-    }
-
-    private void ApplyDisabledLods(in ConsumeContext ctx)
-    {
-        if (DisabledLodApplyBlocked(in ctx))
-            return;
-        _disabledLods.Apply();
-    }
+    internal void RestoreAllApplied() => _pump.RestoreAllApplied();
 
     /// <summary>Whether a LOD disable must not run now: debug-visible, new occlusion held, frozen, disposed or failed. The census reports it as "apply-guard".</summary>
     /// <param name="ctx">The engine-root values.</param>
-    internal bool DisabledLodApplyBlocked(in ConsumeContext ctx) => ctx.DebugVisible || _holdNewOcclusion || ctx.Frozen || ctx.Disposed || ctx.Invalid;
-
-    #endregion
-
-    #region Behind and follow lanes
+    internal bool DisabledLodApplyBlocked(in ConsumeContext ctx) => _pump.DisabledLodApplyBlocked(in ctx, _holdNewOcclusion);
 
     /// <summary>
     /// Called every consume. Turning the setting off reveals every behind hide immediately; turning it on flags and revisits every eligible lane.
     /// </summary>
     /// <param name="debugVisible">Whether the visible-debug overlay is on (no follower hand-back then).</param>
-    internal void SyncBehindSetting(bool debugVisible)
-    {
-        if (!_behind.SyncSetting())
-            return;
-        bool want = _behind.Active;
-        _deltaCache?.SetBehindTracking(want);
-        if (!want)
-        {
-            bool follow = !debugVisible;
-            while (_suppression.RevealNextBehind(out int index))
-                if (follow)
-                    PcFollowAfterRestore(index);
-            _behind.Clear();
-        }
-        if (_deltaCache != null && _classificationCacheReady)
-            for (int i = 0; i < _registry.Count; i++)
-                _behind.SyncLane(i, _deltaCache);
-    }
-
-    // An entry that was a behind hide and has just been restored without proof loss (age expiry) goes back to its queue while its
-    // lane still reports far-behind; otherwise the renderer is drawn and unowned and PC follow lanes go back to the follower.
-    private void BehindRequeueOrHandBack(int index, in ConsumeContext ctx)
-    {
-        _behind.Requeue(index, _deltaCache, ctx.Generation);
-        if (!_behind.IsQueued(index))
-            BehindHandBack(index, ctx.Disposed, ctx.DebugVisible);
-    }
+    internal void SyncBehindSetting(bool debugVisible) => _decoder.SyncBehindSetting(debugVisible);
 
     /// <summary>
     /// After a restore (not a reveal through the consume loop) the renderer is drawn and unowned: PC follow lanes go back to the follower.
@@ -886,79 +492,7 @@ internal sealed class ResultConsumer
     /// <param name="index">The restored slot.</param>
     /// <param name="disposed">Whether the engine was disposed.</param>
     /// <param name="debugVisible">Whether the visible-debug overlay is on.</param>
-    internal void BehindHandBack(int index, bool disposed, bool debugVisible)
-    {
-        if (_gate != null && !disposed && !debugVisible)
-            PcFollowAfterRestore(index);
-    }
-
-    private void PcFollowBeginConsume(bool debugVisible)
-    {
-        _pcFollow.BeginConsume();
-        while (_pcFollow.TryTakeOverflow(_deltaCache, debugVisible, out int index, out byte state))
-        {
-            if (_boxes.Valid(index) != 1)
-                continue;
-            PcFollowTransition(index, state);
-        }
-    }
-
-    private void PcFollowTransition(int index, byte state)
-    {
-        var r = _registry.Renderer(index);
-        if (r == null || _gate == null)
-            return;
-        if (state == 1)
-        {
-            // A follower-hidden detail is already hidden: adopt that hide (no new hide, no reveal-rehide);
-            // a drawn one leaves the follow and takes the ordinary confirmed-hide path.
-            if (!_ledger.IsOwned(index))
-            {
-                _pcFollow.BeginFollowerClaim();
-                try
-                {
-                    _suppression.SeedStartupVisibility(index);
-                }
-                finally
-                {
-                    _pcFollow.EndFollowerClaim();
-                }
-            }
-            _pcFollow.EndUncertain(r);
-            return;
-        }
-        if (state == 0)
-        {
-            _pcFollow.EndUncertain(r);
-            return;
-        }
-        // Held outside (state 3) stays held; an owned state-2 entry is restored first and followed right after.
-        if (_ledger.IsOwned(index))
-            return;
-        // Promotion/retirement/proxy changes since the lane was configured end eligibility immediately.
-        if (!_pcFollow.IsEligible(index))
-            return;
-        // PreserveShadows keeps hidden casters' shadows; the follower's enabled=false would drop them.
-        if (_shadows.PreserveEntryShadows(index) && r.shadowCastingMode != ShadowCastingMode.Off)
-            return;
-        _pcFollow.Follow(index, r);
-    }
-
-    private void PcFollowAfterRestore(int index)
-    {
-        if (_gate == null || index < 0 || index >= _registry.Count)
-            return;
-        if (!_pcFollow.IsFollow(index) || _ledger.IsOwned(index))
-            return;
-        // Raw 3 is reachable only after a behind-hide reveal (ordinary restores never leave a lane in state 3).
-        byte state = _deltaCache.GetRawState(index);
-        if (state == 2 || state == 3)
-            PcFollowTransition(index, state);
-    }
-
-    #endregion
-
-    #region Other cameras
+    internal void BehindHandBack(int index, bool disposed, bool debugVisible) => _follow.HandBack(index, disposed, debugVisible);
 
     /// <summary>
     /// Starts an other-camera callback: counts it and decides whether the owned set must be restored for it. The engine continues with its own restore
@@ -967,67 +501,17 @@ internal sealed class ResultConsumer
     /// <param name="c">The camera about to render.</param>
     /// <param name="inclusiveStart">The metrics timestamp of the callback's start.</param>
     /// <returns>The number of owned slots to restore, or -1 when the camera needs no restoration (not a game camera, nothing owned, or its mask excludes the eligible layers).</returns>
-    internal int BeginOtherCamera(Camera c, long inclusiveStart)
-    {
-        var metrics = Metrics;
-        OtherCallbacks++;
-        if (_lastOtherCamera != c)
-        {
-            _lastOtherCamera = c;
-            OtherCameraName = c.name;
-        }
-        // Record other-camera restoration separately. An unrelated callback
-        // must never overwrite the gameplay consumer's measured duration.
-        if (c.cameraType != CameraType.Game)
-        {
-            metrics?.Add(RuntimeMetrics.Counter.OtherNonGame);
-            if (metrics != null)
-                metrics.Elapsed(RuntimeMetrics.Counter.OtherCameraMs, inclusiveStart);
-            return -1;
-        }
-        if (_ledger.OwnedCount == 0)
-        {
-            metrics?.Add(RuntimeMetrics.Counter.OtherNoOwned);
-            if (metrics != null)
-                metrics.Elapsed(RuntimeMetrics.Counter.OtherCameraMs, inclusiveStart);
-            return -1;
-        }
-        if ((c.cullingMask & _registry.EligibleLayerMask) == 0)
-        {
-            metrics?.Add(RuntimeMetrics.Counter.OtherMaskExcluded);
-            if (metrics != null)
-                metrics.Elapsed(RuntimeMetrics.Counter.OtherCameraMs, inclusiveStart);
-            return -1;
-        }
-        return _ledger.OwnedCount;
-    }
+    internal int BeginOtherCamera(Camera c, long inclusiveStart) => _triggers.BeginOtherCamera(c, inclusiveStart);
 
     /// <summary>Counts an other-camera restoration the engine performed.</summary>
     /// <param name="count">The owned slots that were restored.</param>
-    internal void RecordOtherRestoration(int count)
-    {
-        OtherRestorations++;
-        OtherRestoredRenderers += count;
-    }
+    internal void RecordOtherRestoration(int count) => _triggers.RecordOtherRestoration(count);
 
     /// <summary>Ends an other-camera restoration, whether it succeeded or failed: records its duration and closes the callback's metrics.</summary>
     /// <param name="start">The stopwatch timestamp taken before the restoration.</param>
     /// <param name="inclusiveStart">The metrics timestamp of the callback's start.</param>
     /// <returns>The restoration's duration in milliseconds.</returns>
-    internal double EndOtherCamera(long start, long inclusiveStart)
-    {
-        OtherRestoreMs = MillisecondsSince(start);
-        var metrics = Metrics;
-        if (metrics != null)
-        {
-            metrics.Duration(RuntimeMetrics.Counter.OtherRestoreMs, OtherRestoreMs);
-            metrics.Add(RuntimeMetrics.Counter.OtherRestoreCalls);
-            metrics.Elapsed(RuntimeMetrics.Counter.OtherCameraMs, inclusiveStart);
-        }
-        return OtherRestoreMs;
-    }
+    internal double EndOtherCamera(long start, long inclusiveStart) => _triggers.EndOtherCamera(start, inclusiveStart);
 
     #endregion
-
-    private static double MillisecondsSince(long start) => (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
 }

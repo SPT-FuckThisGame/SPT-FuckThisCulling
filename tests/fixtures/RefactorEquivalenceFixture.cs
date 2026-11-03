@@ -130,7 +130,7 @@ int CurrentRegisterStatic(object engine,MeshRenderer renderer)
 {
     var registry=KitRegistry(engine);
     KitSet(registry,"_open",false);
-    try{KitCall(engine,"AddCandidate",renderer,renderer.GetComponent<MeshFilter>(),renderer.sharedMaterials);}
+    try{KitCallAny(engine,"AddCandidate",renderer,renderer.GetComponent<MeshFilter>(),renderer.sharedMaterials);}
     finally{KitCall(registry,"Open");}
     int index=(int)KitGet(registry,"Count")-1;
     KitCall(registry,"IndexStaged",index);
@@ -140,21 +140,21 @@ int CurrentRegisterStatic(object engine,MeshRenderer renderer)
 void CurrentAgeLodGroups(object engine)
 {
     var lods=KitDisabledLods(engine);
-    KitSet(lods,"_budgetFrame",Time.frameCount-1);
+    KitSet(KitLodSwitch(engine),"_budgetFrame",Time.frameCount-1);
     float dwell=(float)KitStatic(lods.GetType(),"DwellSeconds");
-    foreach(var state in ((System.Collections.IDictionary)KitGet(lods,"_groups")).Values)
+    foreach(var state in ((System.Collections.IDictionary)KitGet(KitLodResolver(engine),"_groups")).Values)
     {
         float since=(float)KitGet(state,"hiddenSince");if(!(bool)KitGet(state,"queued")||since<0f)continue;
         KitSet(state,"hiddenSince",since-dwell-1f);KitSet(state,"queuedAt",(float)KitGet(state,"queuedAt")-dwell-1f);
     }
 }
 // The counters the baseline engine holds as fields: the LOD apply/release totals now live on the disabled-LOD controller, the rest stay engine counters.
-long CurrentStat(object engine,string name)=>name=="DisabledLodApplies"?Convert.ToInt64(KitGet(KitDisabledLods(engine),"Applies")):name=="DisabledLodReleases"?Convert.ToInt64(KitGet(KitDisabledLods(engine),"Releases")):KitStat(engine,name);
+long CurrentStat(object engine,string name)=>name=="DisabledLodApplies"?Convert.ToInt64(KitGet(KitDisabledLods(engine),"Applies")):name=="DisabledLodReleases"?Convert.ToInt64(KitGet(KitDisabledLods(engine),"Releases")):KitStat(KitOwner(engine,name),name);
 // The packet layout this engine's capacity implies: states from word 4, then the predecessor token, then the dirty-word mask.
 void CurrentLayout(object engine,int capacity)
 {
     int compact=4+(capacity+3)/4,dirty=((compact-4)+31)/32;
-    KitSet(KitPipeline(engine),"_compactWords",compact);KitSet(KitPipeline(engine),"_dirtyMaskWords",dirty);KitSet(KitPipeline(engine),"_words",compact+1+dirty);KitSet(KitConsumer(engine),"_lastDecodedToken",-1);
+    KitSet(KitPipeline(engine),"_compactWords",compact);KitSet(KitPipeline(engine),"_dirtyMaskWords",dirty);KitSet(KitPipeline(engine),"_words",compact+1+dirty);KitSet(KitDecoder(engine),"_lastDecodedToken",-1);
 }
 string Sha(byte[] bytes){using(var hash=System.Security.Cryptography.SHA256.Create())return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();}
 // The ConfigFile behind a current-world settings object: every entry knows its file (the file also holds entries PluginSettings keeps as locals).

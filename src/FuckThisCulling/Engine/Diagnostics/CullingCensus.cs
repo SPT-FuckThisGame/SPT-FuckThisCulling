@@ -15,8 +15,108 @@ using static FuckThisCulling.Diagnostics.DiagnosticFormat;
 
 namespace FuckThisCulling.Engine;
 
-internal sealed partial class VisibilityEngine
+/// <summary>
+/// The culling census: one renderer-state snapshot of every scene renderer against a consumed Hi-Z query (mode D) or the active camera's pose (mode A),
+/// written to <c>renderers.csv</c>, <c>shader_summary.csv</c> and <c>summary.txt</c> under the captures directory. Renderer-state evidence, not GPU draw counts.
+/// </summary>
+/// <remarks>
+/// <para>
+/// A mode D census is built over the engine's components handed to the constructor, never over the engine root; a mode A census (<see cref="ExportModeA"/>)
+/// has none and reports -1 for every engine column. It modifies no renderer state. The static policy, hash and AA-policy helpers are shared with the
+/// benchmark and the runtime metrics. Reason numbers and every persisted header and summary line are byte-stable.
+/// </para>
+/// <para>The export allocates freely: it runs on demand, never per frame. Main thread only.</para>
+/// </remarks>
+internal sealed class CullingCensus
 {
+    #region State
+
+    private readonly PluginSettings _settings;
+    private readonly IEngineHost _host;
+    private readonly PcGeometryGate _pc;
+    private readonly Camera _camera;
+    private readonly RendererRegistry _registry;
+    private readonly QueryBoxes _boxes;
+    private readonly PacketGuards _guards;
+    private readonly CandidateTable _candidates;
+    private readonly HideQueue _hideQueue;
+    private readonly SuppressionLedger _ledger;
+    private readonly BehindHides _behind;
+    private readonly DisabledLodController _disabledLods;
+    private readonly ShadowProxyController _shadows;
+    private readonly GateHoldTracker _gateHolds;
+    private readonly SlotLifecycle _lifecycle;
+    private readonly VisibilityDeltaCache _deltaCache;
+    private readonly int _queryMask;
+    private readonly bool _frozen;
+    private readonly Func<bool> _disabledLodApplyBlocked;
+
+    private static readonly string CensusSessionId = Guid.NewGuid().ToString("N");
+
+    #endregion
+
+    #region Construction
+
+    /// <summary>Creates a mode A census, which has no engine: every entry, query, box and proof column reports -1.</summary>
+    /// <param name="settings">The plugin settings, for the policy text and its hash.</param>
+    /// <param name="pc">The Perfect Culling gate whose ownership lists classify each renderer.</param>
+    /// <param name="camera">The active FPS camera; its AA policy goes into the policy text.</param>
+    private CullingCensus(PluginSettings settings, PcGeometryGate pc, Camera camera)
+    {
+        _settings = settings;
+        _pc = pc;
+        _camera = camera;
+    }
+
+    /// <summary>Creates a mode D census over the engine's components.</summary>
+    /// <param name="settings">The plugin settings, for the policy text, the hash and the eligibility policies.</param>
+    /// <param name="host">The engine host; its mode decides whether panes are excluded.</param>
+    /// <param name="pc">The Perfect Culling gate whose ownership lists classify each renderer.</param>
+    /// <param name="camera">The gameplay camera; its AA policy goes into the policy text.</param>
+    /// <param name="registry">Slot identity, kind and the dynamic flag.</param>
+    /// <param name="boxes">The registered boxes and the captured bounds policy.</param>
+    /// <param name="guards">The packet guards deciding whether a lane's recorded version still matches.</param>
+    /// <param name="candidates">The proof state per slot.</param>
+    /// <param name="hideQueue">The pending hides.</param>
+    /// <param name="ledger">The engine's owned hides.</param>
+    /// <param name="behind">The off-screen behind hides, for the queued count.</param>
+    /// <param name="disabledLods">The disabled-LOD controller whose block reasons the census reports.</param>
+    /// <param name="shadows">The shadow policy's sibling proxy figures.</param>
+    /// <param name="gateHolds">The tracker whose held count is the PC gate's own hides.</param>
+    /// <param name="lifecycle">The slot lifecycle that evaluates current coverage eligibility.</param>
+    /// <param name="deltaCache">The delta cache holding the tiny-hole memory, or null before it exists.</param>
+    /// <param name="queryMask">The gameplay camera's query culling mask.</param>
+    /// <param name="frozen">Whether the engine is frozen.</param>
+    /// <param name="disabledLodApplyBlocked">Evaluates, on demand, whether applying disabled LOD groups is blocked right now.</param>
+    internal CullingCensus(PluginSettings settings, IEngineHost host, PcGeometryGate pc, Camera camera, RendererRegistry registry, QueryBoxes boxes, PacketGuards guards,
+        CandidateTable candidates, HideQueue hideQueue, SuppressionLedger ledger, BehindHides behind, DisabledLodController disabledLods, ShadowProxyController shadows,
+        GateHoldTracker gateHolds, SlotLifecycle lifecycle, VisibilityDeltaCache deltaCache, int queryMask, bool frozen, Func<bool> disabledLodApplyBlocked)
+    {
+        _settings = settings;
+        _host = host;
+        _pc = pc;
+        _camera = camera;
+        _registry = registry;
+        _boxes = boxes;
+        _guards = guards;
+        _candidates = candidates;
+        _hideQueue = hideQueue;
+        _ledger = ledger;
+        _behind = behind;
+        _disabledLods = disabledLods;
+        _shadows = shadows;
+        _gateHolds = gateHolds;
+        _lifecycle = lifecycle;
+        _deltaCache = deltaCache;
+        _queryMask = queryMask;
+        _frozen = frozen;
+        _disabledLodApplyBlocked = disabledLodApplyBlocked;
+    }
+
+    #endregion
+
+    #region Policy and hash
+
     // Include every configuration value, plus AA policy; exclude changing jitter offsets.
     // The AA policy comes from the gameplay camera the caller resolves (preparation camera, else the measurement camera).
     internal static string CensusPolicy(PluginSettings settings, Camera gameplay) => CensusPolicyText(settings, gameplay, false);
@@ -73,7 +173,12 @@ internal sealed partial class VisibilityEngine
         }
         return text.ToString();
     }
-    private static readonly string CensusSessionId = Guid.NewGuid().ToString("N");
+
+    #endregion
+
+    #region Helpers
+
+    private static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
     private static string CensusHierarchyPath(Transform t)
     {
         var names = new List<string>();
@@ -89,15 +194,6 @@ internal sealed partial class VisibilityEngine
         for (int slot = 0; slot < counts.Length; slot++)
             text.Append(' ').Append(VisibleReason.Names[slot]).Append('(').Append(VisibleReason.Reason(slot)).Append("):").Append(counts[slot]);
         return text.ToString();
-    }
-    private Matrix4x4 CensusQueryMatrix(QuerySlot slot, Matrix4x4 view)
-    {
-        // Save the exact GPU clip-space matrix already needed by the query.
-        // Frozen mode discards 'retained', but leaves its slot and packet alive.
-        slot.censusBoxCount = Registry.Count;
-        var gpuProjection = GL.GetGPUProjectionMatrix(slot.queryProjection, false);
-        slot.sourceDepthProjection = StableProjection.DepthProjectionTerms(ref gpuProjection);
-        return slot.censusQueryVP = gpuProjection * view;
     }
     private static Vector4[] CensusPlanes(Matrix4x4 vp)
     {
@@ -143,16 +239,16 @@ internal sealed partial class VisibilityEngine
         if (!renderer.gameObject.activeInHierarchy)
             reasons.Add("inactive");
         int layer = 1 << renderer.gameObject.layer;
-        if ((_pipeline.Mask & layer) == 0)
+        if ((_queryMask & layer) == 0)
             reasons.Add("excluded query layer");
-        if ((Registry.ReservedLayerMask & layer) != 0)
+        if ((_registry.ReservedLayerMask & layer) != 0)
             reasons.Add("reserved ambient layer");
-        if (!Lifecycle.CoverageEligible(f))
+        if (!_lifecycle.CoverageEligible(f))
         {
             var owners = f.Owners;
             if (owners.UnsupportedDriver)
                 reasons.Add("ineligible physics/animation driver");
-            if (f.Kind == 2 && Lifecycle.NativeGlassActive)
+            if (f.Kind == 2 && _lifecycle.NativeGlassActive)
                 reasons.Add("native glass active");
             if (owners.Window != null && (!_settings.CullWindows.Value || owners.Window.IsDamaged || owners.Window.BrakeByDefault))
                 reasons.Add("window policy/native state");
@@ -163,21 +259,21 @@ internal sealed partial class VisibilityEngine
         }
         if (_host.Mode == TestMode.D && f.Kind == 2 && !_settings.IncludePanes.Value)
             reasons.Add("panes excluded");
-        if (reasons.Count == 0 && Lifecycle.EligibilityReason(f, true) != AuditReason.Eligible)
+        if (reasons.Count == 0 && _lifecycle.EligibilityReason(f, true) != AuditReason.Eligible)
             reasons.Add("ineligible current coverage");
         if (!registered && reasons.Count == 0)
         {
             bool mapScene = renderer.gameObject.scene.path.Replace('\\', '/').IndexOf("/Locations/", StringComparison.OrdinalIgnoreCase) >= 0;
             if (!mapScene && f.Owners.Loot == null)
                 reasons.Add("outside initial map-scene scan");
-            else if (Boxes.IsAllocated && Registry.Count >= Boxes.Capacity && Registry.FreeDynamicCount == 0)
+            else if (_boxes.IsAllocated && _registry.Count >= _boxes.Capacity && _registry.FreeDynamicCount == 0)
                 reasons.Add("unregistered; registry at capacity");
             else
                 reasons.Add("unregistered; not yet discovered/owner-scanned");
         }
         return string.Join("; ", reasons);
     }
-    private static string CensusPcRole(Renderer renderer, HashSet<Renderer> switcherChildren, PcGeometryGate pc, VisibilityEngine engine)
+    private static string CensusPcRole(Renderer renderer, HashSet<Renderer> switcherChildren, PcGeometryGate pc, ShadowProxyController shadows)
     {
         if (pc.Proxies.Contains(renderer))
             return "proxy";
@@ -187,7 +283,7 @@ internal sealed partial class VisibilityEngine
             return "switcher child";
         if (pc.Owned.Contains(renderer))
             return "owned detail";
-        if (renderer is MeshRenderer mesh && engine != null && engine.Shadows.IsSiblingProxy(mesh))
+        if (renderer is MeshRenderer mesh && shadows != null && shadows.IsSiblingProxy(mesh))
             return "sibling shadow proxy";
         return "none";
     }
@@ -242,18 +338,18 @@ internal sealed partial class VisibilityEngine
         }
         return states;
     }
-    internal string ExportCullingCensus()
-    {
-        if (_disposed || _invalid)
-            return "Culling census needs an active Hi-Z engine";
-        // No future/in-flight query may stand in for the applied frozen pose.
-        int token = Frozen ? FrozenToken : Confirmation.AdmissionToken;
-        QuerySlot query = _pipeline.FindSlot(token);
-        if (query == null)
-            return "Culling census needs a consumed Hi-Z query; enable Hi-Z culling and let it evaluate first";
-        return ExportCullingCensusCore(_settings, _pc, _camera, this, query);
-    }
-    internal static string ExportCullingCensus(PluginSettings settings, IEngineHost host, PcGeometryGate pc, Camera camera)
+
+    #endregion
+
+    #region Export
+
+    /// <summary>
+    /// Exports a mode A census: no engine, the active FPS camera's non-jittered pose stands in for the query. Reports a failure as text instead of throwing.
+    /// </summary>
+    /// <param name="settings">The plugin settings, for the policy text and its hash.</param>
+    /// <param name="pc">The Perfect Culling gate whose ownership lists classify each renderer.</param>
+    /// <param name="camera">The active FPS camera; null yields a "needs an active FPS camera" message.</param>
+    internal static string ExportModeA(PluginSettings settings, PcGeometryGate pc, Camera camera)
     {
         if (camera == null)
             return "Culling census needs an active FPS camera";
@@ -266,11 +362,17 @@ internal sealed partial class VisibilityEngine
             censusQueryVP = GL.GetGPUProjectionMatrix(projection, false) * camera.worldToCameraMatrix,
             frame = Time.frameCount
         };
-        return ExportCullingCensusCore(settings, pc, camera, null, query);
+        return new CullingCensus(settings, pc, camera).Export(query);
     }
-    private static string ExportCullingCensusCore(PluginSettings settings, PcGeometryGate pc, Camera camera, VisibilityEngine engine, QuerySlot query)
+
+    /// <summary>Exports the census against a consumed query slot and returns the result line (the saved directory, or the failure message).</summary>
+    /// <param name="query">The consumed query whose pose, projection and packet the census compares against.</param>
+    internal string Export(QuerySlot query)
     {
-        bool hasEngine = engine != null;
+        var settings = _settings;
+        var pc = _pc;
+        var camera = _camera;
+        bool hasEngine = _registry != null;
         string mode = hasEngine ? "D" : "A";
         try
         {
@@ -309,11 +411,11 @@ internal sealed partial class VisibilityEngine
                     if (!PcGeometryGate.SceneObject(renderer))
                         continue;
                     var meshRenderer = renderer as MeshRenderer;
-                    var registry = hasEngine ? engine.Registry : null;
-                    var candidates = hasEngine ? engine.Candidates : null;
-                    var hideQueue = hasEngine ? engine.HideQueue : null;
-                    var ledger = hasEngine ? engine.Ledger : null;
-                    var guards = hasEngine ? engine.Guards : null;
+                    var registry = _registry;
+                    var candidates = _candidates;
+                    var hideQueue = _hideQueue;
+                    var ledger = _ledger;
+                    var guards = _guards;
                     int index = -1;
                     if (hasEngine && meshRenderer != null && registry.TryGetSlot(meshRenderer, out int found))
                         index = found;
@@ -331,15 +433,15 @@ internal sealed partial class VisibilityEngine
                         if (registered)
                             facts = facts.WithDynamic(facts.Dynamic | registry.IsDynamic(index)); // Late slots remain incarnation-guarded.
                     }
-                    string frustum = CensusFrustum(planes, b), role = CensusPcRole(renderer, switcherChildren, pc, engine),
+                    string frustum = CensusFrustum(planes, b), role = CensusPcRole(renderer, switcherChildren, pc, _shadows),
                         eligibility = !hasEngine ? "engine unavailable (mode A)"
                             : meshRenderer == null ? "unsupported renderer type"
-                            : engine.CensusEligibility(renderer, facts, assessedFilter, assessedMesh, registered);
+                            : CensusEligibility(renderer, facts, assessedFilter, assessedMesh, registered);
                     int raw = -1;
                     bool sameVersion = registered && !registry.IsRetired(index) && index < query.censusBoxCount &&
                         (guards.IsRecorded(query.index)
                             ? !guards.Invalidated(query.index).Contains(index)
-                            : !registry.IsDynamic(index) || guards.Versions(query.index) != null && index < guards.Versions(query.index).Length && guards.Versions(query.index)[index] == registry.Version(index));
+                            : !registry.IsDynamic(index) || guards.TryGetVersion(query.index, index, out int recordedVersion) && recordedVersion == registry.Version(index));
                     if (sameVersion && query.data != null && QuerySlot.TryPacketRaw(query, index, out int packetRaw))
                         raw = packetRaw;
                     int state = raw < 0 ? -1 : raw & 3, reason = raw < 0 ? -1 : raw >> 2;
@@ -426,9 +528,9 @@ internal sealed partial class VisibilityEngine
                                     drawnInstanceMembers.Add(renderer.GetInstanceID());
                             }
                     }
-                    bool hasBox = registered && engine.Boxes.IsAllocated && index < engine.Boxes.Capacity;
-                    var box = hasBox ? engine.Boxes.Get(index) : default(QueryBoxes.Box);
-                    int oriented = !hasEngine ? -1 : hasBox && engine.Boxes.Coverage.OrientedBounds && engine.Boxes.AxesAllocated && engine.Boxes.IsOriented(index) ? 1 : 0;
+                    bool hasBox = registered && _boxes.IsAllocated && index < _boxes.Capacity;
+                    var box = hasBox ? _boxes.Get(index) : default(QueryBoxes.Box);
+                    int oriented = !hasEngine ? -1 : hasBox && _boxes.Coverage.OrientedBounds && _boxes.AxesAllocated && _boxes.IsOriented(index) ? 1 : 0;
                     if (hasBox)
                     {
                         if (oriented == 1)
@@ -449,9 +551,9 @@ internal sealed partial class VisibilityEngine
                         groupDraws[lodGroup] = groupDrawn || colour || shadow;
                         if (hasEngine)
                         {
-                            lodMemberBlock = engine.DisabledLods.CensusMember(renderer);
+                            lodMemberBlock = _disabledLods.CensusMember(renderer);
                             if (!lodGroupBlocks.TryGetValue(lodGroup, out lodGroupBlock))
-                                lodGroupBlocks[lodGroup] = lodGroupBlock = engine.DisabledLods.CensusGroup(lodGroup, engine.DisabledLodApplyBlocked);
+                                lodGroupBlocks[lodGroup] = lodGroupBlock = _disabledLods.CensusGroup(lodGroup, _disabledLodApplyBlocked());
                         }
                     }
                     writer.WriteLine(string.Join(",",
@@ -486,7 +588,7 @@ internal sealed partial class VisibilityEngine
                         registered ? (hideQueue.IsPending(index) ? 1 : 0) : -1,
                         registered ? (ledger.IsOwned(index) ? 1 : 0) : -1,
                         Csv(registered ? ledger.AppliedShadow(index).ToString() : hasEngine ? "unavailable" : "-1"),
-                        registered && engine._deltaCache != null ? (engine._deltaCache.CensusTinyHoleHeld(index) ? 1 : 0) : -1,
+                        registered && _deltaCache != null ? (_deltaCache.CensusTinyHoleHeld(index) ? 1 : 0) : -1,
                         colour ? 1 : 0,
                         shadow ? 1 : 0,
                         Csv(category),
@@ -527,11 +629,11 @@ internal sealed partial class VisibilityEngine
             }
             var summary = new StringBuilder("CULLING CENSUS: renderer-state evidence, NOT GPU draw counts. No renderer state is modified.\n");
             summary.AppendLine("Policy=" + CensusPolicy(settings, camera));
-            summary.AppendLine("Captured bounds policy: scale=" + (hasEngine ? R(engine.Boxes.Coverage.BoxScale) : "-1") + " generalPadding=" + (hasEngine ? R(engine.Boxes.Coverage.BoxPadding) : "-1") +
-                " staticMeshPadding=" + (hasEngine ? R(engine.Boxes.Coverage.StaticBoxPadding) : "-1") + " depthBiasMaxMetres=" + (hasEngine ? R(engine.Boxes.Coverage.DepthBiasMaxMetres) : "-1"));
-            summary.AppendLine("oriented_boxes=enabled:" + (hasEngine && engine.Boxes.Coverage.OrientedBounds ? 1 : 0) + ",oriented:" + orientedCount + ",fallback:" + fallbackCount);
+            summary.AppendLine("Captured bounds policy: scale=" + (hasEngine ? R(_boxes.Coverage.BoxScale) : "-1") + " generalPadding=" + (hasEngine ? R(_boxes.Coverage.BoxPadding) : "-1") +
+                " staticMeshPadding=" + (hasEngine ? R(_boxes.Coverage.StaticBoxPadding) : "-1") + " depthBiasMaxMetres=" + (hasEngine ? R(_boxes.Coverage.DepthBiasMaxMetres) : "-1"));
+            summary.AppendLine("oriented_boxes=enabled:" + (hasEngine && _boxes.Coverage.OrientedBounds ? 1 : 0) + ",oriented:" + orientedCount + ",fallback:" + fallbackCount);
             summary.AppendLine("decal_entries=" + (hasEngine ? decalCount : -1));
-            summary.AppendLine("Mode=" + mode + " frozen=" + (engine?.Frozen ?? false) + " queryToken=" + query.token + " queryFrame=" + query.frame +
+            summary.AppendLine("Mode=" + mode + " frozen=" + (hasEngine && _frozen) + " queryToken=" + query.token + " queryFrame=" + query.frame +
                 " queryAgeFrames=" + (Time.frameCount - query.frame) + " captureFrame=" + Time.frameCount + " renderers=" + total);
             summary.AppendLine("mode=" + mode);
             summary.AppendLine("session_id=" + CensusSessionId);
@@ -554,12 +656,12 @@ internal sealed partial class VisibilityEngine
                 "23 coarse Hi-Z test failed at level 0 and no refinement ran/concluded; 24 exact walk reached a nonoccluding level-0 cell (visibility proven at the finest source); " +
                 "25 exact walk exhausted its 1024-cell read budget (inconclusive); 26 held-glimpse visible area beyond tolerance; 27 held-glimpse 1024-read cap (inconclusive); " +
                 "28 decal visible share exceeded; 29 tiny-hole visible. The last stage that ran wins. Reason 40 (near zone, counted above) and optic ring reveal 34 are separate state-0 values.");
-            summary.AppendLine("BehindReasons48To55=" + behindFarCount + " BehindReason56=" + behindNearCount + " BehindHiddenEntries=" + (engine?.BehindHiddenCount ?? -1) +
-                " BehindQueued=" + (engine?.BehindQueuedCount ?? -1) +
+            summary.AppendLine("BehindReasons48To55=" + behindFarCount + " BehindReason56=" + behindNearCount + " BehindHiddenEntries=" + (hasEngine ? _ledger.BehindHiddenCount : -1) +
+                " BehindQueued=" + (hasEngine ? _behind.QueuedCount : -1) +
                 "; off-screen behind classification: 48..55 far behind (bucket = 8*angle from directly behind/(180-cone half)), 56 behind within the keep-clear radius; matching consumed raw reason. " +
                 "Behind hides are renderer-state evidence of hiding WITHOUT occlusion proof.");
-            summary.AppendLine("SiblingShadowGroups=" + (engine?.Shadows.SiblingShadowGroups ?? -1) + " SiblingShadowProxies=" + (engine?.Shadows.SiblingShadowProxies ?? -1) +
-                " SiblingShadowSuppressed=" + (engine?.Shadows.SiblingShadowSuppressed ?? -1));
+            summary.AppendLine("SiblingShadowGroups=" + (hasEngine ? _shadows.SiblingShadowGroups : -1) + " SiblingShadowProxies=" + (hasEngine ? _shadows.SiblingShadowProxies : -1) +
+                " SiblingShadowSuppressed=" + (hasEngine ? _shadows.SiblingShadowSuppressed : -1));
             summary.AppendLine("QueryPosition=" + query.position.ToString("R", CultureInfo.InvariantCulture) + " QueryRotation=" + query.rotation.ToString("R", CultureInfo.InvariantCulture));
             summary.AppendLine("QueryVP=" + CensusMatrix(query.censusQueryVP));
             summary.AppendLine("Frustum uses CURRENT unpadded world AABBs against the retained D query's exact D3D clip planes, or the active FPS camera non-jittered pose in A (x/y=-w..w, z=0..w). " +
@@ -603,12 +705,12 @@ internal sealed partial class VisibilityEngine
                         continue;
                     nondrawing++;
                     if (!lodGroupBlocks.TryGetValue(group, out string block))
-                        lodGroupBlocks[group] = block = engine.DisabledLods.CensusGroup(group, engine.DisabledLodApplyBlocked);
+                        lodGroupBlocks[group] = block = _disabledLods.CensusGroup(group, _disabledLodApplyBlocked());
                     blockCounts.TryGetValue(block, out int blocked);
                     blockCounts[block] = blocked + 1;
                 }
-                summary.AppendLine("lod_groups_enabled_nondrawing=" + nondrawing + " disabled_lod_groups_engine=" + engine.DisabledLods.DisabledGroupCount + " tracked=" + engine.DisabledLods.TrackedGroupCount +
-                    " ineligible=" + engine.DisabledLods.IneligibleGroupCount + " pc_gate_held=" + engine.PcGateHidden);
+                summary.AppendLine("lod_groups_enabled_nondrawing=" + nondrawing + " disabled_lod_groups_engine=" + _disabledLods.DisabledGroupCount + " tracked=" + _disabledLods.TrackedGroupCount +
+                    " ineligible=" + _disabledLods.IneligibleGroupCount + " pc_gate_held=" + _gateHolds.HeldCount);
                 summary.AppendLine("Enabled LODGroups whose census members draw no colour and cast no shadow, by FIRST blocking reason (lod_group_block column of renderers.csv; " +
                     "lod_member_block is the per-member view): reason,groups");
                 foreach (var pair in blockCounts)
@@ -622,4 +724,6 @@ internal sealed partial class VisibilityEngine
             return "Culling census export failed: " + error.Message;
         }
     }
+
+    #endregion
 }

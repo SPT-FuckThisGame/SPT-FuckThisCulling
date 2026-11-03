@@ -1,6 +1,3 @@
-using System;
-using System.Collections.Generic;
-using FuckThisCulling.Diagnostics;
 using FuckThisCulling.PerfectCulling;
 using UnityEngine;
 
@@ -15,9 +12,12 @@ namespace FuckThisCulling.Engine;
 /// <remarks>
 /// Disabling clears every member's LOD registration and a disabled group draws every level of any drawable member, so the group is re-enabled BEFORE any
 /// member can draw (colour or shadow) on every exit path, including every PC-gate reveal. Groups owned by Perfect Culling static cells are never touched.
-/// The controller owns the per-slot group link and resolution flag, the tracked groups, the dwell queue, the active list, the audit and catch-up cursors and
-/// the counters, and is the only writer of <see cref="DisabledLodGroup"/> and of <see cref="ShadowLodState.lodGroup"/>. It reads the registry, the
-/// suppression ledger, the gate hold table and the gate's queries; it never writes them. Slots are registry slot indices. Main thread only.
+/// This class is the entry point other components call: it owns the shadow-topology phase, the catch-up cursor and the hidden-member counting of ownership
+/// transitions, and builds the parts that hold the rest. <see cref="LodMembership"/> holds the per-slot group link and resolution flag and the hidden
+/// predicates, <see cref="LodGroupResolver"/> the tracked groups, <see cref="LodGroupSwitch"/> the dwell queue, the active list, the audit cursors, the counters
+/// and every <c>LODGroup.enabled</c> write, and <see cref="LodGroupCensus"/> the census classification. This class, the resolver and the switch are the only
+/// writers of <see cref="DisabledLodGroup"/> and of <see cref="ShadowLodState.lodGroup"/>. They read the registry, the suppression ledger, the gate hold table
+/// and the gate's queries; they never write them. Slots are registry slot indices. Main thread only.
 /// </remarks>
 internal sealed class DisabledLodController
 {
@@ -59,23 +59,10 @@ internal sealed class DisabledLodController
 
     private readonly bool _disableLods;
     private readonly RendererRegistry _registry;
-    private readonly SuppressionLedger _ledger;
-    private readonly GateHoldTable _gateHolds;
-    private readonly PcGeometryGate _pc;
-    private DisabledLodGroup[] _slotGroups = Array.Empty<DisabledLodGroup>();
-    private bool[] _slotResolved = Array.Empty<bool>();
-    private readonly List<DisabledLodGroup> _active = new List<DisabledLodGroup>();
-    private readonly List<DisabledLodGroup> _queue = new List<DisabledLodGroup>();
-    private readonly Dictionary<LODGroup, DisabledLodGroup> _groups = new Dictionary<LODGroup, DisabledLodGroup>();
-    private readonly HashSet<Renderer> _scratchRenderers = new HashSet<Renderer>();
-    private readonly List<int> _scratchMembers = new List<int>();
-    private readonly List<ShadowLodState> _scratchShadowMembers = new List<ShadowLodState>();
-    private readonly Dictionary<Renderer, ShadowLodState> _shadowStates = new Dictionary<Renderer, ShadowLodState>();
-    // Groups RestoreAll released while gate-held members may still complete them.
-    private readonly List<DisabledLodGroup> _restored = new List<DisabledLodGroup>();
-    private readonly List<DisabledLodGroup> _forget = new List<DisabledLodGroup>();
-    private int _queueHead, _budgetFrame = -1, _attempts;
-    private int _auditCursor, _membershipCursor;
+    private readonly LodMembership _membership;
+    private readonly LodGroupSwitch _switch;
+    private readonly LodGroupResolver _resolver;
+    private readonly LodGroupCensus _census;
     private bool _catchupActive;
     private int _catchupCursor;
     // True from construction until the shadow topology is final; _finalizing is true while finalize writes run after preparation. Together they defer
@@ -93,10 +80,11 @@ internal sealed class DisabledLodController
     internal DisabledLodController(RendererRegistry registry, SuppressionLedger ledger, GateHoldTable gateHolds, PcGeometryGate pc, bool disableLods)
     {
         _registry = registry;
-        _ledger = ledger;
-        _gateHolds = gateHolds;
-        _pc = pc;
         _disableLods = disableLods;
+        _membership = new LodMembership(registry, ledger, gateHolds, pc, disableLods);
+        _switch = new LodGroupSwitch(_membership, gateHolds, disableLods);
+        _resolver = new LodGroupResolver(registry, ledger, gateHolds, _membership, _switch);
+        _census = new LodGroupCensus(registry, ledger, gateHolds, _membership, _resolver, disableLods);
     }
 
     #region Sizing
@@ -105,23 +93,13 @@ internal sealed class DisabledLodController
     /// Grows the per-slot storage to the registry's slot capacity. Capacity only grows; existing links are kept.
     /// </summary>
     /// <param name="capacity">The sealed slot capacity.</param>
-    internal void Allocate(int capacity)
-    {
-        if (capacity <= _slotGroups.Length)
-            return;
-        Array.Resize(ref _slotGroups, capacity);
-        Array.Resize(ref _slotResolved, capacity);
-    }
+    internal void Allocate(int capacity) => _membership.Allocate(capacity);
 
     /// <summary>
     /// A slot reused by a different renderer starts unresolved and unlinked. <see cref="Detach"/> already clears an enabled controller's link before reuse.
     /// </summary>
     /// <param name="slot">The reused slot.</param>
-    internal void ResetSlot(int slot)
-    {
-        _slotGroups[slot] = null;
-        _slotResolved[slot] = false;
-    }
+    internal void ResetSlot(int slot) => _membership.ClearSlot(slot);
 
     #endregion
 
@@ -131,32 +109,31 @@ internal sealed class DisabledLodController
     internal bool Enabled => _disableLods;
 
     /// <summary>The number of groups currently disabled.</summary>
-    internal int DisabledGroupCount => _active.Count;
+    internal int DisabledGroupCount => _switch.DisabledGroupCount;
 
     /// <summary>The number of groups tracked (resolved and not forgotten).</summary>
-    internal int TrackedGroupCount { get; private set; }
+    internal int TrackedGroupCount => _resolver.TrackedGroupCount;
 
     /// <summary>The number of tracked groups that can never be disabled.</summary>
-    internal int IneligibleGroupCount { get; private set; }
+    internal int IneligibleGroupCount => _switch.IneligibleGroupCount;
 
     /// <summary>Group disables written.</summary>
-    internal long Applies { get; private set; }
+    internal long Applies => _switch.Applies;
 
-    // Releases counts every group release (write, relinquish or destroyed drop); Relinquished is the subset that found the group already enabled.
     /// <summary>Group releases: a write, a relinquish or a destroyed drop.</summary>
-    internal long Releases { get; private set; }
+    internal long Releases => _switch.Releases;
 
     /// <summary>Releases triggered by the audit or membership revalidation.</summary>
-    internal long AuditReleases { get; private set; }
+    internal long AuditReleases => _switch.AuditReleases;
 
     /// <summary>The releases that found the group already enabled and wrote nothing.</summary>
-    internal long Relinquished { get; private set; }
+    internal long Relinquished => _switch.Relinquished;
 
     /// <summary>Whether the catch-up pass still has slots to visit.</summary>
     internal bool CatchupActive => _catchupActive;
 
     /// <summary>The status suffix for the activation line and diagnostics; empty when the setting is off.</summary>
-    internal string Status => _disableLods ? " disabledLods=" + _active.Count + "/" + TrackedGroupCount + " ineligible=" + IneligibleGroupCount : "";
+    internal string Status => _disableLods ? " disabledLods=" + _switch.DisabledGroupCount + "/" + _resolver.TrackedGroupCount + " ineligible=" + _switch.IneligibleGroupCount : "";
 
     /// <summary>Whether group resolution waits for the shadow topology to become final.</summary>
     internal bool ResolutionDeferred => _topologyPreparing || _finalizing;
@@ -169,9 +146,7 @@ internal sealed class DisabledLodController
 
     /// <summary>Whether the slot's group was resolved (it may still have no group, or an ineligible one).</summary>
     /// <param name="slot">A slot below the allocated capacity.</param>
-    internal bool IsResolved(int slot) => _slotResolved[slot];
-
-    private static RuntimeMetrics Metrics => RuntimeMeasurement.Active;
+    internal bool IsResolved(int slot) => _membership.IsResolved(slot);
 
     #endregion
 
@@ -206,19 +181,7 @@ internal sealed class DisabledLodController
     /// after <see cref="ResetShadowStates"/>, in the order siblings, prepared states, group shadows (a later registration of a renderer wins).
     /// </summary>
     /// <param name="state">A shadow state; ignored when it has no renderer or the setting is off.</param>
-    internal void IndexShadowState(ShadowLodState state)
-    {
-        if (!_disableLods || state.renderer == null)
-            return;
-        _shadowStates[state.renderer] = state;
-    }
-
-    private ShadowLodState ShadowState(Renderer r)
-    {
-        if (!_disableLods || r == null)
-            return null;
-        return _shadowStates.TryGetValue(r, out var result) ? result : null;
-    }
+    internal void IndexShadowState(ShadowLodState state) => _membership.IndexShadowState(state);
 
     /// <summary>
     /// The topology is rebuilt: groups whose membership depended on it (shadow members, or members that were unmanaged) are dropped and re-resolved lazily
@@ -228,14 +191,8 @@ internal sealed class DisabledLodController
     {
         if (!_disableLods)
             return;
-        _forget.Clear();
-        foreach (var g in _groups.Values)
-            if (g.shadowMembers.Length != 0 || g.ineligibleReason == "unmanaged-member")
-                _forget.Add(g);
-        foreach (var g in _forget)
-            Forget(g);
-        _forget.Clear();
-        _shadowStates.Clear();
+        _resolver.ForgetTopologyDependent();
+        _membership.ClearShadowStates();
     }
 
     /// <summary>
@@ -247,7 +204,7 @@ internal sealed class DisabledLodController
         if (!_disableLods)
             return;
         if (state.lodGroup != null)
-            Invalidate(state.lodGroup, "shadow-state-replaced");
+            _switch.Invalidate(state.lodGroup, "shadow-state-replaced");
         state.lodGroup = null;
     }
 
@@ -267,10 +224,10 @@ internal sealed class DisabledLodController
         if (!suppressed)
         {
             g.hiddenSince = -1f;
-            Release(g);
+            _switch.Release(g);
             return;
         }
-        QueueGroup(g);
+        _switch.QueueGroup(g);
     }
 
     /// <summary>
@@ -280,7 +237,14 @@ internal sealed class DisabledLodController
     internal void ReleaseShadow(ShadowLodState state)
     {
         if (state.lodGroup != null)
-            Release(state.lodGroup);
+            _switch.Release(state.lodGroup);
+    }
+
+    private void RequeueAll()
+    {
+        if (!_disableLods)
+            return;
+        _resolver.RequeueAll();
     }
 
     #endregion
@@ -298,22 +262,22 @@ internal sealed class DisabledLodController
     {
         if (!_disableLods)
             return;
-        bool transfer = gateTransfer && _slotResolved[slot];
+        bool transfer = gateTransfer && _membership.IsResolved(slot);
         try
         {
-            if (owned && !_slotResolved[slot])
+            if (owned && !_membership.IsResolved(slot))
             {
                 // Deferred until the shadow topology is final; the catch-up pass resolves and counts this member.
                 if (ResolutionDeferred)
                     return;
-                Resolve(slot);
+                _resolver.Resolve(slot);
             }
-            var state = _slotGroups[slot];
+            var state = _membership.Group(slot);
             if (state == null)
                 return;
             if (!owned)
             {
-                Release(state);
+                _switch.Release(state);
                 state.hiddenSince = -1f;
                 if (!state.ineligible)
                     state.hidden--;
@@ -323,17 +287,17 @@ internal sealed class DisabledLodController
                 return;
             if (!transfer)
                 state.hidden++;
-            QueueGroup(state);
+            _switch.QueueGroup(state);
         }
         catch
         {
-            var g = _slotGroups[slot];
+            var g = _membership.Group(slot);
             if (g != null)
-                Invalidate(g, "exception");
+                _switch.Invalidate(g, "exception");
         }
         finally
         {
-            ClearScratch();
+            _resolver.ClearScratch();
         }
     }
 
@@ -346,20 +310,20 @@ internal sealed class DisabledLodController
     {
         try
         {
-            if (!_slotResolved[slot])
-                Resolve(slot);
+            if (!_membership.IsResolved(slot))
+                _resolver.Resolve(slot);
             return true;
         }
         catch
         {
-            var g = _slotGroups[slot];
+            var g = _membership.Group(slot);
             if (g != null)
-                Invalidate(g, "exception");
+                _switch.Invalidate(g, "exception");
             return false;
         }
         finally
         {
-            ClearScratch();
+            _resolver.ClearScratch();
         }
     }
 
@@ -372,23 +336,23 @@ internal sealed class DisabledLodController
     {
         try
         {
-            if (!_slotResolved[slot])
-                Resolve(slot);
-            var state = _slotGroups[slot];
+            if (!_membership.IsResolved(slot))
+                _resolver.Resolve(slot);
+            var state = _membership.Group(slot);
             if (state == null || state.ineligible)
                 return;
             state.hidden++;
-            QueueGroup(state);
+            _switch.QueueGroup(state);
         }
         catch
         {
-            var g = _slotGroups[slot];
+            var g = _membership.Group(slot);
             if (g != null)
-                Invalidate(g, "exception");
+                _switch.Invalidate(g, "exception");
         }
         finally
         {
-            ClearScratch();
+            _resolver.ClearScratch();
         }
     }
 
@@ -398,7 +362,7 @@ internal sealed class DisabledLodController
     /// <param name="slot">The slot.</param>
     internal void GateHoldReleased(int slot)
     {
-        var state = _slotGroups[slot];
+        var state = _membership.Group(slot);
         if (!_disableLods || state == null || state.ineligible)
             return;
         state.hidden--;
@@ -411,9 +375,9 @@ internal sealed class DisabledLodController
     /// <param name="slot">The slot.</param>
     internal void ReleaseSlot(int slot)
     {
-        var state = _slotGroups[slot];
+        var state = _membership.Group(slot);
         if (_disableLods && state != null)
-            Release(state);
+            _switch.Release(state);
     }
 
     /// <summary>
@@ -424,11 +388,10 @@ internal sealed class DisabledLodController
     {
         if (!_disableLods)
             return;
-        var g = _slotGroups[slot];
+        var g = _membership.Group(slot);
         if (g != null)
-            Invalidate(g);
-        _slotGroups[slot] = null;
-        _slotResolved[slot] = false;
+            _switch.Invalidate(g);
+        _membership.ClearSlot(slot);
     }
 
     #endregion
@@ -446,7 +409,7 @@ internal sealed class DisabledLodController
     /// <summary>
     /// Whether a catch-up step may run now: the pass is active, the setting is on, the shadow topology is final and a gate exists.
     /// </summary>
-    internal bool CatchupRunnable => _catchupActive && _disableLods && !ResolutionDeferred && _pc != null;
+    internal bool CatchupRunnable => _catchupActive && _disableLods && !ResolutionDeferred && _membership.HasGate;
 
     /// <summary>
     /// Takes the next slot of the current catch-up step, bounded by the per-frame scan and resolve budgets.
@@ -475,617 +438,37 @@ internal sealed class DisabledLodController
 
     #endregion
 
-    #region Group state machine
-
-    private void Invalidate(DisabledLodGroup g, string reason = "other")
-    {
-        Release(g);
-        if (g.ineligible)
-            return;
-        g.ineligible = true;
-        g.ineligibleReason = reason;
-        IneligibleGroupCount++;
-    }
-
-    // Starts the dwell of a complete (all colour and shadow members hidden) enabled group. A group still holding a queue slot
-    // after a cancel keeps it: Apply moves it to its real position lazily instead of scanning the queue.
-    private void QueueGroup(DisabledLodGroup g)
-    {
-        if (g.disabled || g.ineligible || g.hidden != g.members.Length || g.shadowHidden != g.shadowMembers.Length)
-            return;
-        if (g.queued && g.hiddenSince >= 0f)
-            return;
-        float now = Time.realtimeSinceStartup;
-        g.hiddenSince = now;
-        if (g.queued)
-            return;
-        g.queued = true;
-        g.queuedAt = now;
-        _queue.Add(g);
-    }
-
-    private void RequeueAll()
-    {
-        if (!_disableLods)
-            return;
-        foreach (var g in _groups.Values)
-            QueueGroup(g);
-    }
-
-    private void ClearScratch()
-    {
-        _scratchRenderers.Clear();
-        _scratchMembers.Clear();
-        _scratchShadowMembers.Clear();
-    }
-
-    // First hidden member of a group (engine hide or gate hide): resolves the group and its membership. Callers treat a null or
-    // ineligible slot group afterwards as "nothing to count" (no LODGroup, PC static-cell group, unregistered or duplicate member).
-    private void Resolve(int index)
-    {
-        _slotResolved[index] = true;
-        var r = _registry.Renderer(index);
-        if (r == null)
-            return;
-        var group = r.GetComponentInParent<LODGroup>(true);
-        if (group == null)
-            return;
-        if (!_groups.TryGetValue(group, out var g))
-        {
-            g = new DisabledLodGroup { group = group, go = group.gameObject };
-            _groups.Add(group, g);
-            TrackedGroupCount++;
-            _slotGroups[index] = g;
-            // A Perfect Culling cell group is a separate ownership boundary. Ordering contract: IsPcLodGroup answers from the groups the
-            // gate captured in the handoff Snapshot phase (PcGeometryGate.CaptureLodGroupsSteps); it cannot tell "not captured yet" from
-            // "no cell groups", so it is not asserted. Resolution is deferred while the shadow topology is preparing or finalizing
-            // (ResolutionDeferred), which spans the whole handoff, so no group resolves before that capture.
-            if (_pc != null && _pc.IsPcLodGroup(group))
-            {
-                Invalidate(g, "pc-cell");
-                return;
-            }
-            ClearScratch();
-            var levels = group.GetLODs();
-            bool eligible = true, containsSelf = false;
-            string why = null;
-            for (int level = 0; level < levels.Length; level++)
-            {
-                var renderers = levels[level].renderers;
-                if (renderers == null)
-                    continue;
-                for (int member = 0; member < renderers.Length; member++)
-                {
-                    var renderer = renderers[member];
-                    if (renderer == null || !_scratchRenderers.Add(renderer))
-                        continue;
-                    if (renderer == r)
-                        containsSelf = true;
-                    if (!(renderer is MeshRenderer mesh) || !_registry.TryGetSlot(mesh, out int memberIndex))
-                    {
-                        var shadow = ShadowState(renderer);
-                        if (shadow == null || shadow.renderer == null)
-                        {
-                            eligible = false;
-                            why ??= "unmanaged-member";
-                            continue;
-                        }
-                        _scratchShadowMembers.Add(shadow);
-                        // A proxy must release its only group before it can draw.
-                        if (shadow.lodGroup != null && shadow.lodGroup != g)
-                        {
-                            Invalidate(shadow.lodGroup, "shared-shadow-owner");
-                            eligible = false;
-                            why ??= "shared-shadow-owner";
-                            continue;
-                        }
-                        shadow.lodGroup = g;
-                        if (shadow.suppressed)
-                            g.shadowHidden++;
-                        continue;
-                    }
-                    _scratchMembers.Add(memberIndex);
-                    // One entry cannot safely release two independently disabled groups.
-                    var owner = _slotGroups[memberIndex];
-                    if (owner != null && owner != g)
-                    {
-                        Invalidate(owner, "shared-entry-owner");
-                        eligible = false;
-                        why ??= "shared-entry-owner";
-                        continue;
-                    }
-                    _slotGroups[memberIndex] = g;
-                    _slotResolved[memberIndex] = true;
-                    if ((_ledger.IsOwned(memberIndex) || _gateHolds.IsHeld(memberIndex)) && memberIndex != index)
-                        g.hidden++;
-                }
-            }
-            g.members = _scratchMembers.ToArray();
-            g.shadowMembers = _scratchShadowMembers.ToArray();
-            if (!eligible || !containsSelf)
-                Invalidate(g, !eligible ? why : "self-missing");
-            return;
-        }
-        _slotGroups[index] = g;
-        if (g.ineligible)
-            return;
-        for (int member = 0; member < g.members.Length; member++)
-            if (g.members[member] == index)
-                return;
-        Invalidate(g, "self-missing");
-    }
-
-    // Drops a group completely (its membership is re-derived lazily) instead of leaving it ineligible forever: used when the shadow
-    // topology its resolution depended on is rebuilt. Releases first; counted members are re-resolved by the catch-up pass.
-    private void Forget(DisabledLodGroup g)
-    {
-        Release(g);
-        g.hiddenSince = -1f;
-        for (int member = 0; member < g.members.Length; member++)
-        {
-            int index = g.members[member];
-            if (index >= _registry.Count)
-                continue;
-            if (_slotGroups[index] == g)
-            {
-                _slotGroups[index] = null;
-                _slotResolved[index] = false;
-            }
-        }
-        for (int member = 0; member < g.shadowMembers.Length; member++)
-            if (g.shadowMembers[member].lodGroup == g)
-                g.shadowMembers[member].lodGroup = null;
-        _groups.Remove(g.group);
-        TrackedGroupCount--;
-        if (g.ineligible)
-            IneligibleGroupCount--;
-        // Stale queue slots are skipped through the ineligible flag.
-        g.ineligible = true;
-        g.ineligibleReason = "forgotten";
-    }
-
-    // Immediate and unbudgeted. Never writes enabled=false over (or true onto) a state someone else changed.
-    private void Release(DisabledLodGroup g)
-    {
-        if (!_disableLods || !g.disabled)
-            return;
-        g.disabled = false;
-        int index = g.activeIndex, last = _active.Count - 1;
-        var moved = _active[last];
-        _active[index] = moved;
-        moved.activeIndex = index;
-        _active.RemoveAt(last);
-        g.activeIndex = -1;
-        if (_auditCursor >= _active.Count)
-            _auditCursor = 0;
-        Releases++;
-        Metrics?.Add(RuntimeMetrics.Counter.DisabledLodReleased);
-        var group = g.group;
-        try
-        {
-            if (group == null)
-                return; // Destroyed with its scene: nothing left to restore.
-            if (group.enabled)
-            {
-                // Someone else enabled it: relinquish, no write.
-                Relinquished++;
-                Metrics?.Add(RuntimeMetrics.Counter.DisabledLodRelinquished);
-                return;
-            }
-            group.enabled = true;
-            NativeWriteTrace.Record(group, NativeWriteTrace.LodGroupEnabled, 1);
-        }
-        catch (Exception error)
-        {
-            if (!g.ineligible)
-            {
-                g.ineligible = true;
-                g.ineligibleReason = "setter-exception:" + error.GetType().Name;
-                IneligibleGroupCount++;
-            }
-            Log.WarningOnce(
-                "lodgroup-setter:" + group.GetInstanceID(),
-                "Re-enabling LODGroup (instance " + group.GetInstanceID() + ") threw " + error.GetType().Name + ": " + error.Message + "; the group is left ineligible for hidden-LOD disabling.");
-        }
-    }
-
-    #endregion
-
-    #region Release and requeue
+    #region Release, apply and census
 
     /// <summary>
     /// Re-enables every disabled group and drops the dwell queue. Idempotent.
     /// </summary>
     /// <param name="requeue">RestoreAll keeps the groups that were disabled or dwelling so gate-held members (which RestoreAll does not reveal) can complete them again after a fresh dwell; see <see cref="RequeueRestored"/>.</param>
-    internal void ReleaseAll(bool requeue = false)
-    {
-        if (!_disableLods)
-            return;
-        bool keep = requeue && _gateHolds.HeldCount > 0;
-        while (_active.Count > 0)
-        {
-            var active = _active[_active.Count - 1];
-            if (keep)
-                _restored.Add(active);
-            Release(active);
-        }
-        for (int i = _queueHead; i < _queue.Count; i++)
-        {
-            var g = _queue[i];
-            if (keep && g.hiddenSince >= 0f)
-                _restored.Add(g);
-            g.queued = false;
-            g.hiddenSince = -1f;
-        }
-        _queue.Clear();
-        _queueHead = 0;
-    }
+    internal void ReleaseAll(bool requeue = false) => _switch.ReleaseAll(requeue);
 
     /// <summary>
     /// Re-queues the groups the last <see cref="ReleaseAll"/> kept, for a fresh dwell.
     /// </summary>
-    internal void RequeueRestored()
-    {
-        if (_restored.Count == 0)
-            return;
-        foreach (var g in _restored)
-            QueueGroup(g);
-        _restored.Clear();
-    }
-
-    #endregion
-
-    #region Apply and audit
-
-    private bool MemberHidden(int index)
-    {
-        var r = _registry.Renderer(index);
-        if (r == null)
-            return false;
-        // ShadowsOnly-hidden members still cast shadows at every level while the group is disabled.
-        if (_ledger.IsOwned(index))
-            return !r.enabled || r.forceRenderingOff;
-        // Gate-held members count only while the gate's own write is still in place (its O(1) live query).
-        return _gateHolds.IsHeld(index) && _pc != null && _pc.Retained.HidesDetail(r);
-    }
-
-    private static bool ShadowMemberHidden(ShadowLodState state)
-    {
-        var r = state.renderer;
-        return state.suppressed && r != null && (!r.enabled || r.forceRenderingOff);
-    }
-
-    private bool MembersHidden(DisabledLodGroup g)
-    {
-        for (int member = 0; member < g.members.Length; member++)
-        {
-            int index = g.members[member];
-            if (index >= _registry.Count)
-                return false;
-            if (!MemberHidden(index) || !_registry.TryGetSlot(_registry.Renderer(index), out int current) || current != index)
-                return false;
-        }
-        for (int member = 0; member < g.shadowMembers.Length; member++)
-            if (!ShadowMemberHidden(g.shadowMembers[member]))
-                return false;
-        return true;
-    }
-
-    // The group's current LOD renderer set must be exactly the tracked membership.
-    private bool ValidateMembers(DisabledLodGroup g)
-    {
-        _scratchRenderers.Clear();
-        try
-        {
-            int total = g.members.Length + g.shadowMembers.Length;
-            var levels = g.group.GetLODs();
-            for (int level = 0; level < levels.Length; level++)
-            {
-                var renderers = levels[level].renderers;
-                if (renderers == null)
-                    continue;
-                for (int member = 0; member < renderers.Length; member++)
-                {
-                    var renderer = renderers[member];
-                    if (renderer == null || _scratchRenderers.Contains(renderer))
-                        continue;
-                    if (_scratchRenderers.Count == total)
-                        return false;
-                    _scratchRenderers.Add(renderer);
-                }
-            }
-            if (_scratchRenderers.Count != total)
-                return false;
-            for (int member = 0; member < g.members.Length; member++)
-            {
-                int index = g.members[member];
-                if (index >= _registry.Count)
-                    return false;
-                var r = _registry.Renderer(index);
-                if (r == null || _slotGroups[index] != g || !_scratchRenderers.Contains(r) || !_registry.TryGetSlot(r, out int current) || current != index)
-                    return false;
-            }
-            for (int member = 0; member < g.shadowMembers.Length; member++)
-            {
-                var state = g.shadowMembers[member];
-                var r = state.renderer;
-                if (r == null || state.lodGroup != g || !_scratchRenderers.Contains(r) || ShadowState(r) != state)
-                    return false;
-            }
-            return true;
-        }
-        finally
-        {
-            _scratchRenderers.Clear();
-        }
-    }
-
-    // Round-robin over active groups. Swap removal in Release leaves the next unchecked group at the cursor.
-    private void Audit()
-    {
-        int count = Math.Min(AuditGroupsPerFrame, _active.Count);
-        for (int visited = 0; visited < count && _active.Count > 0; visited++)
-        {
-            if (_auditCursor >= _active.Count)
-                _auditCursor = 0;
-            var g = _active[_auditCursor];
-            bool release = false, invalidate = false;
-            try
-            {
-                // Managed counters first; the natives (enabled, activeInHierarchy, per-member flags) only when those agree.
-                // group.enabled==true: externally re-enabled, so release relinquishes without a write.
-                release = g.ineligible || g.hidden != g.members.Length || g.shadowHidden != g.shadowMembers.Length ||
-                    g.group == null || g.group.enabled || !g.go.activeInHierarchy || !MembersHidden(g);
-            }
-            catch
-            {
-                release = invalidate = true;
-            }
-            if (release)
-            {
-                if (invalidate)
-                    Invalidate(g, "audit-exception");
-                else
-                    Release(g);
-                AuditReleases++;
-                Metrics?.Add(RuntimeMetrics.Counter.DisabledLodAuditReleased);
-            }
-            else if (++_auditCursor >= _active.Count)
-                _auditCursor = 0;
-        }
-        // GetLODs allocates, so membership is revalidated on its own slower cursor covering every active group.
-        int checks = Math.Min(MembershipChecksPerFrame, _active.Count);
-        float now = checks > 0 ? Time.realtimeSinceStartup : 0f;
-        for (int visited = 0; visited < checks && _active.Count > 0; visited++)
-        {
-            if (_membershipCursor >= _active.Count)
-                _membershipCursor = 0;
-            var g = _active[_membershipCursor];
-            bool valid;
-            string failure = null;
-            try
-            {
-                valid = g.group != null && ValidateMembers(g);
-            }
-            catch (Exception error)
-            {
-                valid = false;
-                failure = error.GetType().Name;
-            }
-            if (valid)
-            {
-                g.membershipValidatedAt = now;
-                if (++_membershipCursor >= _active.Count)
-                    _membershipCursor = 0;
-                continue;
-            }
-            if (failure != null)
-                Log.InfoOnce("lodgroup-membership:" + failure, "Hidden-LOD membership validation threw " + failure + "; the group is released and left ineligible.");
-            Invalidate(g, failure == null ? "membership-changed" : "membership-exception:" + failure);
-            AuditReleases++;
-            Metrics?.Add(RuntimeMetrics.Counter.DisabledLodAuditReleased);
-        }
-    }
+    internal void RequeueRestored() => _switch.RequeueRestored();
 
     /// <summary>
     /// Runs the once-per-frame audit and disables due groups within the per-frame budget, in dwell-start order. The caller guards the engine states in
     /// which nothing may be disabled (debug visible, held occlusion, frozen, disposed, invalid).
     /// </summary>
-    internal void Apply()
-    {
-        if (!_disableLods)
-            return;
-        if (_budgetFrame != Time.frameCount)
-        {
-            _budgetFrame = Time.frameCount;
-            _attempts = 0;
-            Audit();
-        }
-        float now = _queueHead < _queue.Count ? Time.realtimeSinceStartup : 0f;
-        while (_queueHead < _queue.Count && _attempts < GroupsPerFrame)
-        {
-            var g = _queue[_queueHead];
-            // Revealed during its dwell: dropped without any setter call (a later complete hide re-queues it).
-            if (g.hiddenSince < 0f)
-            {
-                _queueHead++;
-                g.queued = false;
-                continue;
-            }
-            if (now - g.hiddenSince < DwellSeconds)
-            {
-                // Slots are ordered by dwell start, so a still-dwelling head holds back everything behind it (O(1) per frame).
-                if (g.hiddenSince == g.queuedAt)
-                    break;
-                // Re-hidden after a cancel while keeping its old slot: move it to its real position once; no budget used.
-                _queueHead++;
-                g.queuedAt = g.hiddenSince;
-                _queue.Add(g);
-                continue;
-            }
-            _queueHead++;
-            g.queued = false;
-            _attempts++;
-            try
-            {
-                if (g.ineligible || g.disabled || g.hidden != g.members.Length || g.shadowHidden != g.shadowMembers.Length ||
-                    g.group == null || !g.group.enabled || !g.go.activeInHierarchy)
-                    continue;
-                if (_pc != null && _pc.IsPcLodGroup(g.group))
-                {
-                    Invalidate(g, "pc-cell");
-                    continue;
-                }
-                if (!MembersHidden(g))
-                    continue;
-                // GetLODs allocates: a group validated within the last few seconds (apply or cursor) is not re-walked.
-                if (now - g.membershipValidatedAt > MembershipRevalidateSeconds)
-                {
-                    if (!ValidateMembers(g))
-                    {
-                        Invalidate(g, "membership-changed");
-                        continue;
-                    }
-                    g.membershipValidatedAt = now;
-                }
-                // Journal before entering Unity so even a partially failing setter is released.
-                g.disabled = true;
-                g.activeIndex = _active.Count;
-                _active.Add(g);
-                g.group.enabled = false;
-                NativeWriteTrace.Record(g.group, NativeWriteTrace.LodGroupEnabled, 0);
-                Applies++;
-                Metrics?.Add(RuntimeMetrics.Counter.DisabledLodApplied);
-            }
-            catch
-            {
-                Invalidate(g, "apply-exception");
-            }
-        }
-        if (_queueHead == _queue.Count)
-        {
-            _queue.Clear();
-            _queueHead = 0;
-        }
-        else if (_queueHead >= 1024 && _queueHead * 2 >= _queue.Count)
-        {
-            _queue.RemoveRange(0, _queueHead);
-            _queueHead = 0;
-        }
-    }
-
-    #endregion
-
-    #region Census
+    internal void Apply() => _switch.Apply();
 
     /// <summary>
     /// Census only (read-only): why this member cannot count as non-drawing. "ok-*" members qualify.
     /// </summary>
     /// <param name="r">A renderer of an LOD level.</param>
-    internal string CensusMember(Renderer r)
-    {
-        if (r == null)
-            return "null";
-        if (r is MeshRenderer mesh && _registry.TryGetSlot(mesh, out int index))
-        {
-            if (_ledger.IsOwned(index))
-                return !r.enabled || r.forceRenderingOff ? "ok-owned" : "owned-still-drawing(shadowsonly)";
-            if (_gateHolds.IsHeld(index))
-                return _pc != null && _pc.Retained.HidesDetail(r) ? "ok-gate-held" : "gate-hold-lost";
-            if (_pc != null && _pc.Retained.HidesDetail(r))
-                return "gate-held-uncounted";
-            if (!r.gameObject.activeInHierarchy)
-                return "inactive";
-            if (!r.enabled || r.forceRenderingOff)
-                return "externally-hidden";
-            return "drawn";
-        }
-        var shadow = ShadowState(r);
-        if (shadow != null && shadow.renderer != null)
-            return ShadowMemberHidden(shadow) ? "ok-shadow" : shadow.suppressed ? "shadow-suppressed-but-drawn" : "shadow-not-suppressed";
-        bool shadowsOnly = r.shadowCastingMode == UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly;
-        if (!r.gameObject.activeInHierarchy)
-            return shadowsOnly ? "unregistered-inactive-shadowsonly" : "unregistered-inactive";
-        if (!(r is MeshRenderer))
-            return "unregistered-unsupported-type";
-        if (shadowsOnly)
-            return "unregistered-shadowsonly";
-        if (!r.enabled || r.forceRenderingOff)
-            return "unregistered-externally-hidden";
-        return "unregistered-drawn";
-    }
+    internal string CensusMember(Renderer r) => _census.CensusMember(r);
 
     /// <summary>
     /// Census only (read-only): first reason an enabled LODGroup is not disabled right now.
     /// </summary>
     /// <param name="group">The LODGroup.</param>
     /// <param name="applyBlocked">Whether the engine is in a state in which nothing may be disabled (debug visible, held occlusion, frozen, disposed, invalid).</param>
-    internal string CensusGroup(LODGroup group, bool applyBlocked)
-    {
-        if (!_disableLods)
-            return "setting-off";
-        if (group == null)
-            return "none";
-        if (!group.gameObject.activeInHierarchy)
-            return "group-inactive";
-        if (_pc != null && _pc.IsPcLodGroup(group))
-            return "pc-cell";
-        if (!_groups.TryGetValue(group, out var g))
-        {
-            // Never resolved: no engine or gate hide reached a member. Name the first member that cannot qualify.
-            var levels = group.GetLODs();
-            for (int level = 0; level < levels.Length; level++)
-            {
-                var renderers = levels[level].renderers;
-                if (renderers == null)
-                    continue;
-                for (int member = 0; member < renderers.Length; member++)
-                {
-                    if (renderers[member] == null)
-                        continue;
-                    string why = CensusMember(renderers[member]);
-                    if (!why.StartsWith("ok", StringComparison.Ordinal))
-                        return "untracked:" + why;
-                }
-            }
-            return _catchupActive ? "untracked:all-members-ok(catchup-running)" : "untracked:all-members-ok";
-        }
-        if (g.ineligible)
-            return "ineligible:" + (g.ineligibleReason ?? "unknown");
-        if (g.disabled)
-            return "relinquished-external-enable";
-        if (g.hidden != g.members.Length || g.shadowHidden != g.shadowMembers.Length)
-        {
-            for (int member = 0; member < g.members.Length; member++)
-            {
-                int index = g.members[member];
-                if (index >= _registry.Count)
-                    continue;
-                if (!_ledger.IsOwned(index) && !_gateHolds.IsHeld(index))
-                    return "uncounted:" + CensusMember(_registry.Renderer(index));
-            }
-            for (int member = 0; member < g.shadowMembers.Length; member++)
-                if (!g.shadowMembers[member].suppressed)
-                    return "uncounted:shadow-not-suppressed";
-            return "count-mismatch";
-        }
-        for (int member = 0; member < g.members.Length; member++)
-        {
-            int index = g.members[member];
-            if (index >= _registry.Count)
-                return "member-index-stale";
-            if (!MemberHidden(index))
-                return "not-hidden:" + CensusMember(_registry.Renderer(index));
-        }
-        for (int member = 0; member < g.shadowMembers.Length; member++)
-            if (!ShadowMemberHidden(g.shadowMembers[member]))
-                return "not-hidden:" + CensusMember(g.shadowMembers[member].renderer);
-        if (applyBlocked)
-            return "apply-guard";
-        if (!g.queued || g.hiddenSince < 0f)
-            return "complete-not-queued";
-        return Time.realtimeSinceStartup - g.hiddenSince < DwellSeconds ? "dwell-pending" : "apply-pending(budget/queue)";
-    }
+    internal string CensusGroup(LODGroup group, bool applyBlocked) => _census.CensusGroup(group, applyBlocked, _catchupActive);
 
     #endregion
 }

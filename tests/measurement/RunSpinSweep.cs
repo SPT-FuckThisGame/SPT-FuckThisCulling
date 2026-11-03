@@ -42,8 +42,9 @@ var dir=root+"/"+label;System.IO.Directory.CreateDirectory(dir);
 var rows=new System.Text.StringBuilder(1<<20);
 rows.AppendLine("frame,t,dt,phase,pattern,yaw,camYaw,camX,camY,camZ,engine,hidden,eligible,hideTransitions,restoreTransitions,stateWrites,lastNewHides,lastNewRestores,pending,behindHidden,behindQueued,resultAge,consumeMs,changedRenderers,actionableRenderers,gpuHizMs,gpuQueryMs,gpuSamples");
 // GPU timestamps exist only when [Instrumentation] GpuTimestamps was on when Hi-Z started; columns stay empty otherwise.
-FieldInfo tHiz=null,tQuery=null,tSamples=null;
-string Gpu(object timing){if(timing==null)return ",,";if(tHiz==null){var tt=timing.GetType();tHiz=tt.GetField("HiZ",F);tQuery=tt.GetField("Query",F);tSamples=tt.GetField("Samples",F);}return V(tHiz.GetValue(timing))+","+V(tQuery.GetValue(timing))+","+V(tSamples.GetValue(timing));}
+// The aac2d6a layout keeps these as fields; later builds expose get-only properties.
+object GpuMember(object owner,string name){var t=owner.GetType();var f=t.GetField(name,F);return f!=null?f.GetValue(owner):t.GetProperty(name,F).GetValue(owner);}
+string Gpu(object timing){if(timing==null)return ",,";return V(GpuMember(timing,"HiZ"))+","+V(GpuMember(timing,"Query"))+","+V(GpuMember(timing,"Samples"));}
 var state=new Dictionary<string,object>{{"active",true},{"status","placing"},{"phase",""},{"frames",0},{"dir",dir},{"error",""}};
 AppDomain.CurrentDomain.SetData(key,state);
 // Cached reflection: resolved once per engine instance.
@@ -54,11 +55,16 @@ Func<string,object> Reader(object owner)
     var ot=owner.GetType();var cache=new Dictionary<string,Func<object>>();
     return n=>{if(!cache.TryGetValue(n,out var f)){var fi=ot.GetField(n,F);var pi=fi==null?ot.GetProperty(n,F):null;f=fi!=null?(Func<object>)(()=>fi.GetValue(owner)):pi!=null?(()=>pi.GetValue(owner)):(Func<object>)(()=>null);cache[n]=f;}return f();};
 }
+// Engine member reader, cached per name: each name is read from the object KitOwner resolves for it. A name nothing declares reads null (the aac2d6a-only probes below).
+Func<string,object> EngineReader(object engine)
+{
+    var cache=new Dictionary<string,Func<object>>();
+    return n=>{if(!cache.TryGetValue(n,out var f)){Func<object> read=()=>null;try{var owner=KitOwner(engine,n);var member=KitMember(owner.GetType(),n);read=member is FieldInfo fi?(Func<object>)(()=>fi.GetValue(owner)):member is PropertyInfo pi?(Func<object>)(()=>pi.GetValue(owner,null)):read;}catch(MissingMemberException){}f=read;cache[n]=f;}return f();};
+}
 void Bind(object e)
 {
     cachedEngine=e;if(e==null){get=null;pipelineGet=null;eligibleTotal=null;hiddenTotal=null;return;}
-    var et=e.GetType();
-    get=Reader(e);
+    get=EngineReader(e);
     // The query pipeline owns _timing on later builds; KitPipeline returns the engine itself on the aac2d6a layout. Resolved once per engine instance.
     pipelineGet=Reader(KitPipeline(e));
     // Eligible total: the aac2d6a engine keeps per-kind counters in "Eligible"; later builds keep them in the registry of the engine's EngineCore (_core.Registry.EligibleCount(kind)).
@@ -78,8 +84,9 @@ void Bind(object e)
     if(get("Suppressed") is int[])hiddenTotal=()=>{var legacySuppressed=(int[])get("Suppressed");return legacySuppressed[0]+legacySuppressed[1]+legacySuppressed[2];};
     else
     {
-        var suppressedCount=et.GetMethod("SuppressedCount",F,null,new[]{typeof(int)},null);
-        if(suppressedCount!=null)hiddenTotal=()=>(int)suppressedCount.Invoke(e,new object[]{0})+(int)suppressedCount.Invoke(e,new object[]{1})+(int)suppressedCount.Invoke(e,new object[]{2});
+        object suppressedOwner=null;try{suppressedOwner=KitOwner(e,"SuppressedCount");}catch(MissingMemberException){}
+        var suppressedCount=suppressedOwner?.GetType().GetMethod("SuppressedCount",F,null,new[]{typeof(int)},null);
+        if(suppressedCount!=null)hiddenTotal=()=>(int)suppressedCount.Invoke(suppressedOwner,new object[]{0})+(int)suppressedCount.Invoke(suppressedOwner,new object[]{1})+(int)suppressedCount.Invoke(suppressedOwner,new object[]{2});
     }
 }
 string V(object o)=>o==null?"":Convert.ToString(o,inv);
@@ -95,7 +102,7 @@ void Settle(){yaw=baseYaw;SetYaw(yaw);Begin(patterns[patternIndex]+"-settle");}
 // Diagnostics on demand: census (renderer-state snapshot) at the settled baseline and the end of every settle; a churn trace from each pattern start.
 void Census(string tag){if(!census||cachedEngine==null)return;var r=cachedEngine.GetType().GetMethod("ExportCullingCensus",F,null,Type.EmptyTypes,null).Invoke(cachedEngine,null);notes.Append("census."+tag+"="+r+"\n");}
 void Trace(string tag){if(!traces||cachedEngine==null)return;try{cachedEngine.GetType().GetMethod("StartTrace",F).Invoke(cachedEngine,new object[]{label+"-"+tag,256});notes.Append("trace."+tag+"=armed\n");}catch(Exception ex){notes.Append("trace."+tag+"=failed "+(ex.InnerException??ex).Message+"\n");}}
-void TracePump(){if(!traces||cachedEngine==null)return;var et=cachedEngine.GetType();if(et.GetField("_trace",F).GetValue(cachedEngine)!=null&&(bool)et.GetProperty("TraceComplete",F).GetValue(cachedEngine))notes.Append("trace.export="+et.GetMethod("ExportTrace",F).Invoke(cachedEngine,null)+"\n");}
+void TracePump(){if(!traces||cachedEngine==null)return;var et=cachedEngine.GetType();if(KitGetAny(cachedEngine,"_trace")!=null&&(bool)et.GetProperty("TraceComplete",F).GetValue(cachedEngine))notes.Append("trace.export="+et.GetMethod("ExportTrace",F).Invoke(cachedEngine,null)+"\n");}
 void NextPattern()
 {
     if(patternIndex<0)Census("baseline");else Census(patterns[patternIndex]+"-settle");

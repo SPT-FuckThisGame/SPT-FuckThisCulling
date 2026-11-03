@@ -27,16 +27,18 @@
 //   private, found on the type or any base type. A System.Type target addresses that type's static members.
 // - KitSet converts numbers/enums/strings to the target member type (so KitSet(entry,"kind",1) sets a byte). A "Value" path goes through
 //   ConfigEntry's setter and is clamped by its AcceptableValueRange; use "<Setting>._typedValue" to write an unclamped value.
-// - Settings and host (post-WP1.1):
+// - Settings and host:
 //   * KitSettings returns a PluginSettings bound by PluginSettings.Bind(new ConfigFile(...), null, null): real defaults, no drawers, no
 //     side effects. Overrides address entries by PluginSettings property name (legacy Plugin private names are not accepted).
 //   * KitHost returns a TestHost (the fixture IEngineHost in Engine/IEngineHost.cs). engineLive becomes its EngineLiveProbe and is
 //     re-evaluated on every EngineLive read. Mode/DebugVisible are plain settable properties; Report* calls are recorded on it.
-//   * KitEngine assigns _settings, _host and _pc directly (no entry copying), builds _core through EngineCore's production constructor (settings, gate,
-//     DisableHiddenLodGroups, the engine's RestoreAll and the SlotLifecycle.EngineSeams over the engine's own state: KitSeams, KitAttachCore), builds the OpticView and the QueryPipeline (with its
-//     dispatch bindings) through their production constructors over the engine's own state (KitAttachPipeline; the pipeline gets no compute shader), opens and seals its registry at the requested capacity (KitOpenRegistry) and leaves the actor-mask part's _resolveActorMaskShader (KitActorMask) null, which
-//     the engine treats like a missing shader (IgnoreActors fails open). gate null creates a default PcGeometryGate; the GateHoldTracker is bound to it as the
-//     engine constructor does (KitBindGateObserver), after Shadows.CaptureShadowPolicy(host.Mode, false).
+//   * KitEngine constructs a real VisibilityEngine through its production constructor (host, settings, a null actor-mask shader resolver, a fixture camera, no compute shader, gate). The engine
+//     builds _core, the OpticView, the QueryPipeline, the consume entry and the handoff steps itself and binds the gate's hold observer (KitBindGateObserver rebinds it). The fixture camera only
+//     satisfies the constructor's validation (a D3D11 Editor device with compute and async readback, and a perspective deferred camera): the kit destroys it right after construction and clears the
+//     engine's _camera and the pipeline layout (0x0, mask -1), so a CPU fixture sees no gameplay camera until it sets one. The kit then clears _preparing and the disabled-LOD controller's
+//     _topologyPreparing, binds the packet guards to a KitGuardRing ring, opens and seals the registry at the requested capacity (KitOpenRegistry), creates the delta cache (KitSetDeltaCache) and the
+//     held-mask words, and captures the shadow policy (host.Mode, false). The actor-mask resolver stays null, which the engine treats like a missing shader (IgnoreActors fails open). gate null
+//     creates a default PcGeometryGate.
 //   * KitInjectEntry/KitAddCandidate register through the registry; KitKind/KitVersion/KitRetired/KitRenderer/KitEligible/KitIncarnation read through it. KitBox(engine, slot),
 //     KitSetBox, KitBoxType(assembly) address the QueryBoxes+Box struct.
 //   * KitRaidState/KitBundleAssets/KitStartupTimeline build the preparation-only collaborators; KitPreparation builds a top-level StartupPreparation from
@@ -44,17 +46,24 @@
 // - GPU-producer parts: KitPart(engine, typeName) returns the object that owns a member of the query pipeline, packet guards, optic view, actor mask, decal policy, near-occluder
 //   ignore, near zone or detail pixel space (KitPipeline, KitGuards, KitOptic, KitActorMask, KitDecalPolicy, KitNearIgnore, KitNearZone, KitDetailPixels). It searches the instance
 //   fields of the engine, then of the object in "_core", then of the object in the engine field whose type is QueryPipeline, matching FieldType.Name; when no field matches it returns
-//   the engine itself (the layout before the producer extraction and the aac2d6a layout), so one snippet runs against both DLLs and nothing is cached per assembly. Static members
+//   the engine itself (the aac2d6a layout), so one snippet runs against both DLLs and nothing is cached per assembly. Static members
 //   are addressed through KitPartType(assembly, typeName). The packet slot type is KitQuerySlotType/KitNewQuerySlot; per-slot guard data is KitPacketInvalidated, KitPacketVersions,
 //   KitPacketVersionValid, KitPacketCoverageRecorded (KitSet... writers), KitSnapshotCoverage, KitValidateCoverageResult and KitInvalidatePackets (the PacketGuards part, addressed by the slot's
 //   ring position; the aac2d6a layout keeps the same data on the slot and the calls on the engine); the packet generation is KitGeneration (KitSetGeneration writes it); a slot readback is KitReadback.
 // - KitPacket sets generation to KitGeneration(engine). Callers store the packet (the pipeline's _slots / the engine's _retained) as their fixture requires.
+// - Owner lookup: every kit-internal access to a VisibilityEngine member that is not the root's external API (RestoreAll, Dispose, Invalid, Frozen, TraceActive, the camera callbacks and the root fields _core, _pipeline, _pc, _host, _settings, _camera,
+//   _disposed, _invalid, _preparing, _retained, _deltaCache, ...) goes through KitOwner(engine, member), which names no owner: it returns the first object that declares the member (the engine, then the _core components, then the query pipeline
+//   and its components, then the other engine-held Engine objects). KitGetAny/KitSetAny/KitCallAny are KitGet/KitSet/KitCall on that owner, KitStaticOwner finds the type of a static member, KitOwnerAccess/KitOwnerMethod compile against the resolved
+//   owner. A member moving between the engine and its components therefore needs no fixture or kit edit; fixtures reach non-API engine members only through these (see "Owner lookup"). The exception is a member whose name a core component
+//   declares too (Stale: ResultConsumer, RestoreTriggers): KitOwner would pick the component, so KitStale addresses the consume entry.
 const BindingFlags KitAll = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
 const BindingFlags KitInstance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
 const BindingFlags KitNested = BindingFlags.Public | BindingFlags.NonPublic;
 // The ring size a kit engine binds its PacketGuards to, and the next ring position a fixture packet takes (KitNewQuerySlot). Production binds the three-slot ring; fixtures hold more live packets than that.
 const int KitGuardRing = 64;
 int KitNextPacketIndex = 0;
+// KitOwner's resolved field path per (engine Type, member); the path is followed per engine instance and re-validated, never cached across assemblies by name (the key holds the Type).
+var KitOwnerPaths = new Dictionary<(Type, string), FieldInfo[]>();
 
 // ---- Reflection primitives -------------------------------------------------------------------------------------------------------
 
@@ -310,40 +319,50 @@ object KitPreparation(Assembly assembly, object host, object settings, object ga
     return ctor.Invoke(new[] { host ?? throw new ArgumentNullException("host"), settings ?? throw new ArgumentNullException("settings"), KitRaidState(assembly), KitBundleAssets(assembly), KitStartupTimeline(assembly), gate });
 }
 
-// The field initialization an uninitialized VisibilityEngine skips, as DisabledLodCpuFixture needed it. The registry and query boxes are the EngineCore built
-// through its production constructor; it is opened and sealed at capacity as the old _registryReady / _boxes setup was (KitOpenRegistry).
+// A VisibilityEngine built through its production constructor, then put in the state the CPU fixtures expect: no gameplay camera, not preparing, the disabled-LOD topology not preparing, the packet
+// guards bound to a KitGuardRing ring, the registry opened and sealed at capacity (KitOpenRegistry), a delta cache and the held-mask words (two bits per lane: bit 0 held, bit 1 hidden; HeldMask.Sync
+// keeps them, the GPU upload is not exercised). The constructor creates no GPU resources: the pipeline gets no compute shader and the CPU fixtures never record.
 object KitEngine(Assembly assembly, int capacity, object settings, object host, object gate)
 {
     settings = settings ?? throw new ArgumentNullException("settings");
     host = host ?? KitHost(assembly, null, 0);
     var engineType = assembly.GetType("FuckThisCulling.Engine.VisibilityEngine", true);
-    var engine = KitEmpty(engineType);
-    KitSet(engine, "_settings", settings);
-    KitSet(engine, "_host", host);
-    // The core's constructor takes the gate (the disabled-LOD controller, the follow lanes and the gate-hold tracker read it), so the engine's _pc is set first.
-    KitSet(engine, "_pc", gate ?? Activator.CreateInstance(assembly.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate", true), true));
-    KitAttachCore(engine, assembly, settings);
-    // The controller's shadow topology starts "preparing" like production; the uninitialized engine this kit stands in for never had it, so resolution and shadow
-    // writes are live. Fixtures that need the preparing phase call KitCall(KitDisabledLods(engine), "BeginShadowTopology").
+    var constructor = engineType.GetConstructors(KitInstance).Single();
+    gate = gate ?? Activator.CreateInstance(assembly.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate", true), true);
+    object engine;
+    // The constructor validates the camera (perspective, deferred) and reads its layout; it keeps the reference, which is cleared below.
+    var cameraObject = new GameObject("FuckThisCulling kit camera");
+    try
+    {
+        var camera = cameraObject.AddComponent<Camera>();
+        camera.enabled = false;
+        camera.renderingPath = RenderingPath.DeferredShading;
+        try
+        {
+            engine = constructor.Invoke(new object[] { host, settings, null, camera, null, gate });
+        }
+        catch (TargetInvocationException ex)
+        {
+            throw new Exception("Kit: VisibilityEngine constructor failed: " + (ex.InnerException ?? ex).Message, ex.InnerException ?? ex);
+        }
+    }
+    finally
+    {
+        UnityEngine.Object.DestroyImmediate(cameraObject);
+    }
+    KitSet(engine, "_camera", null);
+    KitCall(KitPipeline(engine), "SetLayout", 0, 0, -1);
+    KitSet(engine, "_preparing", false);
+    // The controller's shadow topology starts "preparing" like production; the CPU fixtures run with resolution and shadow writes live. Fixtures that need the preparing phase
+    // call KitCall(KitDisabledLods(engine), "BeginShadowTopology").
     KitSet(KitDisabledLods(engine), "_topologyPreparing", false);
-    var pipeline = KitPipeline(engine);
-    KitSet(KitActorMask(engine), "_resolveActorMaskShader", null);
-    var levels = KitMember(pipeline.GetType(), "_levels") as FieldInfo ?? throw new MissingFieldException(pipeline.GetType().FullName, "_levels");
-    levels.SetValue(pipeline, Activator.CreateInstance(levels.FieldType));
-    KitSet(pipeline, "_mask", -1);
+    KitCall(KitGuardsPart(engine), "Bind", KitGuardRing);
     KitSetGeneration(engine, 1);
-    KitSet(engine, "_coverageFrame", -1);
     KitOpenRegistry(engine, capacity);
-    KitSet(pipeline, "_slots", Array.CreateInstance(KitQuerySlotType(assembly), 3));
     KitSetDeltaCache(engine, Activator.CreateInstance(assembly.GetType("FuckThisCulling.Engine.VisibilityDeltaCache", true), KitInstance, null, new object[] { capacity }, null));
-    // The constructor reads the depth mapping from the settings; an uninitialized engine would keep the field default. The captured DisableHiddenLodGroups value
-    // is the disabled-LOD controller's constructor argument (KitAttachCore).
-    KitSet(pipeline, "_depthMapping", KitGet(settings, "FlipDepthY.Value"));
-    // Two bits per lane (bit 0 held, bit 1 hidden); HeldMask.Sync keeps them, the GPU upload is not exercised.
     KitSet(KitHeldMask(engine), "_bits", new uint[(capacity + 15) / 16]);
     KitClearHeldDirty(engine);
     KitCall(KitShadows(engine), "CaptureShadowPolicy", KitGet(host, "Mode"), false);
-    KitBindGateObserver(engine);
     return engine;
 }
 
@@ -353,19 +372,21 @@ object KitSettingsOf(object engine) => KitGet(engine, "_settings");
 
 object KitGate(object engine) => KitGet(engine, "_pc");
 
-// Swaps the PC gate in every holder: the engine's _pc and the private gate of the disabled-LOD controller (_pc), the shadow policy, the follow lanes, the
-// gate-hold tracker, the behind component, the suppression, the result consumer and the slot lifecycle (_gate). The core captures the gate at construction, so a fixture that replaces it uses this.
+// Swaps the PC gate in every holder: the engine's _pc and the private gate of the disabled-LOD membership (_pc), the shadow policy, the follow lanes, the
+// gate-hold tracker, the behind component, the suppression, the result consumer, the slot lifecycle (_gate) and the root's handoff steps (_pc). The core captures the gate at construction, so a fixture that replaces it uses this.
 void KitUseGate(object engine, object gate)
 {
     KitSet(engine, "_pc", gate);
-    KitSet(KitDisabledLods(engine), "_pc", gate);
+    KitSet(KitLodMembership(engine), "_pc", gate);
     KitSet(KitShadows(engine), "_gate", gate);
     KitSet(KitPcFollow(engine), "_gate", gate);
     KitSet(KitGateTracker(engine), "_gate", gate);
     KitSet(KitBehind(engine), "_gate", gate);
     KitSet(KitSuppression(engine), "_gate", gate);
-    KitSet(KitConsumer(engine), "_gate", gate);
+    KitSet(KitFollowLanes(engine), "_gate", gate);
     KitSet(KitLifecycle(engine), "_gate", gate);
+    if (KitMember(engine.GetType(), "_handoff") is FieldInfo handoffField && handoffField.GetValue(engine) is object handoff)
+        KitSet(handoff, "_pc", gate);
 }
 
 // ---- Registry --------------------------------------------------------------------------------------------------------------------
@@ -394,8 +415,12 @@ object KitAuditLanes(object engine) => KitGet(engine, "_core.AuditLanes");
 object KitAudit(object engine) => KitGet(engine, "_core.Audit");
 // The extracted PC components of the core: the disabled-LOD controller (group links, dwell queue, audit, catch-up), the shadow controller (shadow LODs, sibling
 // proxies, per-slot groups, ShadowLodWrites), the uncertain-follow lanes and the tiny-hole view-change detector. Private state is reflected on the component
-// (KitGet(KitDisabledLods(e), "_groups"), KitGet(KitPcFollow(e), "_overflow"), ...).
+// (KitGet(KitLodResolver(e), "_groups"), KitGet(KitPcFollow(e), "_overflow"), ...). The disabled-LOD controller builds four parts: KitLodMembership (per-slot links "_slotGroups",
+// the gate "_pc"), KitLodResolver (tracked "_groups"), KitLodSwitch (dwell "_queue"/"_queueHead", "_active", "_budgetFrame", Audit) and the census; the controller keeps the topology phase and catch-up.
 object KitDisabledLods(object engine) => KitGet(engine, "_core.DisabledLods");
+object KitLodMembership(object engine) => KitGet(KitDisabledLods(engine), "_membership");
+object KitLodResolver(object engine) => KitGet(KitDisabledLods(engine), "_resolver");
+object KitLodSwitch(object engine) => KitGet(KitDisabledLods(engine), "_switch");
 object KitShadows(object engine) => KitGet(engine, "_core.Shadows");
 object KitPcFollow(object engine) => KitGet(engine, "_core.PcFollow");
 object KitTinyHole(object engine) => KitGet(engine, "_core.TinyHoleStability");
@@ -404,16 +429,28 @@ object KitTinyHole(object engine) => KitGet(engine, "_core.TinyHoleStability");
 object KitSuppression(object engine) => KitGet(engine, "_core.Suppression");
 object KitBehind(object engine) => KitGet(engine, "_core.Behind");
 // The hide scheduler, the admission policy and the result consumer (EngineCore.Scheduler/Confirmation/Consumer). Private state is reflected on the component
-// (KitGet(KitScheduler(e), "_hideAttempts"), KitSet(KitConsumer(e), "_applyQueue", ...), KitSet(KitConfirmation(e), "_classificationInvalid", true)).
+// (KitGet(KitScheduler(e), "_hideAttempts"), KitSet(KitConfirmation(e), "_classificationInvalid", true)). The consumer's flow flags (_applied, _holdNewOcclusion,
+// _lastConsumed) stay on it; its parts hold the rest: the decoder (_lastDecodedToken, EnsureClassificationCache), the lane classifier (_applyQueue), the follow-lane
+// handler (_gate, _pcFollow), the suppression pump (PumpSuppressionOnly, ApplyDisabledLods, StepDisabledLodCatchup) and the restore triggers (_expiryFrame,
+// ExpireHeldVisibility, Stale).
 object KitScheduler(object engine) => KitGet(engine, "_core.Scheduler");
 object KitConfirmation(object engine) => KitGet(engine, "_core.Confirmation");
 object KitConsumer(object engine) => KitGet(engine, "_core.Consumer");
+object KitDecoder(object engine) => KitGet(KitConsumer(engine), "_decoder");
+object KitLaneClassifier(object engine) => KitGet(KitConsumer(engine), "_lanes");
+object KitFollowLanes(object engine) => KitGet(KitConsumer(engine), "_follow");
+object KitSuppressionPump(object engine) => KitGet(KitConsumer(engine), "_pump");
+object KitRestoreTriggers(object engine) => KitGet(KitConsumer(engine), "_triggers");
+// The pump's entry points take whether new occlusion is held (the consumer's _holdNewOcclusion) as an argument.
+void KitPumpOnly(object engine, object context) => KitCall(KitSuppressionPump(engine), "PumpSuppressionOnly", context, KitGet(KitConsumer(engine), "_holdNewOcclusion"));
+void KitApplyDisabledLods(object engine, object context) => KitCall(KitSuppressionPump(engine), "ApplyDisabledLods", context, KitGet(KitConsumer(engine), "_holdNewOcclusion"));
+void KitStepDisabledLodCatchup(object engine, object context) => KitCall(KitSuppressionPump(engine), "StepDisabledLodCatchup", context);
 object KitLedgerWriter(object engine) => KitGet(KitSuppression(engine), "_writer");
 
 // ---- GPU-producer parts ----------------------------------------------------------------------------------------------------------
 // The query pipeline, packet guards, optic view, actor mask and the other GPU-producer components own members the engine used to hold. KitPart resolves the owner of such a
 // member from the engine's instance fields (any visibility, base types included): the engine, then the object in "_core", then the object in the engine field of type
-// QueryPipeline, matching FieldType.Name. No match returns the engine, which owns the member before the extraction. Nothing is cached, so two DLLs can share a domain.
+// QueryPipeline, matching FieldType.Name. No match returns the engine, which owns the member in the aac2d6a layout. Nothing is cached, so two DLLs can share a domain.
 
 // The first instance field of the type whose field type is called typeName, null when there is none.
 FieldInfo KitPartField(Type type, string typeName)
@@ -465,11 +502,11 @@ object KitNearIgnore(object engine) => KitPart(engine, "NearOccluderIgnore");
 object KitNearZone(object engine) => KitPart(engine, "NearZone");
 object KitDetailPixels(object engine) => KitPart(engine, "DetailPixelSpace");
 
-// The query-slot (packet) type: Engine.QuerySlot, else the engine's private nested Slot.
+// The query-slot (packet) type: Engine.QuerySlot, else the aac2d6a engine's private nested Slot.
 Type KitQuerySlotType(Assembly assembly) =>
     assembly.GetType("FuckThisCulling.Engine.QuerySlot") ?? assembly.GetType("FuckThisCulling.Engine.VisibilityEngine+Slot", true);
 
-// The PacketGuards of an engine whose layout has them; null for the layouts that keep the guard data on the slot and the guard calls on the engine (aac2d6a).
+// The PacketGuards of an engine whose layout has them; null for the aac2d6a layout, which keeps the guard data on the slot and the guard calls on the engine.
 object KitGuardsPart(object engine)
 {
     var guards = KitGuards(engine);
@@ -532,7 +569,7 @@ void KitSnapshotCoverage(object engine, object slot)
     if (guards == null)
         KitCall(KitGuards(engine), "SnapshotCoverage", slot);
     else
-        KitCall(guards, "Snapshot", KitGet(slot, "index"), KitGet(engine, "_trace") != null);
+        KitCall(guards, "Snapshot", KitGet(slot, "index"), KitGetAny(engine, "_trace") != null);
 }
 object KitValidateCoverageResult(object engine, object slot)
 {
@@ -547,7 +584,7 @@ int KitGeneration(object engine) => (int)KitGet(KitGuards(engine), "_generation"
 void KitReadback(object engine, object slot, object request) => KitCall(KitPipeline(engine), "Read", slot, request);
 
 // Replaces EngineCore.PcFollow with lanes of a non-default per-consume budget (the production constructor, (gate, registry, perConsume)) sized to the current lanes'
-// capacity, as the former pcFollowPerConsumeOverride did; returns the new lanes. The consumer holds the lanes too (its _pcFollow) and is re-pointed. The budget is armed
+// capacity, as the former pcFollowPerConsumeOverride did; returns the new lanes. The consumer's follow-lane handler, lane classifier and decoder hold the lanes too (their _pcFollow) and are re-pointed. The budget is armed
 // by the next BeginConsume (KitCall(KitPcFollow(e), "BeginConsume")).
 object KitSetPcFollowBudget(object engine, int perConsume)
 {
@@ -555,8 +592,168 @@ object KitSetPcFollowBudget(object engine, int perConsume)
     var lanes = Activator.CreateInstance(old.GetType(), KitInstance, null, new object[] { KitGet(old, "_gate"), KitRegistry(engine), perConsume }, null);
     KitCall(lanes, "Allocate", ((bool[])KitGet(old, "_follow")).Length);
     KitSet(KitGet(engine, "_core"), "PcFollow", lanes);
-    KitSet(KitConsumer(engine), "_pcFollow", lanes);
+    KitSet(KitFollowLanes(engine), "_pcFollow", lanes);
+    KitSet(KitLaneClassifier(engine), "_pcFollow", lanes);
+    KitSet(KitDecoder(engine), "_pcFollow", lanes);
     return lanes;
+}
+
+// ---- Owner lookup ----------------------------------------------------------------------------------------------------------------
+// KitOwner resolves, by member name, the object that declares a field, property or method of the engine's non-API surface. A fixture or kit helper that reads, writes or calls such a member
+// uses KitGetAny/KitSetAny/KitCallAny (or KitOwner for the object itself), so a later move of the member to a component changes nothing here. The root's external API stays addressed on the engine.
+
+// True when the type or a base type declares an instance or static field, property or method of that name, in any visibility; staticOnly restricts it to static members.
+bool KitDeclares(Type type, string member, bool staticOnly)
+{
+    for (var t = type; t != null && t != typeof(object); t = t.BaseType)
+        foreach (var info in t.GetMember(member, KitAll))
+        {
+            bool isStatic;
+            if (info is FieldInfo field)
+                isStatic = field.IsStatic;
+            else if (info is PropertyInfo property)
+                isStatic = (property.GetGetMethod(true) ?? property.GetSetMethod(true))?.IsStatic ?? false;
+            else if (info is MethodInfo method)
+                isStatic = method.IsStatic;
+            else
+                continue;
+            if (!staticOnly || isStatic)
+                return true;
+        }
+    return false;
+}
+
+// The non-null reference-typed instance field values of the object (any visibility, base types included), each with its field.
+List<(FieldInfo field, object value)> KitOwnerFields(object owner)
+{
+    var fields = new List<(FieldInfo field, object value)>();
+    for (var t = owner.GetType(); t != null; t = t.BaseType)
+        foreach (var field in t.GetFields(KitInstance | BindingFlags.DeclaredOnly))
+        {
+            if (field.FieldType.IsValueType || field.FieldType.IsPointer)
+                continue;
+            var value = field.GetValue(owner);
+            if (value != null)
+                fields.Add((field, value));
+        }
+    return fields;
+}
+
+// The owner candidates in KitOwner's order with the field path that reaches each from the engine, deduplicated by reference: (1) the engine; (2) the object in _core, then the _core field values in
+// FuckThisCulling.Engine or FuckThisCulling.PerfectCulling; (3) the QueryPipeline-typed field value, then its field values in those namespaces; (4) every other engine field value that is a class in FuckThisCulling.Engine.
+List<(object owner, FieldInfo[] path)> KitOwnerSearch(object engine)
+{
+    var order = new List<(object owner, FieldInfo[] path)>();
+    void Add(object candidate, params FieldInfo[] route)
+    {
+        foreach (var known in order)
+            if (ReferenceEquals(known.owner, candidate))
+                return;
+        order.Add((candidate, route));
+    }
+    bool InScope(object value, bool perfectCulling)
+    {
+        var type = value.GetType();
+        return !type.IsValueType && (type.Namespace == "FuckThisCulling.Engine" || perfectCulling && type.Namespace == "FuckThisCulling.PerfectCulling");
+    }
+    var engineType = engine.GetType();
+    Add(engine);
+    var coreField = KitMember(engineType, "_core") as FieldInfo;
+    var core = coreField?.GetValue(engine);
+    if (core != null)
+    {
+        Add(core, coreField);
+        foreach (var (field, value) in KitOwnerFields(core))
+            if (InScope(value, true))
+                Add(value, coreField, field);
+    }
+    var pipelineField = KitPartField(engineType, "QueryPipeline");
+    var pipeline = pipelineField?.GetValue(engine);
+    if (pipeline != null)
+    {
+        Add(pipeline, pipelineField);
+        foreach (var (field, value) in KitOwnerFields(pipeline))
+            if (InScope(value, true))
+                Add(value, pipelineField, field);
+    }
+    foreach (var (field, value) in KitOwnerFields(engine))
+        if (value.GetType().IsClass && value.GetType().Namespace == "FuckThisCulling.Engine")
+            Add(value, field);
+    return order;
+}
+
+// The first object that declares the instance or static field, property or method named member (any visibility, base types included), searched in KitOwnerSearch's order: the engine itself first,
+// so the aac2d6a layout (everything on the engine) resolves to the engine. Throws MissingMemberException naming the member and the searched types when nothing declares it.
+object KitOwner(object engine, string member)
+{
+    if (engine == null)
+        throw new ArgumentNullException("engine");
+    var engineType = engine.GetType();
+    if (KitDeclares(engineType, member, false))
+        return engine;
+    var key = (engineType, member);
+    if (KitOwnerPaths.TryGetValue(key, out var route))
+    {
+        object cached = engine;
+        foreach (var field in route)
+            cached = cached == null ? null : field.GetValue(cached);
+        if (cached != null && KitDeclares(cached.GetType(), member, false))
+            return cached;
+    }
+    var order = KitOwnerSearch(engine);
+    foreach (var candidate in order)
+        if (KitDeclares(candidate.owner.GetType(), member, false))
+        {
+            KitOwnerPaths[key] = candidate.path;
+            return candidate.owner;
+        }
+    throw new MissingMemberException("Kit: no object declares '" + member + "'; searched " + string.Join(", ", order.Select(c => c.owner.GetType().FullName).ToArray()));
+}
+
+object KitGetAny(object engine, string member) => KitGet(KitOwner(engine, member), member);
+
+void KitSetAny(object engine, string member, object value) => KitSet(KitOwner(engine, member), member, value);
+
+object KitCallAny(object engine, string method, params object[] args) => KitCall(KitOwner(engine, method), method, args);
+
+// FuckThisCulling.Engine.VisibilityEngine when it declares the static member, else the first FuckThisCulling.Engine.<typeName> of typeNames that does (CensusConfigSha256 and CensusPolicy: "CullingCensus").
+Type KitStaticOwner(Assembly assembly, string member, params string[] typeNames)
+{
+    var engineType = assembly.GetType("FuckThisCulling.Engine.VisibilityEngine", true);
+    if (KitDeclares(engineType, member, true))
+        return engineType;
+    var searched = new List<string> { engineType.FullName };
+    foreach (var name in typeNames ?? new string[0])
+    {
+        var type = assembly.GetType("FuckThisCulling.Engine." + name);
+        if (type == null)
+            continue;
+        if (KitDeclares(type, member, true))
+            return type;
+        searched.Add(type.FullName);
+    }
+    throw new MissingMemberException("Kit: no type declares the static '" + member + "'; searched " + string.Join(", ", searched.ToArray()));
+}
+
+// The method of that name on the owner or the nearest base type that declares it (any visibility).
+MethodInfo KitOwnerMethod(object owner, string name)
+{
+    var type = owner.GetType();
+    for (var t = type; t != null; t = t.BaseType)
+    {
+        var method = t.GetMethod(name, KitAll);
+        if (method != null)
+            return method;
+    }
+    throw new MissingMethodException(type.FullName, name);
+}
+
+// An expression reading the field or property from the object KitOwner resolves for it, for compiled readers and seams (the owner is captured as a constant, so it follows the member when it moves).
+System.Linq.Expressions.Expression KitOwnerAccess(object engine, string member)
+{
+    var owner = KitOwner(engine, member);
+    var info = KitMember(owner.GetType(), member) ?? throw new MissingMemberException(owner.GetType().FullName, member);
+    return System.Linq.Expressions.Expression.MakeMemberAccess(KitApiIsStatic(info) ? null : System.Linq.Expressions.Expression.Constant(owner, info.DeclaringType), info);
 }
 
 // ---- Held mask ------------------------------------------------------------------------------------------------------------------
@@ -589,109 +786,10 @@ bool KitColdWake(object engine, int slot) => (bool)KitGet(KitLaneRecord(engine, 
 object KitColdNode(object engine, int slot) => KitGet(KitLaneRecord(engine, slot), "node");
 object KitColdSchedule(object engine) => KitGet(KitAuditLanes(engine), "_schedule");
 
-// The SlotLifecycle.EngineSeams the engine constructor builds, over this engine's own state: the preparation flag, "preparing or mode D" (D = 3, the persisted metric value),
-// the gameplay camera's culling mask (the pipeline's _mask) and the subtree walk (Walk(root, false)). Compiled once, so a lifecycle call pays no reflection.
-object KitSeams(object engine)
-{
-    var engineType = engine.GetType();
-    var self = System.Linq.Expressions.Expression.Constant(engine, engineType);
-    System.Linq.Expressions.Expression Member(string name) =>
-        System.Linq.Expressions.Expression.MakeMemberAccess(self, KitMember(engineType, name) ?? throw new MissingMemberException(engineType.FullName, name));
-    // The pipeline is built after the core (it takes the core's components), so the camera mask is read through the engine's _pipeline field at call time; a layout without
-    // a pipeline keeps _mask on the engine.
-    var pipelineField = KitMember(engineType, "_pipeline") as FieldInfo;
-    System.Linq.Expressions.Expression maskOwner = pipelineField == null ? self : System.Linq.Expressions.Expression.Field(self, pipelineField);
-    var hostField = (FieldInfo)KitMember(engineType, "_host") ?? throw new MissingFieldException(engineType.FullName, "_host");
-    var mode = System.Linq.Expressions.Expression.Convert(System.Linq.Expressions.Expression.Property(Member("_host"), hostField.FieldType.GetProperty("Mode") ?? throw new MissingMemberException(hostField.FieldType.FullName, "Mode")), typeof(int));
-    var preparing = System.Linq.Expressions.Expression.Lambda<Func<bool>>(Member("_preparing")).Compile();
-    var coverageActive = System.Linq.Expressions.Expression.Lambda<Func<bool>>(System.Linq.Expressions.Expression.OrElse(Member("_preparing"), System.Linq.Expressions.Expression.Equal(mode, System.Linq.Expressions.Expression.Constant(3)))).Compile();
-    var cameraMask = System.Linq.Expressions.Expression.Lambda<Func<int>>(System.Linq.Expressions.Expression.MakeMemberAccess(maskOwner, KitMember(maskOwner.Type, "_mask") ?? throw new MissingMemberException(maskOwner.Type.FullName, "_mask"))).Compile();
-    var root = System.Linq.Expressions.Expression.Parameter(typeof(Transform), "root");
-    var walk = System.Linq.Expressions.Expression.Lambda<Action<Transform>>(System.Linq.Expressions.Expression.Call(self, engineType.GetMethod("Walk", KitInstance) ?? throw new MissingMethodException(engineType.FullName, "Walk"), root, System.Linq.Expressions.Expression.Constant(false)), root).Compile();
-    var seamsType = engineType.Assembly.GetType("FuckThisCulling.Engine.SlotLifecycle+EngineSeams", true);
-    return Activator.CreateInstance(seamsType, KitInstance, null, new object[] { preparing, coverageActive, cameraMask, walk }, null);
-}
-
-// Builds an EngineCore through its production constructor (settings, gate, disableLods, the engine's RestoreAll, KitSeams) and stores it in the
-// engine's _core field, as the engine constructor does (the ledger writer goes straight to the core's RendererSuppression, KitLedgerWriter; the gate-hold writer to the
-// GateHoldTracker). The gate is the engine's _pc (null when unset) and disableLods is the settings' DisableHiddenLodGroups value (false without settings), the values the
-// engine constructor passes. The delegates bind the engine's own state and private methods, as production passes them. The engine's current _deltaCache (null when none) is attached
-// to the new components, as PrepareRuntime does, and the new core's PacketGuards are bound to a KitGuardRing ring, as the ring creation does. An engine without a query pipeline also gets one (KitAttachPipeline) over the new core. Fixtures that replaced the core by hand use this instead of Activator.CreateInstance(EngineCore, settings).
-object KitAttachCore(object engine, Assembly assembly, object settings)
-{
-    var coreType = assembly.GetType("FuckThisCulling.Engine.EngineCore", true);
-    var constructor = coreType.GetConstructors(KitInstance).Single();
-    var engineType = engine.GetType();
-    var restoreAll = (Action)Delegate.CreateDelegate(typeof(Action), engine, engineType.GetMethod("RestoreAll", KitInstance) ?? throw new MissingMethodException(engineType.FullName, "RestoreAll"));
-    var core = constructor.Invoke(new object[] { settings, KitGet(engine, "_pc"), settings != null && (bool)KitGet(settings, "DisableHiddenLodGroups.Value"), restoreAll, KitSeams(engine) });
-    KitSet(engine, "_core", core);
-    var guards = KitGuardsPart(engine);
-    if (guards != null)
-        KitCall(guards, "Bind", KitGuardRing);
-    KitAttachDeltaCache(engine, KitGet(engine, "_deltaCache"));
-    // The pipeline and the optic take the new core's components at construction, so they are built here, after _core is set. An engine that already has a pipeline (a fixture
-    // re-attaching a core) keeps it; a layout without a _pipeline field (aac2d6a) builds nothing. The host is the engine's _host (null for a bare shell).
-    if (KitMember(engineType, "_pipeline") is FieldInfo pipelineField && pipelineField.GetValue(engine) == null)
-        KitAttachPipeline(engine, assembly, settings, KitGet(engine, "_host"));
-    return core;
-}
-
-// Builds the GPU producer through its production constructors and stores it as the engine constructor does: the dispatch bindings (DecalPolicy, NearOccluderIgnore, NearZone, ActorMask,
-// DetailPixelSpace, owned by the pipeline), the OpticView in the engine's _optic field and the QueryPipeline in its _pipeline field. The decal invalidation is the engine's RetireForDecalPolicy,
-// the detail pixel space reads the engine's current _camera and the actor mask gets no shader resolver (null fails open: IgnoreActors has no effect). OpticView.RootSeams and
-// QueryPipeline.RootSeams are bound to this engine's own state (the _camera field, disposed/invalid, Frozen, the diagnostic channel, RestoreAll, Fail, Reject, RecordCallback, the metrics, the
-// registry counts, CensusQueryMatrix); the delegates are compiled once, so a call pays no reflection. The optic's two recording seams reach the pipeline through the engine's _pipeline field,
-// as the engine constructor's lambdas do. The pipeline gets no compute shader (the CPU fixtures never record). The core's components are captured at construction: a fixture that replaces the
-// core with KitAttachCore calls this again. The aac2d6a layout has none of these types and keeps the members on the engine, so nothing is built there.
-void KitAttachPipeline(object engine, Assembly assembly, object settings, object host)
-{
-    var pipelineType = assembly.GetType("FuckThisCulling.Engine.QueryPipeline");
-    if (pipelineType == null)
-        return;
-    var opticType = assembly.GetType("FuckThisCulling.Engine.OpticView", true);
-    var engineType = engine.GetType();
-    var self = System.Linq.Expressions.Expression.Constant(engine, engineType);
-    System.Linq.Expressions.Expression Member(string name) =>
-        System.Linq.Expressions.Expression.MakeMemberAccess(self, KitMember(engineType, name) ?? throw new MissingMemberException(engineType.FullName, name));
-    Func<T> Compile<T>(System.Linq.Expressions.Expression body) => System.Linq.Expressions.Expression.Lambda<Func<T>>(body).Compile();
-    Delegate Bound(Type delegateType, string method) =>
-        Delegate.CreateDelegate(delegateType, engine, engineType.GetMethod(method, KitInstance) ?? throw new MissingMethodException(engineType.FullName, method));
-    object Build(Type type, params object[] arguments) => Activator.CreateInstance(type, KitInstance, null, arguments, null);
-    object BuildEngine(string typeName, params object[] arguments) => Build(assembly.GetType("FuckThisCulling.Engine." + typeName, true), arguments);
-    var pipelineField = KitMember(engineType, "_pipeline") as FieldInfo ?? throw new MissingFieldException(engineType.FullName, "_pipeline");
-    var camera = Compile<Camera>(Member("_camera"));
-    var diagnosticAvailable = Compile<bool>(Member("DiagnosticAvailable"));
-    var cb = System.Linq.Expressions.Expression.Parameter(typeof(UnityEngine.Rendering.CommandBuffer), "cb");
-    var kernel = System.Linq.Expressions.Expression.Parameter(typeof(int), "kernel");
-    var pipelineAtCall = System.Linq.Expressions.Expression.Field(self, pipelineField);
-    var flushHeldMask = System.Linq.Expressions.Expression.Lambda<Action<UnityEngine.Rendering.CommandBuffer>>(System.Linq.Expressions.Expression.Call(pipelineAtCall,
-        pipelineType.GetMethod("FlushHeldMask", KitInstance) ?? throw new MissingMethodException(pipelineType.FullName, "FlushHeldMask"), cb), cb).Compile();
-    var bindBoxAxes = System.Linq.Expressions.Expression.Lambda<Action<UnityEngine.Rendering.CommandBuffer, int>>(System.Linq.Expressions.Expression.Call(pipelineAtCall,
-        pipelineType.GetMethod("BindBoxAxes", KitInstance) ?? throw new MissingMethodException(pipelineType.FullName, "BindBoxAxes"), cb, kernel), cb, kernel).Compile();
-    var decal = BuildEngine("DecalPolicy", settings, host, Bound(typeof(Action), "RetireForDecalPolicy"));
-    var nearIgnore = BuildEngine("NearOccluderIgnore", settings, host);
-    var nearZone = BuildEngine("NearZone", settings, host);
-    var actorMask = BuildEngine("ActorMask", settings, host, null);
-    var detailPixels = BuildEngine("DetailPixelSpace", camera);
-    var opticSeamsType = opticType.GetNestedType("RootSeams", KitNested) ?? throw new MissingMemberException(opticType.FullName, "RootSeams");
-    var opticSeams = Build(opticSeamsType, camera, Compile<bool>(System.Linq.Expressions.Expression.OrElse(Member("_disposed"), Member("_invalid"))), Compile<bool>(Member("Frozen")),
-        diagnosticAvailable, Bound(typeof(Action<string>), "ReportDiagnostic"), flushHeldMask, bindBoxAxes);
-    var optic = Build(opticType, settings, host, KitBoxes(engine), KitScheduler(engine), KitHeldMask(engine), KitBehind(engine), decal, nearZone, nearIgnore, opticSeams);
-    KitSet(engine, "_optic", optic);
-    var metrics = engineType.GetProperty("Metrics", KitInstance) ?? throw new MissingMemberException(engineType.FullName, "Metrics");
-    var registryType = (KitMember(engineType, "Registry") as PropertyInfo ?? throw new MissingMemberException(engineType.FullName, "Registry")).PropertyType;
-    var registryCapacity = Compile<int>(System.Linq.Expressions.Expression.MakeMemberAccess(Member("Registry"), KitMember(registryType, "Capacity") ?? throw new MissingMemberException(registryType.FullName, "Capacity")));
-    var pipelineSeamsType = pipelineType.GetNestedType("RootSeams", KitNested) ?? throw new MissingMemberException(pipelineType.FullName, "RootSeams");
-    var pipelineSeams = Build(pipelineSeamsType, camera, Delegate.CreateDelegate(typeof(Func<>).MakeGenericType(metrics.PropertyType), engine, metrics.GetGetMethod(true)),
-        Compile<bool>(System.Linq.Expressions.Expression.OrElse(Member("_disposed"), Member("Frozen"))), Bound(typeof(Action<string>), "Reject"), Bound(typeof(Action), "RestoreAll"),
-        Bound(typeof(Action<Exception>), "Fail"), Bound(typeof(Action<double>), "RecordCallback"), diagnosticAvailable, Bound(typeof(Action<string>), "ReportOwnedDiagnostic"),
-        Compile<bool>(Member("TraceActive")), Compile<int>(Member("Count")), registryCapacity,
-        Compile<bool>(System.Linq.Expressions.Expression.Equal(System.Linq.Expressions.Expression.Convert(System.Linq.Expressions.Expression.Property(Member("_host"),
-            ((FieldInfo)KitMember(engineType, "_host")).FieldType.GetProperty("Mode") ?? throw new MissingMemberException(engineType.FullName, "_host.Mode")), typeof(int)), System.Linq.Expressions.Expression.Constant(3))),
-        Bound(typeof(Func<,,>).MakeGenericType(KitQuerySlotType(assembly), typeof(Matrix4x4), typeof(Matrix4x4)), "CensusQueryMatrix"));
-    KitSet(engine, "_pipeline", Build(pipelineType, settings, KitBoxes(engine), KitHeldMask(engine), KitBehind(engine), KitGuardsPart(engine), actorMask, decal, nearIgnore, nearZone,
-        detailPixels, optic, null, pipelineSeams));
-}
+// RetainedConsumeEntry.Stale (the engine root in the aac2d6a layout, which has no entry). ResultConsumer and RestoreTriggers declare a Stale of another shape ahead of the entry in KitOwner's
+// order, so the stale check of a packet against a camera is addressed on the entry itself.
+string KitStale(object engine, object slot, object camera) =>
+    (string)KitCall(KitMember(engine.GetType(), "_consume") is FieldInfo field ? field.GetValue(engine) : engine, "Stale", slot, camera);
 
 // Binds a delta cache (null clears) to every component that reads it: the Suppression's ownership mirror, the scheduler, the admission policy, the consumer and the lifecycle.
 void KitAttachDeltaCache(object engine, object cache)
@@ -740,7 +838,7 @@ int KitSlotOf(object engine, MeshRenderer renderer)
 
 int KitAddCandidate(object engine, MeshRenderer renderer)
 {
-    KitCall(engine, "AddCandidate", renderer, renderer.GetComponent<MeshFilter>(), renderer.sharedMaterials);
+    KitCallAny(engine, "AddCandidate", renderer, renderer.GetComponent<MeshFilter>(), renderer.sharedMaterials);
     int slot = KitSlotOf(engine, renderer);
     if (slot < 0)
         throw new InvalidOperationException("Kit: AddCandidate did not register '" + renderer.name + "'");
@@ -843,7 +941,7 @@ object KitConsumeContext(object engine, bool debug)
 object KitSampleOf(object engine)
 {
     var retained = KitGet(engine, "_retained");
-    return retained == null ? Activator.CreateInstance(engine.GetType().Assembly.GetType("FuckThisCulling.Engine.RetainedSample", true)) : KitCall(engine, "SampleOf", retained);
+    return retained == null ? Activator.CreateInstance(engine.GetType().Assembly.GetType("FuckThisCulling.Engine.RetainedSample", true)) : KitCallAny(engine, "SampleOf", retained);
 }
 
 void KitConsume(object engine, uint[] data, bool debug) => KitCall(KitConsumer(engine), "ConsumeData", data, KitSampleOf(engine), KitConsumeContext(engine, debug), null);
@@ -875,12 +973,13 @@ void KitPump(object engine, bool debug) => KitCall(KitConsumer(engine), "PumpSup
     var context = System.Linq.Expressions.Expression.Variable(contextType, "context");
     var contextConstructor = contextType.GetConstructors(KitInstance).Single();
     var makeContext = System.Linq.Expressions.Expression.Assign(context, System.Linq.Expressions.Expression.New(contextConstructor, debug, PartMember(KitOptic(engine), "_opticLive"), Member("Frozen"), Member("_disposed"), Member("_invalid"), mode, PartMember(KitGuards(engine), "_generation")));
-    var sampleMethod = engineType.GetMethod("SampleOf", KitInstance) ?? throw new MissingMethodException(engineType.FullName, "SampleOf");
+    var sampleOwner = KitOwner(engine, "SampleOf");
+    var sampleMethod = KitOwnerMethod(sampleOwner, "SampleOf");
     var retained = Member("_retained");
     var makeSample = System.Linq.Expressions.Expression.Assign(sample, System.Linq.Expressions.Expression.Condition(
         System.Linq.Expressions.Expression.Equal(retained, System.Linq.Expressions.Expression.Constant(null, retained.Type)),
         System.Linq.Expressions.Expression.Default(sampleType),
-        System.Linq.Expressions.Expression.Call(System.Linq.Expressions.Expression.Constant(engine, engineType), sampleMethod, retained)));
+        System.Linq.Expressions.Expression.Call(System.Linq.Expressions.Expression.Constant(sampleOwner, sampleOwner.GetType()), sampleMethod, retained)));
     var consumeMethod = consumerType.GetMethod("ConsumeData", KitInstance) ?? throw new MissingMethodException(consumerType.FullName, "ConsumeData");
     var pumpMethod = consumerType.GetMethod("PumpSuppression", KitInstance) ?? throw new MissingMethodException(consumerType.FullName, "PumpSuppression");
     var self = System.Linq.Expressions.Expression.Constant(consumer, consumerType);
@@ -893,9 +992,9 @@ void KitPump(object engine, bool debug) => KitCall(KitConsumer(engine), "PumpSup
 }
 
 // ---- Perfect Culling gate hold observer ------------------------------------------------------------------------------------------
-// The GateHoldTracker (EngineCore.GateHoldTracker) is the gate's IPcGateHoldObserver; the engine no longer implements it. A snippet cannot declare another
-// observer type. KitEngine binds the tracker as production does (PcGeometryGate.BindHoldObserver(tracker, host.Report), KitBindGateObserver), which also replaces the
-// gate's retained-log sink with the host's Report; KitUnbindGateObserver is the engine Dispose step (the gate keeps a newer binding).
+// The GateHoldTracker (EngineCore.GateHoldTracker) is the gate's IPcGateHoldObserver. A snippet cannot declare another observer type. The engine constructor binds the tracker
+// (PcGeometryGate.BindHoldObserver(tracker, host.Report)), which also replaces the gate's retained-log sink with the host's Report; KitBindGateObserver rebinds it after KitUnbindGateObserver,
+// which is the engine Dispose step (the gate keeps a newer binding).
 
 object KitGateTracker(object engine) => KitGet(engine, "_core.GateHoldTracker");
 object KitGateObserver(object engine) => KitGateTracker(engine);
@@ -930,13 +1029,13 @@ void KitConsumePacket(object engine, object packet)
 {
     KitSet(engine, "_retained", packet);
     KitNewFrame(engine);
-    KitCall(engine, "ConsumeRetained", "");
+    KitCallAny(engine, "ConsumeRetained", "");
 }
 
 // ---- Settings owner entries (measurement snippets) -------------------------------------------------------------------------------
 // A settings owner is a PluginSettings (get-only ConfigEntry<T> properties) or, for the aac2d6a baseline DLL, the Plugin (ConfigEntry<T>
-// fields). These helpers hide the difference so one snippet runs against both DLLs. Entry names are the owner's member names, so the five
-// settings renamed by WP1.1 differ per layout (_hiZSetting/EnableHiZCulling, _debugSetting/KeepAllResearchGeometryVisible,
+// fields). These helpers hide the difference so one snippet runs against both DLLs. Entry names are the owner's member names, so the five settings the aac2d6a Plugin names differently are
+// addressed by either name (_hiZSetting/EnableHiZCulling, _debugSetting/KeepAllResearchGeometryVisible,
 // _overlaySetting/Overlay, _overlayCorner/OverlayCorner, _overlayScale/OverlayScale).
 bool KitIsConfigEntry(Type type) => type.IsGenericType && type.GetGenericTypeDefinition().FullName == "BepInEx.Configuration.ConfigEntry`1";
 
@@ -972,15 +1071,14 @@ object KitSettingEntry(object owner, params string[] names) =>
 
 // ---- Plugin API (measurement snippets) -------------------------------------------------------------------------------------------
 // KitPluginApi(assembly) resolves the plugin entry points tests/measurement uses (Awake check, mode switch, engine/gate access, runtime
-// measurement start/sample/stop, settings owner) once per assembly. It probes the post-WP1.2 owners first, then the WP1.1 / aac2d6a
-// ones (WP1.1 keeps Mode/_engine/_gate/Start/Stop on Plugin and adds Plugin.Settings; aac2d6a has no Plugin.Settings and binds the entries as
+// measurement start/sample/stop, settings owner) once per assembly. It probes the current owners first, then the aac2d6a ones (aac2d6a has no Plugin.Settings and binds the entries as
 // Plugin fields):
 //   mode/engine/gate  HiZController.Mode/SetMode/Engine/Gate on the controller the plugin holds (field _controller), else Plugin.Mode/SetMode/_engine/_gate
 //   measurement       static RuntimeMeasurement.Active/Start/Sample/Stop (namespaces FuckThisCulling[.Raid|.Diagnostics]), else static
 //                     Plugin.ActiveRuntimeMeasurement/StartRuntimeMeasurement/SampleRuntimeMeasurement/StopRuntimeMeasurement
 // A name found in neither layout throws a MissingMemberException that lists both candidates. Read entries with KitApiGet<T>(api, key):
 //   pluginType, engineType, measurementType (Type), layout (string, "<mode owner>/<measurement owner>" for diagnostics)
-//   awakeFinished  Func<object,bool>                 plugin -> the controller (_controller; the plugin itself before WP1.2) and _benchmark exist
+//   awakeFinished  Func<object,bool>                 plugin -> the controller (_controller; the plugin itself at aac2d6a) and _benchmark exist
 //   benchmark      Func<object,object>               plugin -> the Benchmark instance (_benchmark on the plugin or controller)
 //   settings       Func<object,object>               plugin -> the settings owner: Plugin.Settings (PluginSettings) when the assembly has one,
 //                                                    else the plugin itself (aac2d6a: ConfigEntry<T> fields on Plugin); see KitSettingEntries
@@ -993,12 +1091,12 @@ object KitSettingEntry(object owner, params string[] names) =>
 //   sampleMeasurement Func<int,int,object,double,int>    (frame, mode, engine, captureSeconds) -> row, compiled
 //   stopMeasurement   Func<object,string>            (plugin) -> stops the active session, returns its report
 //   stopSession       Func<object,object,string>     (session, plugin) -> stops one retained session
-// The host argument of Start/Stop is the HiZController from WP1.2 on and the plugin before it; callers always pass the plugin.
+// The host argument of Start/Stop is the HiZController (the plugin at aac2d6a); callers always pass the plugin.
 T KitApiGet<T>(object api, string key) => (T)((Dictionary<string, object>)api)[key];
 
 Type KitApiType(Assembly assembly, string simpleName)
 {
-    foreach (var ns in new[] { "FuckThisCulling", "FuckThisCulling.Raid", "FuckThisCulling.Diagnostics" })
+    foreach (var ns in new[] { "FuckThisCulling", "FuckThisCulling.Diagnostics" })
     {
         var type = assembly.GetType(ns + "." + simpleName, false);
         if (type != null)
@@ -1087,7 +1185,7 @@ object KitPluginApi(Assembly assembly)
     var modeMember = KitApiMember(ownerType, "Mode");
     var engineMember = KitApiMember(ownerType, "Engine", "_engine");
     var gateMember = KitApiMember(ownerType, "Gate", "_gate");
-    // The settings owner: Plugin.Settings (a PluginSettings) from WP1.1 on, else the plugin itself (aac2d6a keeps its ConfigEntry<T> fields there).
+    // The settings owner: Plugin.Settings (a PluginSettings) when the assembly has one, else the plugin itself (aac2d6a keeps its ConfigEntry<T> fields there).
     var settingsMember = assembly.GetType("FuckThisCulling.PluginSettings", false) == null ? null : KitApiMember(pluginType, "Settings");
     Func<object, object> settingsOf = plugin =>
     {
@@ -1133,7 +1231,7 @@ object KitPluginApi(Assembly assembly)
                 return KitRead(holderObject, "_benchmark");
         throw new MissingMemberException(pluginType.FullName, "_benchmark (on " + pluginType.Name + " or " + ownerType.Name + ")");
     };
-    // Start/Stop take the host the layout wants: the plugin in aac2d6a, the controller afterwards.
+    // Start/Stop take the host the layout wants: the plugin in aac2d6a, the controller in the current layout.
     Func<Type, object, object> hostFor = (parameterType, plugin) =>
     {
         if (plugin == null || parameterType.IsInstanceOfType(plugin))
@@ -1156,7 +1254,7 @@ object KitPluginApi(Assembly assembly)
         var parameters = stopMethod.GetParameters();
         return (string)KitApiInvoke(stopMethod, null, parameters.Length == 0 ? new object[0] : new[] { hostFor(parameters[0].ParameterType, plugin) });
     };
-    // RuntimeMetrics.Stop takes (PluginSettings, HiZController) from WP1.1 on, (Plugin) at aac2d6a; each parameter is filled by type.
+    // RuntimeMetrics.Stop takes (PluginSettings, HiZController) in the current layout, (Plugin) at aac2d6a; each parameter is filled by type.
     Func<object, object, string> stopSession = (session, plugin) =>
     {
         var parameters = sessionStop.GetParameters();

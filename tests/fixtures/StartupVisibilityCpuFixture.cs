@@ -16,13 +16,13 @@ object Gate()
 {
     var gate=Activator.CreateInstance(gt,true);gates.Add(gate);
     var snapshot=KitNew(gate,"Snapshot");
-    KitSet(snapshot,"WorkerDisabled",KitStatic(worker,"disableWorkThread"));KitSet(snapshot,"SwitchersAllowed",KitStatic(switcher,"AllowRuntimeUpdate"));KitSet(gate,"_snapshot",snapshot);return gate;
+    KitSet(snapshot,"_workerDisabled",KitStatic(worker,"disableWorkThread"));KitSet(snapshot,"_switchersAllowed",KitStatic(switcher,"AllowRuntimeUpdate"));KitSet(gate,"_snapshot",snapshot);return gate;
 }
 void SaveHidden(object gate,MeshRenderer r,bool enabled,bool forced)
 {
     r.enabled=enabled;r.forceRenderingOff=forced;
     var saved=KitNew(gate,"Flags");KitSet(saved,"Enabled",enabled);KitSet(saved,"Forced",forced);
-    ((System.Collections.IDictionary)KitGet(KitGet(gate,"_snapshot"),"Renderers")).Add(r,saved);
+    ((System.Collections.IDictionary)KitGet(KitGet(gate,"_snapshot"),"_renderers")).Add(r,saved);
     ((HashSet<Renderer>)KitGet(gate,"_startupHidden")).Add(r);
 }
 object Engine(object gate,bool shadows)
@@ -30,8 +30,8 @@ object Engine(object gate,bool shadows)
     // Entries not overridden take their real defaults; this fixture formerly bound only KeepShadows, so keep hidden LOD groups off.
     var settings=KitSettings(a,("KeepShadows",shadows),("DisableHiddenLodGroups",false));
     var engine=KitEngine(a,3,settings,KitHost(a,null,0),gate);engines.Add(engine);
-    // The kit initializes the full registry; restore the minimal uninitialized state this fixture always ran with.
-    KitSet(KitPipeline(engine),"_slots",null);KitSet(KitPipeline(engine),"_mask",0);KitSetGeneration(engine,0);KitSet(engine,"_core.Registry._open",false);return engine;
+    // The kit initializes the full registry; restore the minimal state this fixture always ran with.
+    KitSet(KitPipeline(engine),"_slots",null);KitSet(KitPipeline(engine),"_mask",0);KitSetGeneration(engine,0);KitSet(KitRegistry(engine),"_open",false);return engine;
 }
 int Entry(object engine,MeshRenderer r,bool valid=true)
 {
@@ -52,14 +52,14 @@ try
         Check(!(bool)KitCall(gate,"HasStartupHidden",r)&&!(bool)KitCall(gate,"ClaimStartupHidden",r),"claim is unique and pending set drained");
         if(preserve&&!shadowOff)Check(r.enabled&&!r.forceRenderingOff&&r.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly,"shadow preservation safely replaces native hide");
         else Check(r.enabled==enabled&&r.forceRenderingOff==forced&&r.shadowCastingMode==shadow,"native colour-hidden flags retained without shadows");
-        long writes=KitStat(engine,"StateWrites");KitSeedStartup(engine,0);
-        Check(KitStat(engine,"StateWrites")==writes&&KitOwnedCount(engine)==1,"duplicate seed causes no writes/count changes");
+        long writes=KitStat(KitOwner(engine,"StateWrites"),"StateWrites");KitSeedStartup(engine,0);
+        Check(KitStat(KitOwner(engine,"StateWrites"),"StateWrites")==writes&&KitOwnedCount(engine)==1,"duplicate seed causes no writes/count changes");
         KitCall(gate,"RestoreUnclaimedStartupVisibility");
         Check(KitOwned(engine,0),"unclaimed cleanup leaves claimed ownership intact");
         KitRestore(engine,0);
         Check(r.enabled&&!r.forceRenderingOff&&r.shadowCastingMode==shadow,"HiZ reveal restores visible baseline and shadow mode");
         Check(!KitOwned(engine,0)&&KitOwnedCount(engine)==0&&KitSuppressed(engine)[0]==0,"reveal releases ownership/counts");
-        writes=KitStat(engine,"StateWrites");KitRestore(engine,0);Check(KitStat(engine,"StateWrites")==writes,"duplicate restore is a no-op");
+        writes=KitStat(KitOwner(engine,"StateWrites"),"StateWrites");KitRestore(engine,0);Check(KitStat(KitOwner(engine,"StateWrites"),"StateWrites")==writes,"duplicate restore is a no-op");
         KitCall(gate,"Restore");Check(r.enabled==enabled&&r.forceRenderingOff==forced&&r.shadowCastingMode==shadow,"mode A restores exact saved native flags");
     }
     {
@@ -72,8 +72,8 @@ try
     }
     {
         var gate=Gate();var r=Cube("HiZ external startup owner");SaveHidden(gate,r,false,true);var engine=Engine(gate,false);Entry(engine,r);KitSeedStartup(engine,0);
-        r.enabled=true;r.forceRenderingOff=false;long writes=KitStat(engine,"StateWrites");KitRestore(engine,0);
-        Check(KitStat(engine,"StateWrites")==writes,"externally changed native flags are relinquished without writes");KitCall(gate,"Restore");
+        r.enabled=true;r.forceRenderingOff=false;long writes=KitStat(KitOwner(engine,"StateWrites"),"StateWrites");KitRestore(engine,0);
+        Check(KitStat(KitOwner(engine,"StateWrites"),"StateWrites")==writes,"externally changed native flags are relinquished without writes");KitCall(gate,"Restore");
     }
     {
         var gate=Gate();var r=Cube("HiZ unclaimed pending restore");SaveHidden(gate,r,false,true);KitCall(gate,"Restore");

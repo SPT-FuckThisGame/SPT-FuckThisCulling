@@ -5,7 +5,7 @@ namespace FuckThisCulling.Engine;
 
 /// <summary>
 /// The tracked state of one LODGroup considered for hidden-LOD disabling. A passive record: the controller and the shadow policy link it by reference
-/// (<see cref="shadowMembers"/> back to <see cref="ShadowLodState.lodGroup"/>), so the fields are <c>internal</c>. Only <see cref="DisabledLodController"/> writes them.
+/// (<see cref="shadowMembers"/> back to <see cref="ShadowLodState.lodGroup"/>), so the fields are <c>internal</c>. Only <see cref="DisabledLodController"/>, <see cref="LodGroupResolver"/> and <see cref="LodGroupSwitch"/> write them.
 /// </summary>
 internal sealed class DisabledLodGroup
 {

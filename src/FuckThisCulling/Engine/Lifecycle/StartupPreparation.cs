@@ -296,10 +296,9 @@ internal sealed class StartupPreparation
     internal IEnumerator RevalidateOwners()
     {
         _ownerGeneration = _hooks.MutationGeneration;
-        var changed = new List<Component>(_hooks.ChangedOwners);
-        var dirty = new HashSet<MeshRenderer>(_hooks.ChangedRenderers);
-        _hooks.ChangedOwners.Clear();
-        _hooks.ChangedRenderers.Clear();
+        var changed = new List<Component>();
+        var dirty = new List<MeshRenderer>();
+        _hooks.DrainChanged(changed, dirty);
         foreach (var owner in changed)
         {
             if (PcGeometryGate.SceneObject(owner) && !_hooks.Retiring(owner) && !CoverageLifecycle.PlayerOwner(owner))
@@ -321,7 +320,7 @@ internal sealed class StartupPreparation
             {
                 e.RefreshOwners();
                 e.RefreshGeometry();
-                _hooks.RevalidatedEntries++;
+                _hooks.NoteRevalidated();
             }
             yield return null;
         }

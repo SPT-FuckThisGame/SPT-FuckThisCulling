@@ -119,14 +119,12 @@ foreach(var size in new[]{new Vector2Int(800,450),new Vector2Int(1280,720),new V
     var rect=(Rect)placement.Invoke(null,new object[]{size.x,size.y,scale,c,390});
     Check(rect.xMin>=11.9f&&rect.yMin>=11.9f&&rect.xMax<=size.x-11.9f&&rect.yMax<=size.y-11.9f,"all panel corners/scales fit "+size+" "+c+" "+scale);
 }
-var engineType=a.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
-var engine=KitEmpty(engineType);
-// The uninitialized engine has no composition root; the eligible counts live in the registry of an EngineCore built through its constructor (KitAttachCore).
-KitAttachCore(engine,a,null);
+// The eligible counts live in the registry of the engine's EngineCore; the kit builds the engine through its production constructor.
+var engine=KitEngine(a,4,KitSettings(a),KitHost(a,null,0),null);
 KitSet(KitRegistry(engine),"_eligible",new int[]{20,30,10});
 // No engine method produces a bare suppressed count, so seed the ledger through the private writer inside RendererSuppression.
 {var ledgerWriter=KitLedgerWriter(engine);int[] seedSuppressed={10,20,5};for(int kind=0;kind<seedSuppressed.Length;kind++)for(int n=0;n<seedSuppressed[kind];n++)KitCall(ledgerWriter,"IncrementSuppressed",kind);}
-KitSet(engine,"OverlayPrepareMs",1.25);KitSet(engine,"OverlayConsumeMs",2.5);KitSet(engine,"OverlayOtherMs",3.0);KitSet(engine,"OverlayCallbackMs",.75);
+KitSetAny(engine,"OverlayPrepareMs",1.25);KitSetAny(engine,"OverlayConsumeMs",2.5);KitSetAny(engine,"OverlayOtherMs",3.0);KitSetAny(engine,"OverlayCallbackMs",.75);
 {var suppression=KitSuppression(engine);KitSet(suppression,"_stateWrites",100L);KitSet(suppression,"_hideTransitions",80L);KitSet(suppression,"_restoreTransitions",10L);}
 var metrics=KitCall(engine,"OverlayMetrics");
 Check(Near(Value(metrics,"Prepare")+Value(metrics,"Consume")+Value(metrics,"Callback"),7.5),"measured CPU includes other-camera restores");

@@ -11,7 +11,7 @@ internal sealed class ShadowLodState
     /// <summary>The renderer this state suppresses; null once a sibling proxy was retired.</summary>
     internal Renderer renderer;
 
-    /// <summary>The disabled-LOD group this renderer is a shadow member of, if any. Written only by <see cref="DisabledLodController"/>.</summary>
+    /// <summary>The disabled-LOD group this renderer is a shadow member of, if any. Written only by <see cref="DisabledLodController"/> and <see cref="LodGroupResolver"/>.</summary>
     internal DisabledLodGroup lodGroup;
 
     /// <summary>The number of shadow groups that still require this renderer to draw.</summary>

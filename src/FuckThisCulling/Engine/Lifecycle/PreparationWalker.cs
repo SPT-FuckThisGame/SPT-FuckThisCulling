@@ -18,24 +18,31 @@ internal sealed class PreparationWalker
     /// </summary>
     internal struct AncestorContext
     {
-        internal LootItem loot;
-        internal WorldInteractiveObject interactive;
-        internal WindowBreaker window;
-        internal Rigidbody body;
-        internal Animator animator;
-        internal Animation animation;
-        internal bool blocked;
+        private LootItem _loot;
+        private WorldInteractiveObject _interactive;
+        private WindowBreaker _window;
+        private Rigidbody _body;
+        private Animator _animator;
+        private Animation _animation;
+        private bool _blocked;
+
+        /// <summary>True once a player ancestor or an explicit block rejects the subtree.</summary>
+        internal bool Blocked => _blocked;
+
+        /// <summary>Marks the subtree blocked when <paramref name="blocked"/> is set; a block is never cleared.</summary>
+        internal void Block(bool blocked) => _blocked |= blocked;
+
         internal void Visit(Transform t)
         {
             // GetComponent includes disabled components and inactive GameObjects. Taking
             // self first is exactly the nearest-owner rule of GetComponentInParent(true).
-            loot = t.GetComponent<LootItem>() ?? loot;
-            interactive = t.GetComponent<WorldInteractiveObject>() ?? interactive;
-            window = t.GetComponent<WindowBreaker>() ?? window;
-            body = t.GetComponent<Rigidbody>() ?? body;
-            animator = t.GetComponent<Animator>() ?? animator;
-            animation = t.GetComponent<Animation>() ?? animation;
-            blocked |= t.GetComponent<EFT.Player>() != null;
+            _loot = t.GetComponent<LootItem>() ?? _loot;
+            _interactive = t.GetComponent<WorldInteractiveObject>() ?? _interactive;
+            _window = t.GetComponent<WindowBreaker>() ?? _window;
+            _body = t.GetComponent<Rigidbody>() ?? _body;
+            _animator = t.GetComponent<Animator>() ?? _animator;
+            _animation = t.GetComponent<Animation>() ?? _animation;
+            _blocked |= t.GetComponent<EFT.Player>() != null;
         }
         internal static AncestorContext Above(Transform t)
         {
@@ -43,16 +50,16 @@ internal sealed class PreparationWalker
                 return default;
             return new AncestorContext
             {
-                loot = t.GetComponentInParent<LootItem>(true),
-                interactive = t.GetComponentInParent<WorldInteractiveObject>(true),
-                window = t.GetComponentInParent<WindowBreaker>(true),
-                body = t.GetComponentInParent<Rigidbody>(true),
-                animator = t.GetComponentInParent<Animator>(true),
-                animation = t.GetComponentInParent<Animation>(true),
-                blocked = t.GetComponentInParent<EFT.Player>(true) != null
+                _loot = t.GetComponentInParent<LootItem>(true),
+                _interactive = t.GetComponentInParent<WorldInteractiveObject>(true),
+                _window = t.GetComponentInParent<WindowBreaker>(true),
+                _body = t.GetComponentInParent<Rigidbody>(true),
+                _animator = t.GetComponentInParent<Animator>(true),
+                _animation = t.GetComponentInParent<Animation>(true),
+                _blocked = t.GetComponentInParent<EFT.Player>(true) != null
             };
         }
-        internal CoverageClassifier.Owners ToOwners() => new CoverageClassifier.Owners(loot, interactive, window, body, animator, animation);
+        internal CoverageClassifier.Owners ToOwners() => new CoverageClassifier.Owners(_loot, _interactive, _window, _body, _animator, _animation);
     }
 
     private struct Frame
@@ -112,8 +119,8 @@ internal sealed class PreparationWalker
         if (root == null)
             return;
         var owners = AncestorContext.Above(root.parent);
-        owners.blocked |= blocked;
-        if (owners.blocked || root.GetComponent<EFT.Player>() != null)
+        owners.Block(blocked);
+        if (owners.Blocked || root.GetComponent<EFT.Player>() != null)
             return;
         _stack.Add(new Frame { transform = root, owners = owners });
     }
@@ -152,7 +159,7 @@ internal sealed class PreparationWalker
         {
             // A player blocks the entire branch, not merely its renderers.
             // Do not visit thousands of bot weapon/ammo descendants.
-            if (frame.owners.blocked || t.GetComponent<EFT.Player>() != null)
+            if (frame.owners.Blocked || t.GetComponent<EFT.Player>() != null)
             {
                 _stack.RemoveAt(last);
                 return;
@@ -161,7 +168,7 @@ internal sealed class PreparationWalker
             frame.visited = true;
             _stack[last] = frame;
             var r = t.GetComponent<MeshRenderer>();
-            if (!frame.owners.blocked && r != null && _seen.TryAdd(r, null))
+            if (!frame.owners.Blocked && r != null && _seen.TryAdd(r, null))
             {
                 var filter = t.GetComponent<MeshFilter>();
                 var materials = r.sharedMaterials;

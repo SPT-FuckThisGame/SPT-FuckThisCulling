@@ -239,7 +239,7 @@ try{
     var gate=KitApiGet<Func<object,object>>(api,"readGate")(plugin);
     gateOff=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),gate,gate.GetType().GetProperty("IsOff",flags).GetGetMethod(true));
     if(engineInvalid()||!gateOff())throw new InvalidOperationException("Mode D did not establish the actual geometry gate");
-    for(int i=0;i<4;i++)readers[i]=FieldReader<double>(engineType.GetField(cumulativeNames[i],flags),expectedEngine);
+    for(int i=0;i<4;i++){var timerOwner=KitOwner(expectedEngine,cumulativeNames[i]);var timerMember=KitMember(timerOwner.GetType(),cumulativeNames[i]);readers[i]=timerMember is FieldInfo timerField?FieldReader<double>(timerField,timerOwner):(Func<double>)Delegate.CreateDelegate(typeof(Func<double>),timerOwner,((PropertyInfo)timerMember).GetGetMethod(true));}
     var guards=new List<Func<bool>>();
     foreach(var setting in configFields){
         var entry=setting.entry;var valueProperty=setting.type.GetProperty("Value");var value=valueProperty.GetValue(entry,null);

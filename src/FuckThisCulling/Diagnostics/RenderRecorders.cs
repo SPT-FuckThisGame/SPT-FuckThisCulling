@@ -17,13 +17,13 @@ internal sealed class RenderRecorders
     private readonly ProfilerRecorder[] _recorders = new ProfilerRecorder[Width];
     private readonly long[] _values = new long[72000 * Width];
     internal string WaitForPresentMarker { get; private set; } = "unavailable";
-    private sealed class Entry
+    private sealed class RecorderMarker
     {
         internal string name;
         internal string unit;
         internal ProfilerCategory category;
     }
-    private static ProfilerRecorder Open(Entry entry, bool time)
+    private static ProfilerRecorder Open(RecorderMarker entry, bool time)
     {
         // Missing or mismatched descriptions are unavailable, never inferred from a name.
         if (entry == null || entry.unit != (time ? "TimeNanoseconds" : "Count"))
@@ -35,7 +35,7 @@ internal sealed class RenderRecorders
         Dispose();
         WaitForPresentMarker = "unavailable";
         var handles = new List<ProfilerRecorderHandle>();
-        var selected = new Entry[Width];
+        var selected = new RecorderMarker[Width];
         try
         {
             ProfilerRecorderHandle.GetAvailable(handles);
@@ -50,7 +50,7 @@ internal sealed class RenderRecorders
                     index = 4;
                 if (index < 0)
                     continue;
-                selected[index] = new Entry { name = name, unit = description.UnitType.ToString(), category = description.Category };
+                selected[index] = new RecorderMarker { name = name, unit = description.UnitType.ToString(), category = description.Category };
             }
         }
         catch (Exception error)

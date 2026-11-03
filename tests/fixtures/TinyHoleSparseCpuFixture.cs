@@ -28,7 +28,7 @@ try
     foreach(bool gpu in new[]{true})
     {
         var engine=Engine(260);var cfg=KitSettingsOf(engine);KitSet(KitGet(cfg,"StableQueries"),"_typedValue",3);KitSet(KitGet(cfg,"StabilizeTinyHoles"),"_typedValue",true);DetailMode(engine,2);
-        KitSet(KitPipeline(engine),"_compactWords",69);KitSet(KitPipeline(engine),"_dirtyMaskWords",3);KitSet(KitPipeline(engine),"_words",73);KitSet(KitConsumer(engine),"_lastDecodedToken",-1);
+        KitSet(KitPipeline(engine),"_compactWords",69);KitSet(KitPipeline(engine),"_dirtyMaskWords",3);KitSet(KitPipeline(engine),"_words",73);KitSet(KitDecoder(engine),"_lastDecodedToken",-1);
         var go=Cube("HiZ tiny-hole memory cube "+gpu);var renderer=go.GetComponent<MeshRenderer>();KitAddCandidate(engine,renderer);
         int token=0;uint previousRaw=0;var cache=KitGet(engine,"_deltaCache");
         object Packet(byte raw,Vector3 position=default(Vector3),bool mask=true)
@@ -38,9 +38,9 @@ try
             KitSet(slot,"data",data);KitSet(slot,"position",position);KitSet(slot,"rotation",Quaternion.identity);KitSet(slot,"queryProjection",Matrix4x4.identity);
             KitSnapshotCoverage(engine,slot);((Array)KitGet(KitPipeline(engine),"_slots")).SetValue(slot,0);previousRaw=raw;return slot;
         }
-        void Consume(object slot){KitSet(engine,"_retained",slot);KitSet(KitScheduler(engine),"_budgetFrame",-1);KitCall(engine,"ConsumeRetained","");}
+        void Consume(object slot){KitSet(engine,"_retained",slot);KitSet(KitScheduler(engine),"_budgetFrame",-1);KitCallAny(engine,"ConsumeRetained","");}
         void Step(byte raw,Vector3 position=default(Vector3)){Consume(Packet(raw,position));}
-        int Held()=>(int)KitGet(engine,"TinyHoleHeldVisible");
+        int Held()=>(int)KitGetAny(engine,"TinyHoleHeldVisible");
         int State()=>(byte)KitCall(cache,"GetRawState",0);
         try
         {
@@ -57,9 +57,9 @@ try
                 Check(state==1&&held==0,"reason"+(raw>>2)+"/state"+(raw&3)+" -> 0/reason0 -> 33/state1 never creates tiny history; state="+state+" held="+held+" gpu="+gpu);
             }
             Step(133);Step(0);Check(Held()==1&&!renderer.forceRenderingOff,"first contradicted approximate hole stays visible "+gpu);
-            long writes=(long)KitGet(engine,"StateWrites"),resets=(long)KitGet(engine,"ClassificationResets");
-            for(int n=0;n<64;n++){Step((byte)((n&1)==0?133:0));Check((int)KitGet(engine,"ActionableRenderers")==0,"alternating hole no longer requeues proof "+gpu+" "+n);}
-            Check((long)KitGet(engine,"StateWrites")==writes&&(long)KitGet(engine,"ClassificationResets")==resets,"stationary memory never rewrites flags or resets registry "+gpu);
+            long writes=(long)KitGetAny(engine,"StateWrites"),resets=(long)KitGetAny(engine,"ClassificationResets");
+            for(int n=0;n<64;n++){Step((byte)((n&1)==0?133:0));Check((int)KitGetAny(engine,"ActionableRenderers")==0,"alternating hole no longer requeues proof "+gpu+" "+n);}
+            Check((long)KitGetAny(engine,"StateWrites")==writes&&(long)KitGetAny(engine,"ClassificationResets")==resets,"stationary memory never rewrites flags or resets registry "+gpu);
             Check(KitWaitingCount(engine)==0,"stationary disproved hole has no waiting proof "+gpu);
             // Raw GPU state stays 1 while reason33 changes to definite depth1.
             Step(133);Step(1);Step(1);Step(1);
@@ -68,15 +68,15 @@ try
             // The initial reason-only definite1 -> approximate1 must be observed in full scans too.
             Step(1);Step(133);Step(0);Step(133);
             Check(Held()==1&&!renderer.forceRenderingOff&&KitWaitingCount(engine)==0,"reason-only approximate claim and contradiction are remembered "+gpu);
-            var moved=new Vector3(.02f,0,0);writes=(long)KitGet(engine,"StateWrites");Step(133,moved);
-            Check(Held()==0&&(long)KitGet(engine,"StateWrites")==writes,"moving resets only sparse tiny memory without restoring renderer state "+gpu);
+            var moved=new Vector3(.02f,0,0);writes=(long)KitGetAny(engine,"StateWrites");Step(133,moved);
+            Check(Held()==0&&(long)KitGetAny(engine,"StateWrites")==writes,"moving resets only sparse tiny memory without restoring renderer state "+gpu);
             Step(133,moved);Step(133,moved);Check(renderer.forceRenderingOff,"new pose allows fresh approximate proof "+gpu);
             Step(0,moved);Step(133,moved);Check(Held()==1&&!renderer.forceRenderingOff,"new pose contradiction reestablishes memory "+gpu);
             var guarded=Packet(133,moved,false);KitCall(KitLifecycle(engine),"Invalidate",0);Consume(guarded);
             Check(Held()==0&&!renderer.forceRenderingOff,"geometry invalidation clears memory and uncertainty reveals "+gpu);
-            if(gpu)Check((int)KitGet(engine,"ScannedWords")==1&&(int)KitGet(engine,"ScanRepairWords")==1,"current guard repairs exactly one word "+gpu);
+            if(gpu)Check((int)KitGetAny(engine,"ScannedWords")==1&&(int)KitGetAny(engine,"ScanRepairWords")==1,"current guard repairs exactly one word "+gpu);
             Consume(Packet(133,moved,false));
-            if(gpu)Check((int)KitGet(engine,"ScannedWords")==1&&(int)KitGet(engine,"ScanRepairWords")==1,"next zero-mask packet repairs canonical state "+gpu);
+            if(gpu)Check((int)KitGetAny(engine,"ScannedWords")==1&&(int)KitGetAny(engine,"ScanRepairWords")==1,"next zero-mask packet repairs canonical state "+gpu);
             Step(0,moved);Step(133,moved);Check(Held()==1,"guarded candidate can acquire new memory "+gpu);
             KitSet(KitGet(cfg,"StabilizeTinyHoles"),"_typedValue",false);Step(133,moved);Step(133,moved);Step(133,moved);
             Check(Held()==0&&renderer.forceRenderingOff,"opt-out revisits held lanes and restores prior policy "+gpu);
