@@ -110,9 +110,10 @@ internal sealed class CoverageAudit
     /// </summary>
     internal void Audit()
     {
-        if (Time.unscaledTime < _nextAudit)
+        float now = Time.unscaledTime;
+        if (now < _nextAudit)
             return;
-        _nextAudit = Time.unscaledTime + .25f;
+        _nextAudit = now + .25f;
         int begin = _auditCursor;
         int count = Math.Min(64, _registry.Count - begin);
         for (int i = begin; i < begin + count; i++)
@@ -122,7 +123,7 @@ internal sealed class CoverageAudit
             var renderer = _registry.Renderer(i);
             uint value = renderer == null ? 20u : renderer.localToWorldMatrix != _registry.Matrix(i) ? 22u : _lifecycle.EligibleNow(i) ? 1u : 0u;
             if (value == 1)
-                _registry.NoteEligibleLayer(renderer.gameObject.layer);
+                _registry.NoteEligibleLayer(_registry.GameObject(i).layer);
             if (value == 22)
             {
                 _lifecycle.Promote(i);
@@ -181,9 +182,10 @@ internal sealed class CoverageAudit
         if (!_lanes.IsReady)
             InitializeLanes();
         TickColdRecovery(now);
-        if (_coldRecoveryMetricsFrame != Time.frameCount)
+        int frame = Time.frameCount;
+        if (_coldRecoveryMetricsFrame != frame)
         {
-            _coldRecoveryMetricsFrame = Time.frameCount;
+            _coldRecoveryMetricsFrame = frame;
             if (_lanes.Phase == ColdRecoveryPhase.Pause)
                 Metrics?.Add(RuntimeMetrics.Counter.ColdRecoveryPauseFrames);
         }
@@ -279,9 +281,10 @@ internal sealed class CoverageAudit
 
     private void RecordColdRecoveryOverrun(double now)
     {
-        if (_coldRecoveryOverrunFrame != Time.frameCount && _lanes.IsOverrun(now))
+        int frame = Time.frameCount;
+        if (_coldRecoveryOverrunFrame != frame && _lanes.IsOverrun(now))
         {
-            _coldRecoveryOverrunFrame = Time.frameCount;
+            _coldRecoveryOverrunFrame = frame;
             Metrics?.Add(RuntimeMetrics.Counter.ColdRecoveryOverrunFrames);
         }
     }

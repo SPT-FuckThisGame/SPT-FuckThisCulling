@@ -408,7 +408,7 @@ internal sealed class StartupPreparation
                 e.RefreshOwners();
             }
             e.RefreshGeometry();
-            engine.AddPreparedCandidate(e);
+            engine.AddPreparedCandidate(e, true);
         }
         for (int i = 0; i < _walker.ShadowCount; i++)
         {

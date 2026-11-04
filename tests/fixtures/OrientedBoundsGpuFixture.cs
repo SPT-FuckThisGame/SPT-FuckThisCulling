@@ -127,7 +127,7 @@ for(int reverse=0;reverse<2;reverse++)for(int scenario=0;scenario<5;scenario++)
     }while(sw>1||sh>1);
     cb.SetComputeMatrixParam(shader,"VP",projection);cb.SetComputeMatrixParam(shader,"RasterVP",projection);cb.SetComputeMatrixParam(shader,"OpticMarginVP",projection);
     cb.SetComputeVectorParam(shader,"CameraPosition",new Vector3(0,0,-10));cb.SetComputeFloatParam(shader,"NearPlane",.1f);cb.SetComputeFloatParam(shader,"DepthBias",.00001f);cb.SetComputeFloatParam(shader,"DepthBiasMaxMetres",0);
-    cb.SetComputeFloatParam(shader,"SmallCullDistance",0);cb.SetComputeIntParam(shader,"DetailMode",0);cb.SetComputeIntParam(shader,"HeldMaskValid",0);cb.SetComputeFloatParam(shader,"HeldGlimpseMaxArea",0);cb.SetComputeIntParam(shader,"OpticRingHold",0);
+    cb.SetComputeFloatParam(shader,"SmallCullDistance",0);cb.SetComputeIntParam(shader,"DetailMode",0);cb.SetComputeIntParam(shader,"HeldMaskValid",0);cb.SetComputeFloatParam(shader,"HeldGlimpseMaxArea",0);
     cb.SetComputeIntParams(shader,"FullSize",size,size);cb.SetComputeIntParam(shader,"BoxCount",1);cb.SetComputeIntParam(shader,"LevelCount",pyramid.Count);cb.SetComputeIntParam(shader,"TopOrigin",0);
     for(int phase=0;phase<3;phase++)
     {

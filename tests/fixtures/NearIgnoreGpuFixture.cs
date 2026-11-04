@@ -17,12 +17,14 @@ if(tryIgnore==null||depthTerms==null||boxType==null){bundle.Unload(true);throw n
 foreach(string kernel in new[]{"CopyDepth","ReduceDepth","TestCompact"})if(!shader.HasKernel(kernel)){bundle.Unload(true);throw new Exception("Missing kernel "+kernel);}
 // Square 64x64 source (32x32 level 0), camera at (0,1.6,0) looking +Z, 60 degree FOV: a box 10 m ahead at the screen centre projects well inside the default 33% box (pixels 21..42); a box at ndc (0.7,0.7) lies fully outside it.
 const int S=64,Half=32;
+// The fixture's range cap (a test parameter, independent of the shipped IgnoreRangeMetres default): near-ignored samples read as the raw depth of this view depth.
+const float DefaultRange=30f;
 var eye=new Vector3(0,1.6f,0);
 var baseProjection=GL.GetGPUProjectionMatrix(Matrix4x4.Perspective(60,1f,.1f,200),false);
 var view=Matrix4x4.Scale(new Vector3(1,1,-1))*Matrix4x4.TRS(eye,Quaternion.identity,Vector3.one).inverse;
 var buffers=new List<ComputeBuffer>();var targets=new List<RenderTexture>();var uploads=new List<Texture>();var failures=new List<string>();var finalChecks=new List<Action>();
 int remaining=0;
-var state=new Dictionary<string,object>{{"status","pending"},{"checks",0},{"expectedChecks",172},{"errors",0},{"callbacks",0},{"expectedCallbacks",32},{"version",assembly.GetName().Version.ToString()}};
+var state=new Dictionary<string,object>{{"status","pending"},{"checks",0},{"expectedChecks",234},{"errors",0},{"callbacks",0},{"expectedCallbacks",38},{"version",assembly.GetName().Version.ToString()}};
 AppDomain.CurrentDomain.SetData(key,state);
 var cb=new UnityEngine.Rendering.CommandBuffer{name="HiZ near-ignore fixture"};
 void Check(bool okay,string label){state["checks"]=(int)state["checks"]+1;if(!okay){state["errors"]=(int)state["errors"]+1;failures.Add(label);}}
@@ -36,7 +38,7 @@ void Finish()
         if((int)state["checks"]!=(int)state["expectedChecks"]||(int)state["callbacks"]!=(int)state["expectedCallbacks"]){state["errors"]=(int)state["errors"]+1;failures.Add("completion counts expected "+state["expectedChecks"]+" checks/"+state["expectedCallbacks"]+" callbacks observed "+state["checks"]+"/"+state["callbacks"]);}
         state["failures"]=string.Join("\n",failures);state["status"]=(int)state["errors"]==0?"PASS":"FAIL";
         System.IO.Directory.CreateDirectory("@@OUT@@");
-        System.IO.File.WriteAllText("@@OUT@@/near-ignore-gpu-fixture.txt","NEAR_IGNORE_GPU_FIXTURE status="+state["status"]+" checks="+state["checks"]+" errors="+state["errors"]+" callbacks="+state["callbacks"]+"; packaged CopyDepth/ReduceDepth/TestCompact with production TryNearIgnore parameters; disabled (depth/width/height 0, gate off) byte-identical to never-bound parameters, 0.3 m occluder ignored for a centre box but not a corner box, 1.0 m occluder kept at D=0.5 and ignored at D=1.5, level-0/ReduceDepth pyramid oracle with invalid samples, FullDepth tiny-hole refinement through the same filter; both Z conventions; all resources retired. Synthetic only, no live visual or performance acceptance.\n"+state["failures"]);
+        System.IO.File.WriteAllText("@@OUT@@/near-ignore-gpu-fixture.txt","NEAR_IGNORE_GPU_FIXTURE status="+state["status"]+" checks="+state["checks"]+" errors="+state["errors"]+" callbacks="+state["callbacks"]+"; packaged CopyDepth/ReduceDepth/TestCompact with production TryNearIgnore parameters (threshold, range cap, rect); disabled (depth/width/height 0, gate off) byte-identical to never-bound parameters, 0.3 m occluder ignored for a centre box but not a corner box, near-ignored pixels read as the range depth (a box nearer than the range is visible, a box farther is occluded, range 50 m reveals the 40 m box, range 5 m hides the 10 m box), 1.0 m occluder kept at D=0.5 and ignored at D=1.5, level-0/ReduceDepth pyramid oracle with invalid samples, FullDepth tiny-hole refinement through the same filter and range; both Z conventions; all resources retired. Synthetic only, no live visual or performance acceptance.\n"+state["failures"]);
     }
 }
 ComputeBuffer Buffer(int count,int stride){var b=new ComputeBuffer(count,stride);buffers.Add(b);return b;}
@@ -72,17 +74,17 @@ Matrix4x4 Projection(int rev){var p=baseProjection;if((rev==1)!=SystemInfo.usesR
 // Independent of the production depth terms: raw NDC depth of a point `metres` straight ahead.
 float RawDepth(Matrix4x4 p,float metres){var c=p*new Vector4(0,0,-metres,1);return c.z/c.w;}
 Vector4 Terms(Matrix4x4 p)=>(Vector4)depthTerms.Invoke(null,new object[]{p});
-bool Try(Matrix4x4 p,bool reversed,float metres,float widthPercent,float heightPercent,int[] rect,out float raw)
+bool Try(Matrix4x4 p,bool reversed,float metres,float rangeMetres,float widthPercent,float heightPercent,int[] rect,out float raw,out float rangeRaw)
 {
-    var args=new object[]{Terms(p),reversed,metres,widthPercent,heightPercent,S,S,rect,0f};
-    bool okay=(bool)tryIgnore.Invoke(null,args);raw=(float)args[8];return okay;
+    var args=new object[]{Terms(p),reversed,metres,rangeMetres,widthPercent,heightPercent,S,S,rect,0f,0f};
+    bool okay=(bool)tryIgnore.Invoke(null,args);raw=(float)args[9];rangeRaw=(float)args[10];return okay;
 }
 // Mirrors VisibilityEngine.BindNearIgnore: the production parameter computation, disabled values (0, empty rect) when it declines.
-void BindIgnore(int rev,Matrix4x4 p,float metres,float widthPercent,float heightPercent,bool gateOff)
+void BindIgnore(int rev,Matrix4x4 p,float metres,float rangeMetres,float widthPercent,float heightPercent,bool gateOff)
 {
-    var rect=new int[4];bool on=Try(p,rev==1,metres,widthPercent,heightPercent,rect,out float raw);
-    if(!on){raw=0;Array.Clear(rect,0,4);}
-    cb.SetComputeIntParam(shader,"NearIgnoreEnabled",on&&!gateOff?1:0);cb.SetComputeFloatParam(shader,"NearIgnoreRawDepth",raw);cb.SetComputeIntParams(shader,"NearIgnoreRect",rect);
+    var rect=new int[4];bool on=Try(p,rev==1,metres,rangeMetres,widthPercent,heightPercent,rect,out float raw,out float rangeRaw);
+    if(!on){raw=0;rangeRaw=0;Array.Clear(rect,0,4);}
+    cb.SetComputeIntParam(shader,"NearIgnoreEnabled",on&&!gateOff?1:0);cb.SetComputeFloatParam(shader,"NearIgnoreRawDepth",raw);cb.SetComputeFloatParam(shader,"NearIgnoreRangeRawDepth",rangeRaw);cb.SetComputeIntParams(shader,"NearIgnoreRect",rect);
 }
 void Common(int rev,Matrix4x4 p,int token,int boxCount)
 {
@@ -109,31 +111,38 @@ ComputeBuffer Boxes(Vector3[] centers,Vector3 extent)
 }
 var heldMask=Buffer(1,4);heldMask.SetData(new uint[1]);
 var boxAxes=Buffer(2,48);
-var queryBoxes=Boxes(new[]{new Vector3(0,1.6f,10),new Vector3(4.04f,5.64f,10)},new Vector3(.5f,.5f,.5f));
+// Query boxes: centre box 10 m ahead, corner box 10 m ahead (outside the default 33% rect), far box 40 m ahead at the screen centre (inside it).
+var queryBoxes=Boxes(new[]{new Vector3(0,1.6f,10),new Vector3(4.04f,5.64f,10),new Vector3(0,1.6f,40)},new Vector3(.5f,.5f,.5f));
 var detailBoxes=Boxes(new[]{new Vector3(0,1.6f,12)},new Vector3(.5f,.5f,.5f));
 // Parameter computation (synchronous, no GPU): the production rect/threshold, both Z conventions.
 for(int rev=0;rev<2;rev++)
 {
     var p=Projection(rev);string label="params z="+rev;var rect=new int[4];
-    bool okay=Try(p,rev==1,.5f,33f,33f,rect,out float raw);
+    bool okay=Try(p,rev==1,.5f,DefaultRange,33f,33f,rect,out float raw,out float rangeRaw);
     Check(okay,label+" default enabled");Check(rect[0]==21&&rect[1]==21&&rect[2]==43&&rect[3]==43,label+" 33% rect "+string.Join(",",rect));
     Check(Mathf.Abs(raw-RawDepth(p,.5f))<1e-5f,label+" raw threshold "+raw+" vs "+RawDepth(p,.5f));
-    Check(!Try(p,rev==1,0f,33f,33f,rect,out raw),label+" depth 0 disabled");Check(!Try(p,rev==1,.5f,0f,33f,rect,out raw),label+" width 0 disabled");
-    Check(!Try(p,rev==1,.5f,33f,0f,rect,out raw),label+" height 0 disabled");Check(!Try(p,rev==1,float.NaN,33f,33f,rect,out raw),label+" NaN depth disabled");
-    Check(!Try(p,rev!=1,.5f,33f,33f,rect,out raw),label+" contradicting Z convention disabled");
-    okay=Try(p,rev==1,.5f,100f,100f,rect,out raw);Check(okay,label+" 100% enabled");Check(rect[0]==0&&rect[1]==0&&rect[2]==S&&rect[3]==S,label+" 100% rect "+string.Join(",",rect));
+    Check(Mathf.Abs(rangeRaw-RawDepth(p,DefaultRange))<1e-5f,label+" raw range cap "+rangeRaw+" vs "+RawDepth(p,DefaultRange));
+    Check(rev==1?rangeRaw<raw:rangeRaw>raw,label+" range cap is farther than the threshold ("+rangeRaw+" vs "+raw+")");
+    Check(!Try(p,rev==1,0f,DefaultRange,33f,33f,rect,out raw,out rangeRaw),label+" depth 0 disabled");Check(!Try(p,rev==1,.5f,DefaultRange,0f,33f,rect,out raw,out rangeRaw),label+" width 0 disabled");
+    Check(!Try(p,rev==1,.5f,DefaultRange,33f,0f,rect,out raw,out rangeRaw),label+" height 0 disabled");Check(!Try(p,rev==1,float.NaN,DefaultRange,33f,33f,rect,out raw,out rangeRaw),label+" NaN depth disabled");
+    Check(!Try(p,rev==1,.5f,.5f,33f,33f,rect,out raw,out rangeRaw),label+" range equal to threshold disabled");Check(!Try(p,rev==1,.5f,float.NaN,33f,33f,rect,out raw,out rangeRaw),label+" NaN range disabled");
+    Check(!Try(p,rev!=1,.5f,DefaultRange,33f,33f,rect,out raw,out rangeRaw),label+" contradicting Z convention disabled");
+    okay=Try(p,rev==1,.5f,DefaultRange,100f,100f,rect,out raw,out rangeRaw);Check(okay,label+" 100% enabled");Check(rect[0]==0&&rect[1]==0&&rect[2]==S&&rect[3]==S,label+" 100% rect "+string.Join(",",rect));
 }
-// Query batches: a uniform full-screen occluder at 0.3 m or 1.0 m, pyramid built by the real CopyDepth, TestCompact over a centre box and a corner box 10 m ahead.
+// Query batches: a uniform full-screen occluder at 0.3 m or 1.0 m, pyramid built by the real CopyDepth, TestCompact over a centre box and a corner box 10 m ahead and a far box 40 m ahead.
+// A near-ignored pixel reads as the range depth (30 m unless the case says otherwise): the 10 m centre box is then visible and the 40 m box occluded; range 50 m reveals the 40 m box, range 5 m occludes the 10 m box.
 // The two never-bound baselines run first, before any NearIgnore* value reaches the shader; every other scenario binds through the production parameters.
-var names=new[]{"base 0.3m","base 1.0m","depth 0","width 0","height 0","gate off live rect","0.3m D0.5 33x33","1.0m D0.5 33x33","1.0m D1.5 33x33","0.3m D0.5 100x100"};
-var occluderIndex=new[]{0,1,0,0,0,0,0,1,1,0};
-var bindMode=new[]{0,0,1,1,1,2,1,1,1,1}; // 0 never bound, 1 bound via TryNearIgnore, 2 bound with the shader gate off but a live rect/threshold.
-var metresCase=new[]{0f,0f,0f,.5f,.5f,.5f,.5f,.5f,1.5f,.5f};
-var widthCase=new[]{0f,0f,33f,0f,33f,33f,33f,33f,33f,100f};
-var heightCase=new[]{0f,0f,33f,33f,0f,33f,33f,33f,33f,100f};
-var expectCentre=new[]{1,1,1,1,1,1,0,1,0,0};
-var expectCorner=new[]{1,1,1,1,1,1,1,1,1,0};
-var identicalTo=new[]{-1,-1,0,0,0,0,-1,1,-1,-1};
+var names=new[]{"base 0.3m","base 1.0m","depth 0","width 0","height 0","gate off live rect","0.3m D0.5 33x33","1.0m D0.5 33x33","1.0m D1.5 33x33","0.3m D0.5 100x100","0.3m D0.5 R50 33x33","0.3m D0.5 R5 33x33"};
+var occluderIndex=new[]{0,1,0,0,0,0,0,1,1,0,0,0};
+var bindMode=new[]{0,0,1,1,1,2,1,1,1,1,1,1}; // 0 never bound, 1 bound via TryNearIgnore, 2 bound with the shader gate off but a live rect/threshold.
+var metresCase=new[]{0f,0f,0f,.5f,.5f,.5f,.5f,.5f,1.5f,.5f,.5f,.5f};
+var rangeCase=new[]{DefaultRange,DefaultRange,DefaultRange,DefaultRange,DefaultRange,DefaultRange,DefaultRange,DefaultRange,DefaultRange,DefaultRange,50f,5f};
+var widthCase=new[]{0f,0f,33f,0f,33f,33f,33f,33f,33f,100f,33f,33f};
+var heightCase=new[]{0f,0f,33f,33f,0f,33f,33f,33f,33f,100f,33f,33f};
+var expectCentre=new[]{1,1,1,1,1,1,0,1,0,0,0,1};
+var expectCorner=new[]{1,1,1,1,1,1,1,1,1,0,1,1};
+var expectFar=new[]{1,1,1,1,1,1,1,1,1,1,0,1};
+var identicalTo=new[]{-1,-1,0,0,0,0,-1,1,-1,-1,-1,-1};
 var occluders=new RenderTexture[2,2];var results=new uint[2,names.Length][];
 for(int rev=0;rev<2;rev++)
 {
@@ -144,8 +153,8 @@ for(int index=0;index<names.Length;index++)for(int rev=0;rev<2;rev++)
 {
     int c=index,r=rev,token=50000+rev*2+occluderIndex[index];var p=Projection(rev);string label=names[c]+" z="+r;
     var info=Buffer(4,4);info.SetData(new uint[4]);var compact=Buffer(5,4);compact.SetData(new uint[5]);var h0=Target(Half,Half);
-    Common(r,p,token,2);
-    if(bindMode[c]!=0)BindIgnore(r,p,metresCase[c],widthCase[c],heightCase[c],bindMode[c]==2);
+    Common(r,p,token,3);
+    if(bindMode[c]!=0)BindIgnore(r,p,metresCase[c],rangeCase[c],widthCase[c],heightCase[c],bindMode[c]==2);
     int copy=shader.FindKernel("CopyDepth"),query=shader.FindKernel("TestCompact");
     cb.SetComputeIntParams(shader,"SourceSize",S,S);cb.SetComputeIntParams(shader,"DestinationSize",Half,Half);cb.SetComputeIntParam(shader,"RecordSource",1);
     cb.SetComputeTextureParam(shader,copy,"ActorMask",Texture2D.blackTexture);
@@ -161,9 +170,10 @@ for(int index=0;index<names.Length;index++)for(int rev=0;rev<2;rev++)
         Check(data.Length==5,label+" compact ABI");if(data.Length!=5)return;
         results[r,c]=data;
         Check(data[0]==S&&data[1]==S&&data[2]==0&&data[3]==(uint)token,label+" compact metadata");
-        uint centre=data[4]&3u,corner=(data[4]>>8)&3u;
+        uint centre=data[4]&3u,corner=(data[4]>>8)&3u,farBox=(data[4]>>16)&3u;
         Check(centre==(uint)expectCentre[c],label+" centre box state expected "+expectCentre[c]+" observed "+centre);
         Check(corner==(uint)expectCorner[c],label+" corner box state expected "+expectCorner[c]+" observed "+corner);
+        Check(farBox==(uint)expectFar[c],label+" far box state expected "+expectFar[c]+" observed "+farBox);
     });
 }
 for(int rev=0;rev<2;rev++)for(int index=0;index<names.Length;index++)
@@ -172,7 +182,7 @@ for(int rev=0;rev<2;rev++)for(int index=0;index<names.Length;index++)
     finalChecks.Add(()=>Check(results[r,c]!=null&&results[r,other]!=null&&results[r,c].SequenceEqual(results[r,other]),names[c]+" z="+r+" byte-identical to "+names[other]));
 }
 // Pyramid oracle: 2x2 uniform cells of mixed near/far depths, a few mixed cells and NaN/negative/over-one/infinite samples. Level 0 (CopyDepth)
-// and ReduceDepth (which must NOT re-apply the box) are compared exactly against a CPU model of the contract (in-rect, valid, nearer than 0.5 m -> far).
+// and ReduceDepth (which must NOT re-apply the box) are compared exactly against a CPU model of the contract (in-rect, valid, nearer than 0.5 m -> the raw depth of the range cap).
 float[] Reduce(float[] source,int sw,int sh,int rev)
 {
     float far=rev==1?0f:1f;int dw=(sw+1)/2,dh=(sh+1)/2;var destination=new float[dw*dh];
@@ -199,23 +209,26 @@ for(int rev=0;rev<2;rev++)
         if(category>=7){raw[i]=invalid[category-7];metres[i]=float.NaN;continue;}
         float d=(cx+cy)%7==3&&q==3?10f:linear[category];metres[i]=d;raw[i]=RawDepth(p,d);
     }
-    float[][] Oracle(bool on)
+    // The production range raw depth (the value the shader reads for an ignored sample); `ignoredReads` is what an ignored sample becomes: it, or far for the pre-range-cap behaviour.
+    Try(p,rev==1,.5f,DefaultRange,33f,33f,new int[4],out _,out float rangeRaw);
+    float[][] Oracle(bool on,float ignoredReads)
     {
         var snapshot=new float[S*S];
         for(int i=0;i<snapshot.Length;i++)
         {
             int x=i%S,y=i/S;float s=raw[i];
-            snapshot[i]=on&&x>=21&&x<43&&y>=21&&y<43&&s>=0&&s<=1&&metres[i]<.5f?far:s;
+            snapshot[i]=on&&x>=21&&x<43&&y>=21&&y<43&&s>=0&&s<=1&&metres[i]<.5f?ignoredReads:s;
         }
         var level0=Reduce(snapshot,S,S,r);return new[]{snapshot,level0,Reduce(level0,Half,Half,r)};
     }
-    var enabledOracle=Oracle(true);var disabledOracle=Oracle(false);
+    var enabledOracle=Oracle(true,rangeRaw);var disabledOracle=Oracle(false,rangeRaw);var farOracle=Oracle(true,far);
     Check(!enabledOracle[1].SequenceEqual(disabledOracle[1]),"pyramid z="+r+" oracle distinguishes enabled from disabled");
+    Check(!enabledOracle[1].SequenceEqual(farOracle[1]),"pyramid z="+r+" oracle distinguishes the range depth from far");
     var pattern=Upload(raw);
     foreach(bool on in new[]{true,false})
     {
         var oracle=on?enabledOracle:disabledOracle;string label="pyramid "+(on?"enabled":"disabled")+" z="+r;
-        Common(r,p,52000+r*2+(on?1:0),0);BindIgnore(r,p,on?.5f:0f,33f,33f,false);
+        Common(r,p,52000+r*2+(on?1:0),0);BindIgnore(r,p,on?.5f:0f,DefaultRange,33f,33f,false);
         var info=Buffer(4,4);info.SetData(new uint[4]);var h0=Target(Half,Half);var h1=Target(Half/2,Half/2);
         int copy=shader.FindKernel("CopyDepth"),reduce=shader.FindKernel("ReduceDepth");
         cb.SetComputeIntParams(shader,"SourceSize",S,S);cb.SetComputeIntParams(shader,"DestinationSize",Half,Half);cb.SetComputeIntParam(shader,"RecordSource",1);
@@ -227,22 +240,24 @@ for(int rev=0;rev<2;rev++)
         ReadFloats(h1,Half/2,Half/2,label+" ReduceDepth level 1 inherits",oracle[2],false,far);
     }
 }
-// FullDepth reads: a tiny-hole box 12 m ahead over an all-far level 0 (so only the full-resolution pixels decide) behind a full-screen 0.3 m occluder. With the ignore on, the
-// occluder pixels read far through LoadFullDepth, count as visible and exceed the 1 pixel budget (state 0, reason 29 tiny-hole visible = byte 116); with it off they occlude (state 1, reason 33 = byte 133).
-for(int rev=0;rev<2;rev++)foreach(bool on in new[]{true,false})
+// FullDepth reads: a tiny-hole box 12 m ahead over an all-far level 0 (so only the full-resolution pixels decide) behind a full-screen 0.3 m occluder. With the ignore on and the 30 m range, the
+// occluder pixels read 30 m through LoadFullDepth, lie behind the box, count as visible and exceed the 1 pixel budget (state 0, reason 29 tiny-hole visible = byte 116); with it off they occlude
+// (state 1, reason 33 = byte 133); with the ignore on and a 5 m range they read nearer than the box again and occlude (133).
+var tinyNames=new[]{"enabled","disabled","enabled R5"};var tinyOn=new[]{true,false,true};var tinyRange=new[]{DefaultRange,DefaultRange,5f};var tinyExpected=new[]{116u,133u,133u};
+for(int rev=0;rev<2;rev++)for(int variant=0;variant<tinyNames.Length;variant++)
 {
-    int r=rev,token=53000+rev*2+(on?1:0);var p=Projection(rev);float far=rev==1?0f:1f;string label="tiny-hole FullDepth "+(on?"enabled":"disabled")+" z="+r;
+    int r=rev,v=variant,token=53000+rev*3+variant;var p=Projection(rev);float far=rev==1?0f:1f;string label="tiny-hole FullDepth "+tinyNames[v]+" z="+r;
     Common(r,p,token,1);
     cb.SetComputeIntParam(shader,"DetailMode",2);cb.SetComputeVectorParam(shader,"DetailOutputSize",new Vector4(S,S,0,0));cb.SetComputeFloatParam(shader,"DetailMinDistance",5);cb.SetComputeFloatParam(shader,"DetailMaxDiameter",2);cb.SetComputeFloatParam(shader,"DetailMaxVisibleArea",1);
     cb.SetComputeFloatParam(shader,"DetailBoundsScale",1);cb.SetComputeFloatParam(shader,"DetailBoundsPadding",0);cb.SetComputeFloatParam(shader,"DetailStaticBoundsPadding",0);
-    BindIgnore(r,p,on?.5f:0f,33f,33f,false);
+    BindIgnore(r,p,tinyOn[v]?.5f:0f,tinyRange[v],33f,33f,false);
     var farLevel=Target(Half,Half);cb.SetRenderTarget(farLevel);cb.ClearRenderTarget(false,true,new Color(far,far,far,far));
     var info=Buffer(4,4);info.SetData(new uint[]{S,S,0,(uint)token});var compact=Buffer(5,4);compact.SetData(new uint[5]);int query=shader.FindKernel("TestCompact");
     cb.SetComputeTextureParam(shader,query,"FullDepth",occluders[r,0]);cb.SetComputeBufferParam(shader,query,"Boxes",detailBoxes);cb.SetComputeBufferParam(shader,query,"BoxAxes",boxAxes);cb.SetComputeBufferParam(shader,query,"HeldMask",heldMask);
     cb.SetComputeTextureParam(shader,query,"ActorMask",Texture2D.blackTexture);
     for(int i=0;i<13;i++)cb.SetComputeTextureParam(shader,query,"H"+i,farLevel);
     cb.SetComputeBufferParam(shader,query,"DepthInfo",info);cb.SetComputeBufferParam(shader,query,"Compact",compact);cb.DispatchCompute(shader,query,1,1,1);
-    uint expected=on?116u:133u;bool enabled=on;
+    uint expected=tinyExpected[v];
     ReadBuffer(compact,label+" compact",data=>
     {
         Check(data.Length==5,label+" compact ABI");if(data.Length!=5)return;
@@ -250,4 +265,4 @@ for(int rev=0;rev<2;rev++)foreach(bool on in new[]{true,false})
         Check((data[4]&255u)==expected,label+" byte expected "+expected+" observed "+(data[4]&255u));
     });
 }
-Graphics.ExecuteCommandBuffer(cb);cb.Release();return "Submitted near-ignore GPU fixture: parameter checks, "+names.Length*2+" query batches, 4 pyramid oracle batches, 4 tiny-hole FullDepth batches (both Z conventions); "+state["expectedCallbacks"]+" readbacks pending. Fence/status/cleanup required before another GPU fixture.";
+Graphics.ExecuteCommandBuffer(cb);cb.Release();return "Submitted near-ignore GPU fixture: parameter checks, "+names.Length*2+" query batches, 4 pyramid oracle batches, "+tinyNames.Length*2+" tiny-hole FullDepth batches (both Z conventions); "+state["expectedCallbacks"]+" readbacks pending. Fence/status/cleanup required before another GPU fixture.";

@@ -45,4 +45,7 @@ internal static class SettingDefaults
 
     /// <summary>Default of <see cref="PluginSettings.DecalMinimumDistanceMetres"/>: nearest-bound distance for the decal visible-share policy, in metres.</summary>
     internal const float DecalMinimumDistanceMetres = 100f;
+
+    /// <summary>Default of <see cref="PluginSettings.NearIgnoreRange"/>: the view depth a near-ignored sample is treated as, in metres.</summary>
+    internal const float NearIgnoreRangeMetres = 50f;
 }

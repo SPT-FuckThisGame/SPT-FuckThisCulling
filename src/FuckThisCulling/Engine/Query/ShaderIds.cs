@@ -17,6 +17,12 @@ internal static class ShaderIds
     /// <summary>The <c>Reversed</c> depth convention flag.</summary>
     internal static readonly int ReversedId = Shader.PropertyToID("Reversed");
 
+    /// <summary>
+    /// <c>SystemInfo.usesReversedZBuffer</c>, read once: the depth convention is fixed by the graphics device for the process lifetime. Initialized with the
+    /// property ids on first access, which is main-thread engine code.
+    /// </summary>
+    internal static readonly bool ReversedZ = SystemInfo.usesReversedZBuffer;
+
     /// <summary>The <c>SourceToken</c> query serial echoed in the packet header.</summary>
     internal static readonly int SourceTokenId = Shader.PropertyToID("SourceToken");
 
@@ -159,6 +165,9 @@ internal static class ShaderIds
     /// <summary>The <c>NearIgnoreRawDepth</c> raw depth limit.</summary>
     internal static readonly int NearIgnoreRawDepthId = Shader.PropertyToID("NearIgnoreRawDepth");
 
+    /// <summary>The <c>NearIgnoreRangeRawDepth</c> raw depth a near-ignored sample reads as (the range cap).</summary>
+    internal static readonly int NearIgnoreRangeRawDepthId = Shader.PropertyToID("NearIgnoreRangeRawDepth");
+
     /// <summary>The <c>NearIgnoreRect</c> source-pixel rectangle.</summary>
     internal static readonly int NearIgnoreRectId = Shader.PropertyToID("NearIgnoreRect");
 
@@ -181,9 +190,6 @@ internal static class ShaderIds
 
     /// <summary>The <c>OpticMarginVP</c> margin view-projection matrix.</summary>
     internal static readonly int OpticMarginVpId = Shader.PropertyToID("OpticMarginVP");
-
-    /// <summary>The <c>OpticRingHold</c> flag.</summary>
-    internal static readonly int OpticRingHoldId = Shader.PropertyToID("OpticRingHold");
 
     #endregion
 

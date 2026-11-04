@@ -98,9 +98,10 @@ internal sealed class HideScheduler
     /// <returns>True when a new frame began and the caller must reset its own per-frame counters too.</returns>
     internal bool BeginFrame()
     {
-        if (_budgetFrame == Time.frameCount)
+        int frame = Time.frameCount;
+        if (_budgetFrame == frame)
             return false;
-        _budgetFrame = Time.frameCount;
+        _budgetFrame = frame;
         _hideAttempts = _queueVisits = _statusChecks = 0;
         return true;
     }
@@ -208,6 +209,8 @@ internal sealed class HideScheduler
         int checkBudget = _settings.MaxExternalStatusChecksPerFrame.Value;
         int inspect = Math.Min(_queue.RetryCount, Math.Max(0, checkBudget - _statusChecks));
         var retryMetrics = RuntimeMeasurement.Active;
+        // Constant within the frame; read on the first slot that reaches the status check, as before.
+        float now = float.NaN;
         long retryStart = retryMetrics?.Begin() ?? 0;
         for (int checkedEntry = 0; checkedEntry < inspect && _queue.RetryCount > 0; checkedEntry++)
         {
@@ -220,12 +223,14 @@ internal sealed class HideScheduler
                 RemoveRetry(index);
                 continue;
             }
-            if (Time.unscaledTime < _queue.NextStatusCheck(index))
+            if (float.IsNaN(now))
+                now = Time.unscaledTime;
+            if (now < _queue.NextStatusCheck(index))
             {
                 _retryCursor++;
                 continue;
             }
-            _queue.SetNextStatusCheck(index, Time.unscaledTime + StatusCheckInterval);
+            _queue.SetNextStatusCheck(index, now + StatusCheckInterval);
             ExternalDisabledChecks++;
             var r = _registry.Renderer(index);
             if (r != null && r.enabled && !r.forceRenderingOff && (_registry.GameObject(index) ?? r.gameObject).activeInHierarchy)

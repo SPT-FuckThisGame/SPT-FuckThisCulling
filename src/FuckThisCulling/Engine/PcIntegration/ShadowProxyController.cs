@@ -164,17 +164,19 @@ internal sealed class ShadowProxyController
     /// <param name="cameraMask">The gameplay camera's culling mask.</param>
     internal void CollectSibling(MeshRenderer renderer, int cameraMask)
     {
-        if (_rendererGroups != null ||
-            !renderer.enabled || !renderer.gameObject.activeInHierarchy || renderer.forceRenderingOff ||
+        if (_rendererGroups != null || !renderer.enabled)
+            return;
+        var gameObject = renderer.gameObject;
+        if (!gameObject.activeInHierarchy || renderer.forceRenderingOff ||
             _gate.Owned.Contains(renderer) ||
             _gate.Proxies.Contains(renderer) || _gate.ShadowLods.Contains(renderer))
         {
             return;
         }
 
-        int layer = 1 << renderer.gameObject.layer;
+        int layer = 1 << gameObject.layer;
         if ((cameraMask & layer) == 0 || (_registry.ReservedLayerMask & layer) != 0 ||
-            renderer.gameObject.scene.path.Replace('\\', '/').IndexOf("/Locations/", System.StringComparison.OrdinalIgnoreCase) < 0)
+            gameObject.scene.path.Replace('\\', '/').IndexOf("/Locations/", System.StringComparison.OrdinalIgnoreCase) < 0)
         {
             return;
         }

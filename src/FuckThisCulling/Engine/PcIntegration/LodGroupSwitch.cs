@@ -289,9 +289,10 @@ internal sealed class LodGroupSwitch
     {
         if (!_disableLods)
             return;
-        if (_budgetFrame != Time.frameCount)
+        int frame = Time.frameCount;
+        if (_budgetFrame != frame)
         {
-            _budgetFrame = Time.frameCount;
+            _budgetFrame = frame;
             _attempts = 0;
             Audit();
         }

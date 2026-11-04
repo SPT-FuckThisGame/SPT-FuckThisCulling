@@ -4,7 +4,12 @@ Full dated record: [docs/history.md](docs/history.md). Decisions D1–D9 are in 
 
 ## Unreleased
 
+### Added
+- Setting `[Near occluders] IgnoreRangeMetres` (live, 10–100, default 50).
+
 ### Changed
+- `[Near occluders]` ignore no longer treats an ignored near pixel as infinitely far, which revealed everything behind any near wall, door or scope housing up to the far plane (mass reveals and slow culling rebuilds). It now reads as geometry at the new `IgnoreRangeMetres` distance (10–100 m, default 50), so only objects nearer than that can be revealed through the ignored box. The ignore is also off while an optic is aimed (the weapon and scope are already covered by `IgnoreActors`). Unverified in game.
+- Optic margin ring: FPS-occluded geometry that the scope does not see but that lies inside the margin cone now always keeps its current state (hold, reason 34). The reveal-after-motion fallback (more than `MotionToleranceMetres` from the scope-in position) is removed, because with `IgnoreActors` the occlusion left inside the cone is real world geometry or the actor hold; a scoped census had shown 24.4k ring reveals covering most of the screen after moving more than 1.5 m. The cone is now 1.15x the scope's field of view (capped at 75°) and is no longer widened by the lens footprint. Unverified in game.
 - Internal refactor of the engine, the Perfect Culling gate and the diagnostics into single-owner components (`docs/FTC_REFACTOR_PLAN_AMENDMENTS_PLAN_MERGED.md`). Behaviour, persisted settings, census/trace output and mode values are unchanged; measured CPU cost per consume is about 3–5% higher in Editor captures.
 
 ### Fixed

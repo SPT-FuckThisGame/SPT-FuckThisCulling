@@ -145,7 +145,8 @@ internal sealed class RetainedConsumeEntry
             rejection = "awaiting result; visibility retained";
             return false;
         }
-        resultAge = Time.frameCount - retained.frame;
+        int frame = Time.frameCount;
+        resultAge = frame - retained.frame;
         reason = Stale(retained, c);
         metrics?.Add(RuntimeMetrics.Counter.ConsumedSourceAgeFrames, resultAge);
         metrics?.Add(RuntimeMetrics.Counter.ConsumedAgeSamples);
@@ -153,7 +154,7 @@ internal sealed class RetainedConsumeEntry
         {
             if (retained.metricReadSession == metrics.Id)
             {
-                metrics.Add(RuntimeMetrics.Counter.ConsumedCompletionAgeFrames, Time.frameCount - retained.metricReadFrame);
+                metrics.Add(RuntimeMetrics.Counter.ConsumedCompletionAgeFrames, frame - retained.metricReadFrame);
                 metrics.Add(RuntimeMetrics.Counter.ConsumedCompletionAgeSamples);
             }
             else

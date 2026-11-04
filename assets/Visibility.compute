@@ -13,11 +13,12 @@ int Reversed;
 RWStructuredBuffer<uint> DepthInfo;
 int RecordSource;
 int SourceToken;
-// Near-occluder ignore: a VALID raw depth nearer than NearIgnoreRawDepth inside NearIgnoreRect (source pixels x0,y0,x1,y1; max exclusive) reads as far.
-// Bound on every FPS/optic dispatch; NearIgnoreEnabled==0 leaves every sample untouched.
-int NearIgnoreEnabled;float NearIgnoreRawDepth;int4 NearIgnoreRect;
+// Near-occluder ignore: a VALID raw depth nearer than NearIgnoreRawDepth inside NearIgnoreRect (source pixels x0,y0,x1,y1; max exclusive) reads as NearIgnoreRangeRawDepth,
+// the raw depth of the range cap (linear view depth IgnoreRangeMetres), not as far: a near wall still occludes everything beyond the cap, so the ignore can never reveal geometry past it.
+// Bound on every FPS/optic dispatch; NearIgnoreEnabled==0 leaves every sample untouched (the FPS dispatch binds it 0 while the optic is live).
+int NearIgnoreEnabled;float NearIgnoreRawDepth;float NearIgnoreRangeRawDepth;int4 NearIgnoreRect;
 
-// Actor mask (R8, 1 = EFT character/hands stencil, from the engine's actor pass or FuckTheseFX): a masked full-resolution sample reads as far, exactly like the near ignore.
+// Actor mask (R8, 1 = EFT character/hands stencil, from the engine's actor pass or FuckTheseFX): a masked full-resolution sample reads as far (see IgnoreOccluders for its precedence over the near ignore).
 // IgnoreActors==0 (the dummy mask is bound then) leaves every sample untouched. Loads outside the mask return 0, so a size mismatch is simply unmasked.
 Texture2D<float> ActorMask;int IgnoreActors;
 // Hidden-only actor hold. With ActorChain!=0 an actor pixel is stored as the NEAR depth with the float sign bit set (the "actor flag") in level 0,
@@ -35,7 +36,7 @@ float IgnoreNearDepth(float s,int2 p)
 {
     [branch]if(NearIgnoreEnabled==0||any(p<NearIgnoreRect.xy)||any(p>=NearIgnoreRect.zw))return s;
     // Comparisons are false for NaN, so invalid samples keep their raw value (and their invalid handling).
-    return s>=0&&s<=1&&(Reversed!=0?s>NearIgnoreRawDepth:s<NearIgnoreRawDepth)?FarDepth():s;
+    return s>=0&&s<=1&&(Reversed!=0?s>NearIgnoreRawDepth:s<NearIgnoreRawDepth)?NearIgnoreRangeRawDepth:s;
 }
 float WithActorFlag(float depth){return asfloat(asuint(depth)|0x80000000u);}
 float SplitActor(float v,out bool actor)
@@ -50,6 +51,8 @@ float SplitActor(float v,out bool actor)
 // One stored chain value as the current lane reads it (see ActorChain).
 float ChainDepth(float v){bool actor;float d=SplitActor(v,actor);return actor&&!gHoldLane?FarDepth():d;}
 // Raw sample -> occluder depth. actor is true when ActorChain!=0 and an actor pixel was replaced by the flagged NEAR depth; without ActorChain an actor pixel reads as far.
+// Precedence: the actor mask wins over the near ignore. The near ignore only rewrites a pixel the mask does not claim, so an actor pixel inside the ignore box keeps exactly its actor reading
+// (far for a normal lane, the flagged near depth for the hold chain) and never reads the range depth; the hidden-only hold is therefore not weakened by the near ignore.
 float IgnoreOccluders(float s,int2 p,out bool actor)
 {
     actor=false;
@@ -108,7 +111,6 @@ RWStructuredBuffer<Result> Results;
 Texture2D<float> H0,H1,H2,H3,H4,H5,H6,H7,H8,H9,H10,H11,H12;
 float4x4 VP;
 float4x4 OpticMarginVP;
-int OpticRingHold;
 float3 CameraPosition;
 float NearZoneDistance;
 float4x4 NearZoneVP;
@@ -604,7 +606,7 @@ Result RefineHeldGlimpse(uint i,Box box,int2 p0,int2 p1,float nearest,Result r,f
 // reason: 1 inactive,2 camera inside,3 near crossing,4 invalid projection,
 // 5 depth-range crossing,6 invalid depth,10 behind camera,11..16 clip planes,
 // 20 destroyed,21 layer excluded,22 moved static bounds,30 source metadata,
-// 34 optic margin ring (state 3 hold / state 0 reveal),35 invalid optic source,
+// 34 optic margin ring (state 3 hold only),35 invalid optic source,
 // 36 exact fine-level occlusion,
 // 37 held glimpse (held box, visible area within HeldGlimpseMaxArea),
 // 39 decal visible-share tolerance (whole-cell visible share within configured budget),
@@ -804,9 +806,9 @@ void TestCompact(uint3 t:SV_DispatchThreadID,uint gi:SV_GroupIndex)
 }
 
 // The engine rebinds Evaluate globals to the optic view for these merge passes.
-// Boxes outside the widened optic frustum keep the FPS byte. In its margin ring,
-// FPS-outside boxes also keep their byte; FPS-occluded boxes hold while the eye
-// stays near the scope-in position, otherwise they fail open to visible.
+// Boxes outside the widened optic frustum keep the FPS byte. In its margin cone,
+// FPS-outside boxes also keep their byte; FPS-occluded boxes the optic reports outside always hold (state 3 / reason 34),
+// because with the actor mask the remaining FPS occlusion is real geometry or the actor hold.
 // An invalid optic source reveals only boxes inside the widened optic frustum.
 bool InsideOpticMargin(Box box)
 {
@@ -828,7 +830,7 @@ uint MergeOpticWord(uint packed,uint start,bool sourceValid)
             {
                 Result r=EvaluateOptic(start+lane);
                 if(r.state==3&&fs==3u)continue;
-                if(r.state==3&&fs==1u){r.state=OpticRingHold!=0?3u:0u;r.reason=34;}
+                if(r.state==3&&fs==1u)r.reason=34;
                 o=(r.state&3u)|((r.reason&63u)<<2);
             }
             uint os=o&3u;

@@ -10,8 +10,8 @@ if(shader==null){bundle.Unload(true);throw new Exception("Packaged compute unava
 const int size=128;
 var boxType=assembly.GetType("FuckThisCulling.Engine.QueryBoxes",true).GetNestedType("Box",BindingFlags.NonPublic);
 var buffers=new List<ComputeBuffer>();var textures=new List<Texture2D>();var targets=new List<RenderTexture>();var failures=new List<string>();
-int remaining=48; // Five exact cases x two Z conventions x full/compact, four optic merges, twelve policy/detail cases x two Z conventions.
-var state=new Dictionary<string,object>{{"status","pending"},{"checks",0},{"expectedChecks",216},{"errors",0},{"callbacks",0},{"expectedCallbacks",remaining},{"version",assembly.GetName().Version.ToString()}};
+int remaining=46; // Five exact cases x two Z conventions x full/compact, two optic merges, twelve policy/detail cases x two Z conventions.
+var state=new Dictionary<string,object>{{"status","pending"},{"checks",0},{"expectedChecks",206},{"errors",0},{"callbacks",0},{"expectedCallbacks",remaining},{"version",assembly.GetName().Version.ToString()}};
 AppDomain.CurrentDomain.SetData(key,state);
 void Check(bool okay,string label){state["checks"]=(int)state["checks"]+1;if(!okay){state["errors"]=(int)state["errors"]+1;failures.Add(label);}}
 void Finish()
@@ -21,7 +21,7 @@ void Finish()
     if((int)state["checks"]!=(int)state["expectedChecks"]||(int)state["callbacks"]!=(int)state["expectedCallbacks"]){state["errors"]=(int)state["errors"]+1;failures.Add("completion counts expected "+state["expectedChecks"]+" checks/"+state["expectedCallbacks"]+" callbacks observed "+state["checks"]+"/"+state["callbacks"]);}
     state["failures"]=string.Join("\n",failures);state["status"]=(int)state["errors"]==0?"PASS":"FAIL";
     System.IO.Directory.CreateDirectory("@@OUT@@");
-    System.IO.File.WriteAllText("@@OUT@@/exact-refinement-gpu-fixture.txt","EXACT_REFINEMENT_GPU_FIXTURE status="+state["status"]+" checks="+state["checks"]+" errors="+state["errors"]+" callbacks="+state["callbacks"]+"; packaged TestBounds/TestCompact, CopyDepth/ReduceDepth and MergeOptic; exact refinement, held-glimpse budget and policy gates, larger detail-hole span, held tiny-detail hysteresis band and optic ring hold/reveal/FPS-outside preservation; both Z conventions; all resources retired. Synthetic only, no live visual or performance acceptance.\n"+state["failures"]);
+    System.IO.File.WriteAllText("@@OUT@@/exact-refinement-gpu-fixture.txt","EXACT_REFINEMENT_GPU_FIXTURE status="+state["status"]+" checks="+state["checks"]+" errors="+state["errors"]+" callbacks="+state["callbacks"]+"; packaged TestBounds/TestCompact, CopyDepth/ReduceDepth and MergeOptic; exact refinement, held-glimpse budget and policy gates, larger detail-hole span, held tiny-detail hysteresis band and optic ring hold/FPS-outside preservation; both Z conventions; all resources retired. Synthetic only, no live visual or performance acceptance.\n"+state["failures"]);
 }
 ComputeBuffer Buffer(int count,int stride){var b=new ComputeBuffer(count,stride);buffers.Add(b);return b;}
 ComputeBuffer Boxes(int count,Vector3 center,Vector3 extent)
@@ -122,24 +122,22 @@ for(int reverse=0;reverse<2;reverse++)for(int scenario=0;scenario<5;scenario++)
     // Both boxes are inside the widened margin (|x|<1), but wholly outside the optic (x>.25).
     var opticVP=p;opticVP.m00=4;
     cb.SetComputeMatrixParam(shader,"VP",opticVP);cb.SetComputeMatrixParam(shader,"RasterVP",opticVP);cb.SetComputeMatrixParam(shader,"OpticMarginVP",p);cb.SetComputeIntParam(shader,"BoxCount",2);
-    for(int hold=0;hold<2;hold++)
+    // The margin ring only holds: no hold scalar exists, so the FPS-occluded lane is state 3 / reason 34 regardless of any eye motion.
+    string mergeLabel="opticRing z="+rev;
+    uint fpsOccluded=1u|(36u<<2),fpsOutside=3u|(12u<<2);var merged=Buffer(5,4);merged.SetData(new uint[]{size,size,0,(uint)token,fpsOccluded|(fpsOutside<<8)});
+    int mergeKernel=shader.FindKernel("MergeOptic");Bind(mergeKernel,opticInput,info,merged,source,pyramid);cb.DispatchCompute(shader,mergeKernel,1,1,1);
+    cb.RequestAsyncReadback(merged,request=>
     {
-        int enabled=hold;string mergeLabel="opticRing z="+rev+" hold="+enabled;
-        uint fpsOccluded=1u|(36u<<2),fpsOutside=3u|(12u<<2);var merged=Buffer(5,4);merged.SetData(new uint[]{size,size,0,(uint)token,fpsOccluded|(fpsOutside<<8)});
-        int k=shader.FindKernel("MergeOptic");Bind(k,opticInput,info,merged,source,pyramid);cb.SetComputeIntParam(shader,"OpticRingHold",enabled);cb.DispatchCompute(shader,k,1,1,1);
-        cb.RequestAsyncReadback(merged,request=>
+        try
         {
-            try
-            {
-                Check(!request.hasError,mergeLabel+" readback");if(request.hasError)return;var data=request.GetData<uint>();Check(data.Length==5,mergeLabel+" ABI");if(data.Length!=5)return;
-                Check(data[0]==size&&data[1]==size&&data[2]==0&&data[3]==(uint)token,mergeLabel+" preserves FPS header");
-                uint ring=data[4]&255u,outside=(data[4]>>8)&255u,want=enabled==1?3u:0u;
-                Check((ring&3u)==want&&(ring>>2)==34u,mergeLabel+" FPS-occluded expected "+want+"/34 observed "+(ring&3u)+"/"+(ring>>2));
-                Check(outside==fpsOutside,mergeLabel+" FPS-outside expected unchanged 3/12 observed "+(outside&3u)+"/"+(outside>>2));
-            }
-            catch(Exception error){Check(false,mergeLabel+" exception "+error);}finally{Finish();}
-        });
-    }
+            Check(!request.hasError,mergeLabel+" readback");if(request.hasError)return;var data=request.GetData<uint>();Check(data.Length==5,mergeLabel+" ABI");if(data.Length!=5)return;
+            Check(data[0]==size&&data[1]==size&&data[2]==0&&data[3]==(uint)token,mergeLabel+" preserves FPS header");
+            uint ring=data[4]&255u,outside=(data[4]>>8)&255u;
+            Check((ring&3u)==3u&&(ring>>2)==34u,mergeLabel+" FPS-occluded expected 3/34 observed "+(ring&3u)+"/"+(ring>>2));
+            Check(outside==fpsOutside,mergeLabel+" FPS-outside expected unchanged 3/12 observed "+(outside&3u)+"/"+(outside>>2));
+        }
+        catch(Exception error){Check(false,mergeLabel+" exception "+error);}finally{Finish();}
+    });
 }
 for(int reverse=0;reverse<2;reverse++)for(int scenario=0;scenario<12;scenario++)
 {
@@ -201,4 +199,4 @@ for(int reverse=0;reverse<2;reverse++)for(int scenario=0;scenario<12;scenario++)
         catch(Exception error){Check(false,label+" exception "+error);}finally{Finish();}
     });
 }
-Graphics.ExecuteCommandBuffer(cb);cb.Release();return "Submitted exact-refinement GPU fixture: exact/coarse controls, optic ring truth table, held-glimpse gates, larger detail-hole span and held tiny-detail band, both Z conventions; "+state["expectedCallbacks"]+" readbacks pending. Fence/status/cleanup required before another GPU fixture.";
+Graphics.ExecuteCommandBuffer(cb);cb.Release();return "Submitted exact-refinement GPU fixture: exact/coarse controls, optic ring hold and FPS-outside preservation, held-glimpse gates, larger detail-hole span and held tiny-detail band, both Z conventions; "+state["expectedCallbacks"]+" readbacks pending. Fence/status/cleanup required before another GPU fixture.";

@@ -675,7 +675,7 @@ internal sealed class CullingCensus
                 "0 = state 0 without any diagnostic (EvaluateBox no longer emits it; unwritten/legacy packet bytes); 19 oriented projection rejected, fail-open before approximate refinements; " +
                 "23 coarse Hi-Z test failed at level 0 and no refinement ran/concluded; 24 exact walk reached a nonoccluding level-0 cell (visibility proven at the finest source); " +
                 "25 exact walk exhausted its 1024-cell read budget (inconclusive); 26 held-glimpse visible area beyond tolerance; 27 held-glimpse 1024-read cap (inconclusive); " +
-                "28 decal visible share exceeded; 29 tiny-hole visible. The last stage that ran wins. Reason 40 (near zone, counted above) and optic ring reveal 34 are separate state-0 values.");
+                "28 decal visible share exceeded; 29 tiny-hole visible. The last stage that ran wins. Reason 40 (near zone, counted above) is a separate state-0 value; optic ring 34 is a state-3 hold only.");
             summary.AppendLine("BehindReasons48To55=" + behindFarCount + " BehindReason56=" + behindNearCount + " BehindHiddenEntries=" + (hasEngine ? _ledger.BehindHiddenCount : -1) +
                 " BehindQueued=" + (hasEngine ? _behind.QueuedCount : -1) +
                 "; off-screen behind classification: 48..55 far behind (bucket = 8*angle from directly behind/(180-cone half)), 56 behind within the keep-clear radius; matching consumed raw reason. " +

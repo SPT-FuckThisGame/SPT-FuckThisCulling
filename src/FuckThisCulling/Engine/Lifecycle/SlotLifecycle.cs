@@ -198,7 +198,8 @@ internal sealed class SlotLifecycle
     /// next unused one (honoring the sealed capacity), resets every component's per-slot state on a reused slot and writes its first box.
     /// </summary>
     /// <param name="candidate">The candidate preparation or rediscovery produced.</param>
-    internal void AddPreparedCandidate(RendererRegistry.Candidate candidate)
+    /// <param name="geometryFresh">True when the candidate's matrix, bounds and static-batch flag were read from the renderer in this same synchronous step, so the placed slot need not re-read them.</param>
+    internal void AddPreparedCandidate(RendererRegistry.Candidate candidate, bool geometryFresh = false)
     {
         var registry = _registry;
         var renderer = candidate.Renderer;
@@ -239,7 +240,8 @@ internal sealed class SlotLifecycle
 
         _auditLanes.SetUnsupportedDriver(index, candidate.UnsupportedDriver);
         _heldMask.Sync(index);
-        registry.RefreshBounds(index);
+        if (!geometryFresh)
+            registry.RefreshBounds(index);
         registry.Index(index);
         if (_seams.Preparing())
         {

@@ -15,7 +15,7 @@ namespace FuckThisCulling.Engine;
 /// <item><description>CPU-side <see cref="VisibleReason"/> values (19, 23..29), the state-0 diagnostics below, classified by <see cref="IsDiagnostic"/> and <see cref="IsVisible"/>.</description></item>
 /// <item><description>
 /// Raw GPU state reasons, defined only by <c>assets/Visibility.compute</c> (the reason table above <c>EvaluateBox</c>) and used by CPU code as bare numbers (census,
-/// behind hides, change mask): 34 optic margin ring, 37 held glimpse, 39 decal visible-share tolerance, 40 near zone, 48..56 behind classes. 41 and 42 are retired
+/// behind hides, change mask): 34 optic margin ring (state 3 hold only, never state 0), 37 held glimpse, 39 decal visible-share tolerance, 40 near zone, 48..56 behind classes. 41 and 42 are retired
 /// (FPS lean margin and turn lead): never reuse them.
 /// </description></item>
 /// </list>

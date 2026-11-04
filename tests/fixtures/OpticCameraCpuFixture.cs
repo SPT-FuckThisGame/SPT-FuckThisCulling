@@ -67,8 +67,8 @@ try
     Reset();KitSet(KitOptic(engine),"_opticLive",true);Confirm(true);Check(!(bool)KitGet(KitConsumer(engine),"_holdNewOcclusion"),"optic-merged packets allow normal admission while optic is live");
     foreach(bool merged in new[]{false,true}){Reset();Confirm(merged);Check(!(bool)KitGet(KitConsumer(engine),"_holdNewOcclusion"),"inactive optic accepts in-flight packet regardless of merge flag="+merged);}
 
-    // The optic margin ring is canonical outside/hold, not a new occlusion proof.
-    const uint ringHold=3u|(34u<<2),ringReveal=34u<<2;
+    // The optic margin ring is canonical outside/hold (the shader never reveals with reason 34), not a new occlusion proof; an optic-visible lane is state 0 with an optic reason (23-25).
+    const uint ringHold=3u|(34u<<2),opticVisible=24u<<2;
     Reset();KitSet(KitOptic(engine),"_opticLive",true);Confirm(true);Consume(1u|1u<<8,true);
     Check(KitWaiting(engine,1)&&KitOccludedSamples(engine,1)>0&&!KitOwned(engine,1),"ring candidate starts unowned with actual occluded history and waiting confirmation");
     writes=(long)KitGetAny(engine,"StateWrites");hides=(long)KitGetAny(engine,"HideTransitions");
@@ -81,8 +81,8 @@ try
     writes=(long)KitGetAny(engine,"StateWrites");Consume(ringHold|ringHold<<8,true);
     Check(!KitOwned(engine,1)&&!renderers[1].forceRenderingOff&&!KitPending(engine,1)&&!KitWaiting(engine,1)&&!KitDesired(engine,1)&&!KitAdmitted(engine,1)&&KitOccludedSamples(engine,1)==0&&KitPendingCount(engine)==0,"merged 3/34 cancels an unowned pending hide and admission");
     Check(Owned()==1&&renderers[0].forceRenderingOff&&(long)KitGetAny(engine,"StateWrites")==writes,"pending ring cancellation preserves owned hide without native writes");
-    Consume(ringReveal|ringHold<<8,true);
-    Check(Owned()==0&&!KitOwned(engine,0)&&!renderers[0].forceRenderingOff&&(long)KitGetAny(engine,"StateWrites")>writes,"merged 0/34 immediately restores owned renderer");
+    Consume(opticVisible|ringHold<<8,true);
+    Check(Owned()==0&&!KitOwned(engine,0)&&!renderers[0].forceRenderingOff&&(long)KitGetAny(engine,"StateWrites")>writes,"merged optic-visible 0/24 immediately restores owned renderer");
 
     Reset();Confirm(false);KitCall(KitConfirmation(engine),"AddDesired",1);KitCall(KitCandidates(engine),"SetAdmitted",1,true);KitCall(KitScheduler(engine),"QueueHide",1);
     Check((int)KitGet(KitHideQueue(engine),"PendingHead")==1&&KitPendingCount(engine)==1,"transition starts with an actual pending hide");
@@ -98,7 +98,7 @@ try
     Check(!KitOwned(engine,1)&&(bool)KitGet(KitConsumer(engine),"_holdNewOcclusion"),"exit window keeps FPS-only packets reveal-only while the weapon lowers");
     KitSet(KitOptic(engine),"_opticExitHoldUntil",-1f);for(int sample=0;sample<confirmationSamples*2;sample++)Consume(1u|1u<<8);
     Check(KitOwned(engine,1),"after the exit window FPS-only packets hide normally");
-    string result="OPTIC_CAMERA_CPU_PASS checks="+checks+"; unsupported optic legacy restoration, live unmerged reveal-only consumption, merged/inactive confirmation, merged ring 3/34 owned hold and waiting/pending cancellation, 0/34 immediate restoration, rising-edge-only pending-hide clear without owned restoration. CPU-only; no rendering, shader dispatch or GPU/client-performance claim.";
+    string result="OPTIC_CAMERA_CPU_PASS checks="+checks+"; unsupported optic legacy restoration, live unmerged reveal-only consumption, merged/inactive confirmation, merged ring 3/34 owned hold and waiting/pending cancellation, merged optic-visible 0/24 immediate restoration, rising-edge-only pending-hide clear without owned restoration. CPU-only; no rendering, shader dispatch or GPU/client-performance claim.";
     System.IO.File.WriteAllText("@@OUT@@/optic-camera-cpu.txt",result);return result;
 }
 finally{KitRestoreAll(engine);foreach(var go in objects)if(go!=null)Object.DestroyImmediate(go);Object.DestroyImmediate(cameraObject);}

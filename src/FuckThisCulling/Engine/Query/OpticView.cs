@@ -74,7 +74,7 @@ internal sealed class OpticView
     #region State
 
     private const float OpticMarginFovScale = 1.15f;
-    private const float OpticLensMarginScale = 1.1f;
+    private const float OpticMarginMaxHalfAngle = 75f;
     private const float OpticExitHoldSeconds = .4f;
 
     /// <summary>The view captured this frame; written by <see cref="CaptureOpticView"/> (and the output size by the resource setup), read by <see cref="RecordOpticMerge"/>.</summary>
@@ -86,7 +86,7 @@ internal sealed class OpticView
         /// <summary>The GPU view-projection of the optic camera's own projection.</summary>
         internal Matrix4x4 RasterVP;
 
-        /// <summary>The view-projection that covers the optic and lens footprint.</summary>
+        /// <summary>The view-projection of the margin cone around the optic axis.</summary>
         internal Matrix4x4 MarginVP;
 
         /// <summary>The depth projection terms of the query projection.</summary>
@@ -124,7 +124,6 @@ internal sealed class OpticView
         internal RenderingPath Path;
     }
 
-    private readonly PluginSettings _settings;
     private readonly IEngineHost _host;
     private readonly QueryBoxes _boxes;
     private readonly HideScheduler _scheduler;
@@ -155,18 +154,10 @@ internal sealed class OpticView
     private bool _wasOpticLive;
     private AttachSignature _diagnosticOpticAttach;
     private CapturedView _view;
-    private Vector3 _opticRingAnchor;
-    private bool _opticRingAnchorValid;
     private float _opticExitHoldUntil = -1;
 
     /// <summary>Optic merge dispatches recorded.</summary>
     internal long OpticMergedQueries;
-
-    /// <summary>Optic merges recorded with the ring hold on (the eye stayed within the motion distance of the scope-in position).</summary>
-    internal long OpticRingHoldMerges;
-
-    /// <summary>Optic merges recorded with the ring revealing.</summary>
-    internal long OpticRingRevealMerges;
 
     /// <summary>Whether the optic camera rendered this frame, as last observed by <see cref="ObserveOpticLive"/>.</summary>
     internal bool Live => _opticLive;
@@ -184,7 +175,6 @@ internal sealed class OpticView
     #region Construction
 
     /// <summary>Creates the optic view with no GPU resources; they are created lazily when the optic camera first renders.</summary>
-    /// <param name="settings">The plugin settings; the motion distance is read live.</param>
     /// <param name="host">Supplies the engine-live flag and the A/D mode, and receives the unsupported report.</param>
     /// <param name="boxes">The query boxes whose coverage values the merge binds.</param>
     /// <param name="scheduler">The hide scheduler whose pending hides an optic edge clears.</param>
@@ -194,10 +184,9 @@ internal sealed class OpticView
     /// <param name="nearZone">The near-zone binding.</param>
     /// <param name="nearIgnore">The near-occluder ignore binding.</param>
     /// <param name="seams">The engine-root state and operations.</param>
-    internal OpticView(PluginSettings settings, IEngineHost host, QueryBoxes boxes, HideScheduler scheduler, HeldMask heldMask, BehindHides behind, DecalPolicy decal,
+    internal OpticView(IEngineHost host, QueryBoxes boxes, HideScheduler scheduler, HeldMask heldMask, BehindHides behind, DecalPolicy decal,
         NearZone nearZone, NearOccluderIgnore nearIgnore, RootSeams seams)
     {
-        _settings = settings;
         _host = host;
         _boxes = boxes;
         _scheduler = scheduler;
@@ -386,7 +375,7 @@ internal sealed class OpticView
     private void RecordOpticPyramid(ComputeShader shader, int copyKernel, int reduceKernel)
     {
         var cb = _opticCommands;
-        cb.SetComputeIntParam(shader, ShaderIds.ReversedId, SystemInfo.usesReversedZBuffer ? 1 : 0);
+        cb.SetComputeIntParam(shader, ShaderIds.ReversedId, ShaderIds.ReversedZ ? 1 : 0);
         cb.SetComputeIntParam(shader, ShaderIds.SourceTokenId, 0);
         // The optic pyramid is built from the optic's own depth; the FPS near-ignore box must never reach it.
         _nearIgnore.BindNearIgnore(cb, shader, null, 0, 0, true);
@@ -487,7 +476,7 @@ internal sealed class OpticView
 
     /// <summary>
     /// Captures the optic view at the optic camera's pre-render: the query and raster view-projections, the depth projection terms and the margin
-    /// view-projection that covers the optic and lens footprint. Nothing happens while the engine is inactive, frozen, not live, outside mode D or without resources.
+    /// view-projection of the cone around the optic axis. Nothing happens while the engine is inactive, frozen, not live, outside mode D or without resources.
     /// </summary>
     /// <param name="shader">The visibility compute shader.</param>
     /// <param name="copyKernel">The depth copy kernel.</param>
@@ -503,48 +492,30 @@ internal sealed class OpticView
         _view.DepthProjection = StableProjection.DepthProjectionTerms(ref gpuProjection);
         _view.QueryVP = gpuProjection * view;
         _view.RasterVP = GL.GetGPUProjectionMatrix(projection, false) * view;
-        _view.Position = _opticCamera.transform.position;
+        var opticTransform = _opticCamera.transform;
+        _view.Position = opticTransform.position;
         _view.Near = _opticCamera.nearClipPlane;
         _view.Fov = _opticCamera.fieldOfView;
-        // The margin covers the optic view and lens footprint where FPS depth cannot vouch
-        // for geometry. Ring results hold existing state near the scope-in position
-        // instead of revealing geometry behind the eyepiece.
+        // The margin cone covers the optic view where FPS depth cannot vouch for geometry. FPS-occluded
+        // boxes inside it hold existing state (reason 34): with the actor mask the remaining FPS occlusion
+        // is real geometry or the actor hold, so there is no reveal fallback.
         var eye = _seams.GameplayCamera().transform.position;
-        var rotation = _opticCamera.transform.rotation;
-        float marginHalf = _view.Fov * .5f * OpticMarginFovScale;
-        var sight = _opticManager != null && _opticManager.OpticCameraManager != null ? _opticManager.OpticCameraManager.CurrentOpticSight : null;
-        var lens = sight != null ? sight.LensRenderer : null;
-        if (lens != null)
-        {
-            var b = lens.bounds;
-            var toLens = b.center - eye;
-            float d = toLens.magnitude;
-            if (d > .001f)
-            {
-                marginHalf = Mathf.Max(
-                    marginHalf,
-                    (Vector3.Angle(rotation * Vector3.forward, toLens) + Mathf.Atan(b.extents.magnitude / d) * Mathf.Rad2Deg) * OpticLensMarginScale);
-            }
-        }
-        marginHalf = Mathf.Min(marginHalf, 75f);
+        var rotation = opticTransform.rotation;
+        float marginHalf = Mathf.Min(_view.Fov * .5f * OpticMarginFovScale, OpticMarginMaxHalfAngle);
         var marginView = Matrix4x4.Inverse(Matrix4x4.TRS(eye, rotation, new Vector3(1, 1, -1)));
         _view.MarginVP = GL.GetGPUProjectionMatrix(Matrix4x4.Perspective(marginHalf * 2, 1, _view.Near, _opticCamera.farClipPlane), false) * marginView;
         _opticBuiltFrame = Time.frameCount;
     }
 
     /// <summary>
-    /// Derives the live flag from this frame's optic render and handles the two edges: rising records the ring anchor, falling starts the exit hold; both clear
-    /// the pending hides.
+    /// Derives the live flag from this frame's optic render and handles the two edges: rising and falling both clear the pending hides, and falling starts the
+    /// exit hold.
     /// </summary>
     internal void ObserveOpticLive()
     {
         _opticLive = _opticFrame == Time.frameCount;
         if (_opticLive && !_wasOpticLive)
         {
-            var camera = _seams.GameplayCamera();
-            _opticRingAnchorValid = camera != null;
-            if (_opticRingAnchorValid)
-                _opticRingAnchor = camera.transform.position;
             _scheduler.ClearPending();
             Metrics?.Add(RuntimeMetrics.Counter.OpticTransitions);
         }
@@ -611,10 +582,6 @@ internal sealed class OpticView
         _seams.BindBoxAxes(cb, kernel);
         for (int i = 0; i < 13; i++)
             cb.SetComputeTextureParam(shader, kernel, ShaderIds.HizIds[i], _opticLevels[Math.Min(i, _opticLevels.Count - 1)]);
-        // Occlusion from an unchanged eye position is independent of view direction:
-        // pre-ADS proof stays valid behind the eyepiece; farther movement falls back to reveal.
-        bool ringHold = _opticRingAnchorValid && Vector3.Distance(slot.position, _opticRingAnchor) <= _settings.MotionDistance.Value;
-        cb.SetComputeIntParam(shader, ShaderIds.OpticRingHoldId, ringHold ? 1 : 0);
         _decal.BindDecalPolicy(cb, shader, true);
         _nearZone.BindNearZone(cb, shader, slot, true);
         _behind.BindDisabled(cb, shader);
@@ -627,10 +594,6 @@ internal sealed class OpticView
         slot.opticMerged = true;
         OpticMergedQueries++;
         Metrics?.Add(RuntimeMetrics.Counter.OpticMergedQueries);
-        if (ringHold)
-            OpticRingHoldMerges++;
-        else
-            OpticRingRevealMerges++;
     }
 
     #endregion

@@ -62,8 +62,9 @@ internal sealed class RestoreTriggers
     /// <param name="mask">The culling mask the engine was prepared for.</param>
     internal string Stale(in RetainedSample sample, Camera current, int generation, int width, int height, int mask)
     {
-        float translation = Vector3.Distance(sample.Position, current.transform.position);
-        float rotation = Quaternion.Angle(sample.Rotation, current.transform.rotation);
+        var t = current.transform;
+        float translation = Vector3.Distance(sample.Position, t.position);
+        float rotation = Quaternion.Angle(sample.Rotation, t.rotation);
         float projectionDelta = 0;
         var p = current.projectionMatrix;
         var source = sample.Projection;

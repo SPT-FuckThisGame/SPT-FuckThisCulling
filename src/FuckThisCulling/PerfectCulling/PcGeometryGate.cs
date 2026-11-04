@@ -398,7 +398,8 @@ internal sealed class PcGeometryGate
     }
     /// <summary>True for a loaded map component outside a player hierarchy, i.e. one whose lifecycle changes baked map membership.</summary>
     /// <param name="component">The component.</param>
-    internal static bool MapComponent(Component component) => SceneObject(component) &&
+    // LocationScene already requires a loaded scene, so SceneObject would only repeat the native scene lookup.
+    internal static bool MapComponent(Component component) => component != null &&
         StartupPreparation.LocationScene(component.gameObject.scene) && component.GetComponentInParent<EFT.Player>(true) == null;
     private static bool MapGroup(PerfectCullingBakeGroup group)
     {
@@ -612,7 +613,8 @@ internal sealed class PcGeometryGate
     /// <param name="component">The component; null is false.</param>
     internal static bool SceneObject(Component component)
     {
-        return component != null && component.gameObject.scene.IsValid() && component.gameObject.scene.isLoaded;
+        // One native scene lookup: Scene.isLoaded is false for invalid/unloaded handles, so IsValid() would only repeat the lookup.
+        return component != null && component.gameObject.scene.isLoaded;
     }
 
     /// <summary>

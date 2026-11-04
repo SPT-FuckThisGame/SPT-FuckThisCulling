@@ -498,14 +498,16 @@ internal sealed class QueryPipeline
     internal bool BeginSubmit(Camera c)
     {
         var coverage = _boxes.Coverage;
-        if (c.pixelWidth != _width || c.pixelHeight != _height || c.cullingMask != _mask || coverage.DetailMode > 0 && _detailPixels.DetailDisplaySize() != coverage.DetailOutputSize)
+        // c is the camera the root's delegate returns (PreRender matched it), so the size read here is the one DetailDisplaySize would read.
+        int width = c.pixelWidth, height = c.pixelHeight;
+        if (width != _width || height != _height || c.cullingMask != _mask || coverage.DetailMode > 0 && _detailPixels.DetailDisplaySize(c, width, height) != coverage.DetailOutputSize)
         {
             if (_seams.DiagnosticAvailable())
             {
-                var display = coverage.DetailMode > 0 ? _detailPixels.DetailDisplaySize() : coverage.DetailOutputSize;
+                var display = coverage.DetailMode > 0 ? _detailPixels.DetailDisplaySize(c, width, height) : coverage.DetailOutputSize;
                 _seams.Diagnostic("PreRender camera layout restore:" +
-                    (c.pixelWidth != _width ? " pixelWidth=" + _width + "->" + c.pixelWidth : "") +
-                    (c.pixelHeight != _height ? " pixelHeight=" + _height + "->" + c.pixelHeight : "") +
+                    (width != _width ? " pixelWidth=" + _width + "->" + width : "") +
+                    (height != _height ? " pixelHeight=" + _height + "->" + height : "") +
                     (c.cullingMask != _mask ? " cullingMask=0x" + _mask.ToString("X8") + "->0x" + c.cullingMask.ToString("X8") : "") +
                     (coverage.DetailMode > 0 && display != coverage.DetailOutputSize ? " DetailDisplaySize=" + coverage.DetailOutputSize + "->" + display : ""));
             }
@@ -546,7 +548,9 @@ internal sealed class QueryPipeline
         }
         try
         {
-            PrepareQuerySlot(slot);
+            // BeginSubmit stamped this callback's frame; the root runs it first in the same synchronous PreRender.
+            int frame = _lastQuery;
+            PrepareQuerySlot(slot, frame);
             slot.diagnosticWidth = _width;
             slot.diagnosticHeight = _height;
             slot.diagnosticMask = _mask;
@@ -555,7 +559,7 @@ internal sealed class QueryPipeline
             Submitted++;
             var metrics = _seams.Metrics();
             metrics?.Add(RuntimeMetrics.Counter.Submissions);
-            _lastSubmissionFrame = Time.frameCount;
+            _lastSubmissionFrame = frame;
             metrics?.Add(RuntimeMetrics.Counter.FullQuerySubmissions);
         }
         catch
@@ -577,11 +581,11 @@ internal sealed class QueryPipeline
         metrics?.Add(RuntimeMetrics.Counter.BoundsUploadElements, stats.Elements);
     }
 
-    private void CaptureSource(QuerySlot slot)
+    private void CaptureSource(QuerySlot slot, int frame)
     {
         var camera = _seams.GameplayCamera();
         var transform = camera.transform;
-        slot.frame = Time.frameCount;
+        slot.frame = frame;
         slot.position = transform.position;
         slot.rotation = transform.rotation;
         slot.projection = camera.projectionMatrix;
@@ -606,11 +610,11 @@ internal sealed class QueryPipeline
         return slot.censusQueryVP = gpuProjection * view;
     }
 
-    private void PrepareQuerySlot(QuerySlot slot)
+    private void PrepareQuerySlot(QuerySlot slot, int frame)
     {
         slot.token = ++_serial;
         slot.generation = _guards.Generation;
-        CaptureSource(slot);
+        CaptureSource(slot, frame);
     }
 
     #endregion
@@ -631,10 +635,12 @@ internal sealed class QueryPipeline
             Marshal.WriteInt32(slot.packet, slot.token);
             cb.IssuePluginEventAndData(_timing.Callback, 0, slot.packet);
         }
-        cb.SetComputeIntParam(_shader, ShaderIds.ReversedId, SystemInfo.usesReversedZBuffer ? 1 : 0);
+        cb.SetComputeIntParam(_shader, ShaderIds.ReversedId, ShaderIds.ReversedZ ? 1 : 0);
         cb.SetComputeIntParam(_shader, ShaderIds.SourceTokenId, slot.token);
-        // One bind covers the level-0 copy and the query kernel's FullDepth reads.
-        _nearIgnore.BindNearIgnore(cb, _shader, slot, _width, _height, false);
+        // One bind covers the level-0 copy and the query kernel's FullDepth reads. The ignore is bound disabled while the optic is live (the same flag that makes FPS packets reveal-only and runs the optic merge):
+        // the scope and weapon are already covered by the hands stencil (IgnoreActors), and an ignored near scope housing must not reveal the level behind it. Live is current here: the root's PreCull
+        // ran ObserveOpticLive for this camera and frame before PreRender records, and the optic camera renders (and stamps its frame) before the FPS camera. It drops with the optic, not with the exit hold.
+        _nearIgnore.BindNearIgnore(cb, _shader, slot, _width, _height, _optic.Live);
         int level0Kernel = _copyKernel;
         int kernel = _queryKernel;
         // The mask is drawn before the level-0 copy and read by it and by the query's full-depth refinements.

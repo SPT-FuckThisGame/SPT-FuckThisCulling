@@ -299,7 +299,7 @@ internal sealed class PreparedHandoff
     {
         if (_registry.IsScanned(renderer))
             return;
-        _lifecycle.AddPreparedCandidate(new RendererRegistry.Candidate(renderer, filter, materials, PreparationWalker.AncestorContext.Above(renderer.transform).ToOwners()));
+        _lifecycle.AddPreparedCandidate(new RendererRegistry.Candidate(renderer, filter, materials, PreparationWalker.AncestorContext.Above(renderer.transform).ToOwners()), true);
     }
 
     #endregion

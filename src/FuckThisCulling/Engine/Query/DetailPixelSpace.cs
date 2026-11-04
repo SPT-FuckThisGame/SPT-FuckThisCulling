@@ -13,6 +13,9 @@ internal sealed class DetailPixelSpace
     private readonly Func<Camera> _camera;
     private Vector2 _detailNativeOutput, _detailScreenSize, _detailSourceSize;
     private Rect _detailViewport;
+    // The SSAA component of the camera it was resolved for; the camera is the cache key, compared by reference.
+    private Camera _ssaaCamera;
+    private global::SSAA _ssaa;
 
     /// <summary>Creates the resolver over the gameplay camera the root currently holds.</summary>
     /// <param name="camera">Returns the current gameplay camera (the root replaces its camera when a prepared camera changes); null while absent.</param>
@@ -59,9 +62,18 @@ internal sealed class DetailPixelSpace
     }
 
     /// <summary>Resolves the display size of the current camera and records the inputs and provider; <see cref="Vector2.zero"/> disables the detail policy.</summary>
-    internal Vector2 DetailDisplaySize()
+    internal Vector2 DetailDisplaySize() => Resolve(_camera(), false, 0, 0);
+
+    /// <summary>
+    /// As <see cref="DetailDisplaySize()"/> for a caller that already read the pixel size of the current gameplay camera in the same synchronous step.
+    /// </summary>
+    /// <param name="camera">The current gameplay camera, the object the camera delegate returns.</param>
+    /// <param name="pixelWidth">The <c>pixelWidth</c> the caller read from <paramref name="camera"/> in this step.</param>
+    /// <param name="pixelHeight">The <c>pixelHeight</c> the caller read from <paramref name="camera"/> in this step.</param>
+    internal Vector2 DetailDisplaySize(Camera camera, int pixelWidth, int pixelHeight) => Resolve(camera, true, pixelWidth, pixelHeight);
+
+    private Vector2 Resolve(Camera camera, bool sourceKnown, int pixelWidth, int pixelHeight)
     {
-        var camera = _camera();
         _detailNativeOutput = Vector2.zero;
         _detailScreenSize = new Vector2(Screen.width, Screen.height);
         if (camera == null)
@@ -70,10 +82,17 @@ internal sealed class DetailPixelSpace
             return Vector2.zero;
         }
         _detailViewport = camera.rect;
-        _detailSourceSize = new Vector2(camera.pixelWidth, camera.pixelHeight);
+        _detailSourceSize = sourceKnown ? new Vector2(pixelWidth, pixelHeight) : new Vector2(camera.pixelWidth, camera.pixelHeight);
         try
         {
-            var ssaa = camera.GetComponent<global::SSAA>();
+            // SSAA is [RequireComponent(Camera)] and created with its camera, and EFT caches it per camera the same way (CameraManager.SSAA), so a component added to
+            // the same camera later is deliberately not seen. A destroyed cached component still fails the Unity null check below, like GetComponent returning null.
+            if (!ReferenceEquals(camera, _ssaaCamera))
+            {
+                _ssaa = camera.GetComponent<global::SSAA>();
+                _ssaaCamera = camera;
+            }
+            var ssaa = _ssaa;
             if (ssaa != null)
             {
                 if (!ssaa.isActiveAndEnabled)

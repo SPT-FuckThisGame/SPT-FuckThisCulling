@@ -358,7 +358,8 @@ internal sealed class CoverageLifecycle : IDisposable
                 var renderer = node.GetComponent<MeshRenderer>();
                 if (renderer != null)
                     _changedRenderers.Add(renderer);
-                for (int child = 0; child < node.childCount; child++)
+                int childCount = node.childCount;
+                for (int child = 0; child < childCount; child++)
                     _journalStack.Add(node.GetChild(child));
             }
         }

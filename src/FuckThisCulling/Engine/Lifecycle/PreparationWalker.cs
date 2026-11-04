@@ -32,9 +32,11 @@ internal sealed class PreparationWalker
         /// <summary>Marks the subtree blocked when <paramref name="blocked"/> is set; a block is never cleared.</summary>
         internal void Block(bool blocked) => _blocked |= blocked;
 
-        /// <summary>Folds <paramref name="t"/>'s own components into the context (self first, so the nearest owner wins) and latches a player as a block.</summary>
+        /// <summary>Folds <paramref name="t"/>'s own components into the context (self first, so the nearest owner wins). The caller has already rejected players.</summary>
         internal void Visit(Transform t)
         {
+            // Step rejects a blocked context or a Player on t before calling Visit, so t
+            // is never a player and the block cannot change here.
             // GetComponent includes disabled components and inactive GameObjects. Taking
             // self first is exactly the nearest-owner rule of GetComponentInParent(true).
             _loot = t.GetComponent<LootItem>() ?? _loot;
@@ -43,7 +45,6 @@ internal sealed class PreparationWalker
             _body = t.GetComponent<Rigidbody>() ?? _body;
             _animator = t.GetComponent<Animator>() ?? _animator;
             _animation = t.GetComponent<Animation>() ?? _animation;
-            _blocked |= t.GetComponent<EFT.Player>() != null;
         }
 
         /// <summary>The context of <paramref name="t"/>'s ancestors and itself, resolved with <c>GetComponentInParent(true)</c>; default for a null transform.</summary>

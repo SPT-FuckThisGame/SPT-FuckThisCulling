@@ -26,8 +26,10 @@ var baseProjection=GL.GetGPUProjectionMatrix(Matrix4x4.Perspective(60,1f,.1f,200
 var view=Matrix4x4.Scale(new Vector3(1,1,-1))*Matrix4x4.TRS(eye,Quaternion.identity,Vector3.one).inverse;
 var buffers=new List<ComputeBuffer>();var targets=new List<RenderTexture>();var uploads=new List<Texture>();var failures=new List<string>();
 int remaining=0;
-// Scenarios per Z convention x 2 readbacks x 3 checks, plus 7 tiny-hole batches per convention x 1 readback x 4 checks, plus 4 hold-pyramid batches x 1 readback x 8 checks, plus 2 oracle-distinction checks per convention.
-const int scenarioCount=5,tinyCount=7,holdCount=4;
+// Scenarios per Z convention x 2 readbacks x 3 checks, plus 10 tiny-hole batches per convention x 1 readback x 4 checks, plus 4 hold-pyramid batches x 1 readback x 8 checks, plus 2 oracle-distinction checks per convention.
+const int scenarioCount=5,tinyCount=10,holdCount=4;
+// The fixture's IgnoreRangeMetres (a test parameter, independent of the shipped default): near-ignored samples read as the raw depth of this view depth (an actor-masked sample never does: the mask wins).
+const float DefaultRange=30f;
 int expectedCallbacks=2*(scenarioCount*2+tinyCount+holdCount),expectedChecks=2*(scenarioCount*2*3+tinyCount*4+holdCount*8+2);
 var state=new Dictionary<string,object>{{"status","pending"},{"checks",0},{"expectedChecks",expectedChecks},{"errors",0},{"callbacks",0},{"expectedCallbacks",expectedCallbacks},{"version",assembly.GetName().Version.ToString()}};
 AppDomain.CurrentDomain.SetData(key,state);
@@ -45,7 +47,7 @@ void Finish()
     {
         state["failures"]=string.Join("\n",failures);state["status"]=(int)state["errors"]==0?"PASS":"FAIL";
         System.IO.Directory.CreateDirectory("@@OUT@@");
-        System.IO.File.WriteAllText("@@OUT@@/actor-mask-gpu-fixture.txt","ACTOR_MASK_GPU_FIXTURE status="+state["status"]+" checks="+state["checks"]+" errors="+state["errors"]+" callbacks="+state["callbacks"]+"; packaged CopyDepth/ReduceDepth/TestCompact with synthetic R8 masks: masked samples (valid and invalid) read as far in level 0 and in FullDepth tiny-hole refinement; unmasked samples, IgnoreActors=0, empty and dummy masks unchanged; composed with the near-occluder ignore; ReduceDepth inherits without re-applying; hidden-only hold (ActorChain, HeldMask bit 1): a hidden lane behind a masked block stays occluded through the flagged pyramid, the live mask and a flagged FullDepth while unhidden and held-only lanes read the actors as far and a far non-actor hole still reveals a hidden lane, with ActorChain off and HeldMaskValid 0 reading plain far; both Z conventions; all resources retired. Synthetic only: the camera stencil pass, FuckTheseFX reuse and live visuals are not covered.\n"+state["failures"]);
+        System.IO.File.WriteAllText("@@OUT@@/actor-mask-gpu-fixture.txt","ACTOR_MASK_GPU_FIXTURE status="+state["status"]+" checks="+state["checks"]+" errors="+state["errors"]+" callbacks="+state["callbacks"]+"; packaged CopyDepth/ReduceDepth/TestCompact with synthetic R8 masks: masked samples (valid and invalid) read as far in level 0 and in FullDepth tiny-hole refinement; unmasked samples, IgnoreActors=0, empty and dummy masks unchanged; composed with the near-occluder ignore (near-ignored pixels read the range depth, the actor mask wins over it, including a hidden lane that still reads masked near-ignorable pixels as near); ReduceDepth inherits without re-applying; hidden-only hold (ActorChain, HeldMask bit 1): a hidden lane behind a masked block stays occluded through the flagged pyramid, the live mask and a flagged FullDepth while unhidden and held-only lanes read the actors as far and a far non-actor hole still reveals a hidden lane, with ActorChain off and HeldMaskValid 0 reading plain far; both Z conventions; all resources retired. Synthetic only: the camera stencil pass, FuckTheseFX reuse and live visuals are not covered.\n"+state["failures"]);
     }
 }
 ComputeBuffer Buffer(int count,int stride){var b=new ComputeBuffer(count,stride);buffers.Add(b);return b;}
@@ -81,13 +83,17 @@ void ReadFloats(RenderTexture t,int w,int h,string label,float[] want,bool nanOr
 Matrix4x4 Projection(int rev){var p=baseProjection;if((rev==1)!=SystemInfo.usesReversedZBuffer)p.SetRow(2,p.GetRow(3)-p.GetRow(2));return p;}
 float RawDepth(Matrix4x4 p,float metres){var c=p*new Vector4(0,0,-metres,1);return c.z/c.w;}
 Vector4 Terms(Matrix4x4 p)=>(Vector4)depthTerms.Invoke(null,new object[]{p});
-// Mirrors VisibilityEngine.BindNearIgnore: the production parameter computation, disabled values (0, empty rect) when it declines.
+// Mirrors VisibilityEngine.BindNearIgnore: the production parameter computation (threshold, range cap, rect), disabled values (0, empty rect) when it declines.
+bool TryParams(Matrix4x4 p,int rev,float metres,float widthPercent,float heightPercent,int[] rect,out float raw,out float rangeRaw)
+{
+    var args=new object[]{Terms(p),rev==1,metres,DefaultRange,widthPercent,heightPercent,S,S,rect,0f,0f};
+    bool on=(bool)tryIgnore.Invoke(null,args);raw=(float)args[9];rangeRaw=(float)args[10];return on;
+}
 void BindIgnore(int rev,Matrix4x4 p,float metres,float widthPercent,float heightPercent)
 {
-    var rect=new int[4];var args=new object[]{Terms(p),rev==1,metres,widthPercent,heightPercent,S,S,rect,0f};
-    bool on=(bool)tryIgnore.Invoke(null,args);float raw=(float)args[8];
-    if(!on){raw=0;Array.Clear(rect,0,4);}
-    cb.SetComputeIntParam(shader,"NearIgnoreEnabled",on?1:0);cb.SetComputeFloatParam(shader,"NearIgnoreRawDepth",raw);cb.SetComputeIntParams(shader,"NearIgnoreRect",rect);
+    var rect=new int[4];bool on=TryParams(p,rev,metres,widthPercent,heightPercent,rect,out float raw,out float rangeRaw);
+    if(!on){raw=0;rangeRaw=0;Array.Clear(rect,0,4);}
+    cb.SetComputeIntParam(shader,"NearIgnoreEnabled",on?1:0);cb.SetComputeFloatParam(shader,"NearIgnoreRawDepth",raw);cb.SetComputeFloatParam(shader,"NearIgnoreRangeRawDepth",rangeRaw);cb.SetComputeIntParams(shader,"NearIgnoreRect",rect);
 }
 void Common(int rev,Matrix4x4 p,int token,int boxCount)
 {
@@ -137,7 +143,7 @@ float[] Reduce(float[] source,int sw,int sh,int rev)
     }
     return destination;
 }
-// Pyramid oracle: mixed near/far cells, NaN/negative/over-one/infinite samples; contract: near ignore (in-rect, valid, nearer than 0.5 m -> far) then actor mask (masked -> far, valid or not).
+// Pyramid oracle: mixed near/far cells, NaN/negative/over-one/infinite samples; contract: near ignore (in-rect, valid, nearer than 0.5 m -> the raw depth of the range cap) then actor mask (masked -> far, valid or not; the mask wins over the near ignore).
 // Level 0 (CopyDepth) and ReduceDepth (which must NOT re-apply either filter) are compared exactly.
 var names=new[]{"actors on","actors on + near ignore","actors off, mask bound","actors on, empty mask","actors on, dummy mask"};
 var ignoreCase=new[]{1,1,0,1,1};var maskCase=new[]{1,1,1,2,0};var nearCase=new[]{false,true,false,false,false};
@@ -152,13 +158,14 @@ for(int rev=0;rev<2;rev++)
         if(category>=7){raw[i]=invalid[category-7];metres[i]=float.NaN;continue;}
         float d=(cx+cy)%7==3&&q==3?10f:linear[category];metres[i]=d;raw[i]=RawDepth(p,d);
     }
+    TryParams(p,r,.5f,33f,33f,new int[4],out _,out float rangeRaw);
     float[][] Oracle(bool near,bool actors)
     {
         var snapshot=new float[S*S];
         for(int i=0;i<snapshot.Length;i++)
         {
             int x=i%S,y=i/S;float s=raw[i];
-            if(near&&x>=21&&x<43&&y>=21&&y<43&&s>=0&&s<=1&&metres[i]<.5f)s=far;
+            if(near&&x>=21&&x<43&&y>=21&&y<43&&s>=0&&s<=1&&metres[i]<.5f)s=rangeRaw;
             if(actors&&Masked(x,y))s=far;
             snapshot[i]=s;
         }
@@ -226,16 +233,19 @@ for(int rev=0;rev<2;rev++)for(int index=0;index<holdCount;index++)
 // FullDepth reads: a tiny-hole box 12 m ahead over an all-far level 0 (so only the full-resolution pixels decide) behind a full-screen 0.3 m occluder. A mask covering every pixel with
 // IgnoreActors=1 turns the occluder far through LoadFullDepth: the pixels count as visible and exceed the 1 pixel budget (state 0, reason 29 tiny-hole visible = byte 116). IgnoreActors=0 or an empty mask leave it occluding (state 1, reason 33 = byte 133).
 // Hold scenarios (ActorChain=1): the live mask or a retained snapshot whose actor pixels are stored flagged (near + sign bit) keeps a hidden lane occluded (133) while the unhidden lane still reads them as far (116).
-var tinyNames=new[]{"full mask, actors on","full mask, actors off","empty mask, actors on","hold: live mask, hidden lane","hold: live mask, unhidden lane","hold: flagged snapshot, hidden lane","hold: flagged snapshot, unhidden lane"};
-var tinyIgnore=new[]{1,0,1,1,1,0,0};var tinyMask=new[]{1,1,2,1,1,2,2};var tinyExpected=new[]{116u,133u,133u,133u,116u,133u,116u};
-var tinyChain=new[]{0,0,0,1,1,1,1};var tinyHidden=new[]{false,false,false,true,false,true,false};var tinySnapshot=new[]{false,false,false,false,false,true,true};
+// Near-ignore scenarios bind the 0.5 m ignore over the same occluder (every pixel is both near-ignorable and masked): the actor mask wins, so a hidden lane still reads the actor pixels as near (133, not the 30 m range depth,
+// which would read as visible 116), an unhidden lane reads them as far (116), and a flagged snapshot never reaches the near ignore (133).
+var tinyNames=new[]{"full mask, actors on","full mask, actors off","empty mask, actors on","hold: live mask, hidden lane","hold: live mask, unhidden lane","hold: flagged snapshot, hidden lane","hold: flagged snapshot, unhidden lane","hold: live mask, hidden lane, near ignore","hold: live mask, unhidden lane, near ignore","hold: flagged snapshot, hidden lane, near ignore"};
+var tinyIgnore=new[]{1,0,1,1,1,0,0,1,1,0};var tinyMask=new[]{1,1,2,1,1,2,2,1,1,2};var tinyExpected=new[]{116u,133u,133u,133u,116u,133u,116u,133u,116u,133u};
+var tinyChain=new[]{0,0,0,1,1,1,1,1,1,1};var tinyHidden=new[]{false,false,false,true,false,true,false,true,false,true};var tinySnapshot=new[]{false,false,false,false,false,true,true,false,false,true};
+var tinyNear=new[]{false,false,false,false,false,false,false,true,true,true};
 for(int rev=0;rev<2;rev++)for(int index=0;index<tinyCount;index++)
 {
     int r=rev,c=index,token=53000+rev*10+index;var p=Projection(rev);float far=rev==1?0f:1f;string label="tiny-hole FullDepth "+tinyNames[c]+" z="+r;
     Common(r,p,token,1);
     cb.SetComputeIntParam(shader,"DetailMode",2);cb.SetComputeVectorParam(shader,"DetailOutputSize",new Vector4(S,S,0,0));cb.SetComputeFloatParam(shader,"DetailMinDistance",5);cb.SetComputeFloatParam(shader,"DetailMaxDiameter",2);cb.SetComputeFloatParam(shader,"DetailMaxVisibleArea",1);
     cb.SetComputeFloatParam(shader,"DetailBoundsScale",1);cb.SetComputeFloatParam(shader,"DetailBoundsPadding",0);cb.SetComputeFloatParam(shader,"DetailStaticBoundsPadding",0);
-    BindIgnore(r,p,0f,33f,33f);cb.SetComputeIntParam(shader,"IgnoreActors",tinyIgnore[c]);cb.SetComputeIntParam(shader,"ActorChain",tinyChain[c]);cb.SetComputeIntParam(shader,"HeldMaskValid",tinyHidden[c]?1:0);
+    BindIgnore(r,p,tinyNear[c]?.5f:0f,33f,33f);cb.SetComputeIntParam(shader,"IgnoreActors",tinyIgnore[c]);cb.SetComputeIntParam(shader,"ActorChain",tinyChain[c]);cb.SetComputeIntParam(shader,"HeldMaskValid",tinyHidden[c]?1:0);
     // Flagged near depth = the near value with the sign bit set (-0 / -1): how a staged SnapshotDepth stores an actor pixel under ActorChain.
     float flaggedNear=BitConverter.Int32BitsToSingle(BitConverter.SingleToInt32Bits(rev==1?1f:0f)|int.MinValue);
     var occluder=tinySnapshot[c]?Upload(Enumerable.Repeat(flaggedNear,S*S).ToArray()):Upload(Enumerable.Repeat(RawDepth(p,.3f),S*S).ToArray());

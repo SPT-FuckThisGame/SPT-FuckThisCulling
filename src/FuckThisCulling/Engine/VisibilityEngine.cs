@@ -384,7 +384,7 @@ internal sealed class VisibilityEngine : IDisposable
         var nearIgnore = new NearOccluderIgnore(settings, host);
         var nearZone = new NearZone(settings, host);
         // The pipeline is built after the optic view (it records the optic merge), so the optic's two recording seams reach it through the field.
-        _optic = new OpticView(settings, host, Boxes, Scheduler, HeldMask, Behind, decal, nearZone, nearIgnore,
+        _optic = new OpticView(host, Boxes, Scheduler, HeldMask, Behind, decal, nearZone, nearIgnore,
             new OpticView.RootSeams(() => _camera, () => _disposed || _invalid, () => Frozen, () => DiagnosticAvailable, ReportDiagnostic,
                 cb => _pipeline.FlushHeldMask(cb), (cb, kernel) => _pipeline.BindBoxAxes(cb, kernel)));
         _pipeline = new QueryPipeline(settings, Boxes, HeldMask, Behind, Guards, new ActorMask(settings, host, resolveActorMaskShader), decal, nearIgnore, nearZone,
@@ -560,7 +560,8 @@ internal sealed class VisibilityEngine : IDisposable
 
     /// <summary>Registers a candidate the preparation discovered.</summary>
     /// <param name="candidate">The discovered candidate.</param>
-    internal void AddPreparedCandidate(RendererRegistry.Candidate candidate) => Lifecycle.AddPreparedCandidate(candidate);
+    /// <param name="geometryFresh">True when the candidate's geometry was read from the renderer in the same synchronous step (see <see cref="SlotLifecycle.AddPreparedCandidate"/>).</param>
+    internal void AddPreparedCandidate(RendererRegistry.Candidate candidate, bool geometryFresh = false) => Lifecycle.AddPreparedCandidate(candidate, geometryFresh);
     private void CreateCoverageLifecycle() => _coverageLifecycle = new CoverageLifecycle(BeforeOwnerMutation, AfterOwnerMutation, Fail);
     private void BeforeOwnerMutation(Component owner, bool retire)
     {
@@ -580,9 +581,10 @@ internal sealed class VisibilityEngine : IDisposable
         _auditStudy?.Batch();
         _coverageLifecycle?.ReportMutations(_host);
         long start = Stopwatch.GetTimestamp();
-        if (_coverageFrame != Time.frameCount)
+        int frame = Time.frameCount;
+        if (_coverageFrame != frame)
         {
-            _coverageFrame = Time.frameCount;
+            _coverageFrame = frame;
             Lifecycle.BeginCoverageFrame();
             Audit.BeginFrame();
         }

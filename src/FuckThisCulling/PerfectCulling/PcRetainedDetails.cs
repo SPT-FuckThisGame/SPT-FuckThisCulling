@@ -513,10 +513,10 @@ internal sealed class PcRetainedDetails
     {
         if (renderer == null)
             return false;
-        bool hidden = !renderer.enabled || renderer.forceRenderingOff;
         if (_retainedDetails.TryGetValue(renderer, out var active))
-            return !active.Follower || hidden;
-        return hidden && _retainedHistory.TryGetValue(renderer, out var state) && state.Follower && state.Uncertain && !state.Transferred;
+            return !active.Follower || !renderer.enabled || renderer.forceRenderingOff;
+        return _retainedHistory.TryGetValue(renderer, out var state) && state.Follower && state.Uncertain && !state.Transferred &&
+            (!renderer.enabled || renderer.forceRenderingOff);
     }
 
     /// <summary>

@@ -110,7 +110,8 @@ internal sealed class HandoffReconciler
             return;
         var renderer = registry.Renderer(i);
         var filter = registry.Filter(i);
-        if (renderer == null || filter == null || filter.sharedMesh == null)
+        var mesh = renderer == null || filter == null ? null : filter.sharedMesh;
+        if (mesh == null)
         {
             owner.Retire(i);
             return;
@@ -124,7 +125,6 @@ internal sealed class HandoffReconciler
         registry.SetPcMembership(i, gate.Owned.Contains(renderer), gate.Proxies.Contains(renderer));
         var matrix = renderer.localToWorldMatrix;
         var parent = registry.Transform(i).parent;
-        var mesh = filter.sharedMesh;
         var local = renderer.localBounds;
         bool staticBatched = renderer.isPartOfStaticBatch;
         bool ownersChanged = changed || registry.NeedsOwnerRevalidation(i);

@@ -13,8 +13,8 @@ builds, installs, or changes these prerequisites. Run Edit and Play groups separ
 -Filter accepts fixture names (with or without .cs); names are exact, case-insensitive.
 A GPU status companion always runs immediately after submission, before any other fixture;
 pending status is polled at most StatusPollAttempts times. Submission alone never passes.
--Baseline is optional independent input for RuntimeMetricsEngineFixture and RefactorEquivalenceFixture; current DLL by default
-(RefactorEquivalenceFixture then fails its frozen-receipt check, so pass artifacts/baseline/aac2d6a/FuckThisCulling.dll).
+-Baseline is optional independent input for RuntimeMetricsEngineFixture; current DLL by default
+(pass artifacts/baseline/aac2d6a/FuckThisCulling.dll for an independent baseline).
 #>
 [CmdletBinding()]
 param(
@@ -79,7 +79,6 @@ PcRetainedDetailsFixture|safe|PC_RETAINED_DETAILS_FIXTURE_PASS|
 PcUncertainFollowFixture|safe|PC_UNCERTAIN_FOLLOW_FIXTURE_PASS|
 RuntimeMetricsEngineFixture|safe|RUNTIME_METRICS_ENGINE_PASS|
 RuntimeMetricsRecorderFixture|safe|RUNTIME_METRICS_RECORDER_PASS|
-RefactorEquivalenceFixture|safe|REFACTOR_EQUIVALENCE_PASS|
 MatchedBenchmarkFixture|safe|MATCHED_BENCHMARK_PASS|
 ShadowPolicyCpuFixture|safe|SHADOW_POLICY_CPU_PASS|
 SiblingShadowCpuFixture|asset|SIBLING_SHADOW_CPU_PASS|

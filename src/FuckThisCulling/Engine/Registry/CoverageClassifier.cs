@@ -145,10 +145,20 @@ internal static class CoverageClassifier
 
     /// <summary>Whether a material is one of the two transparent glass shaders (<c>Global Fog/Transparent Reflective Specular</c>, or the FogSix glass shader with <c>_FogSixGlass</c>).</summary>
     /// <param name="m">The material; a null or destroyed material (Unity comparison) or one without a shader is not glass.</param>
-    internal static bool Glass(Material m) =>
-        m != null && m.shader != null &&
-        (m.shader.name == "Global Fog/Transparent Reflective Specular" ||
-            (m.shader.name == "FogSix/Glass/Transparent Reflective Specular" && m.HasProperty("_FogSixGlass")));
+    internal static bool Glass(Material m)
+    {
+        if (m == null)
+            return false;
+        var shader = m.shader;
+        return shader != null && IsGlassShader(m, shader.name);
+    }
+
+    /// <summary>The glass test for a live material whose live shader's name was already read (one native <c>shader</c> read and one name allocation per material).</summary>
+    /// <param name="m">The material.</param>
+    /// <param name="shaderName">The name of <paramref name="m"/>'s shader.</param>
+    private static bool IsGlassShader(Material m, string shaderName) =>
+        shaderName == "Global Fog/Transparent Reflective Specular" ||
+        (shaderName == "FogSix/Glass/Transparent Reflective Specular" && m.HasProperty("_FogSixGlass"));
 
     /// <summary>
     /// Classifies a renderer's shared materials. Tree wins over glass, and an empty list is neither.
@@ -170,7 +180,7 @@ internal static class CoverageClassifier
                 tree = true;
             if (name == null || !name.StartsWith("Decal/", StringComparison.Ordinal))
                 decal = false;
-            if (!Glass(m))
+            if (shader == null || !IsGlassShader(m, name))
                 glass = false;
         }
         return (byte)(tree ? 1 : glass ? 2 : 0);
@@ -183,7 +193,8 @@ internal static class CoverageClassifier
         for (int i = 0; i < materials.Length; i++)
         {
             var m = materials[i];
-            if (m != null && m.shader != null && m.shader.name.StartsWith("Time of Day/", StringComparison.Ordinal))
+            var shader = m == null ? null : m.shader;
+            if (shader != null && shader.name.StartsWith("Time of Day/", StringComparison.Ordinal))
                 return true;
         }
         return false;

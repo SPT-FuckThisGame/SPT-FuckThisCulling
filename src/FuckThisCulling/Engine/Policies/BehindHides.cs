@@ -269,9 +269,12 @@ internal sealed class BehindHides
     // New behind hides only: unowned by the engine and by the PC gate (startup-retained, uncertain follower).
     private bool Candidate(int slot)
     {
-        if (!Active || !_lane[slot] || _ledger.IsOwned(slot) || _registry.IsRetired(slot) || _registry.Renderer(slot) == null || _boxes.Valid(slot) != 1)
+        if (!Active || !_lane[slot] || _ledger.IsOwned(slot) || _registry.IsRetired(slot))
             return false;
-        return _gate == null || !_gate.Retained.ControlsDetail(_registry.Renderer(slot));
+        var renderer = _registry.Renderer(slot);
+        if (renderer == null || _boxes.Valid(slot) != 1)
+            return false;
+        return _gate == null || !_gate.Retained.ControlsDetail(renderer);
     }
 
     #endregion

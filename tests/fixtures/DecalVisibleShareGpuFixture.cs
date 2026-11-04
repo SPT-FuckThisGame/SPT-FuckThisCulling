@@ -166,7 +166,7 @@ void Bind(int kernel,ComputeBuffer boxes,ComputeBuffer info,Texture source,List<
     // Separation from the nearest AABB face, not center/sphere distance.
     cb.SetComputeVectorParam(shader,"CameraPosition",center-new Vector3(0,0,extent.z+distance));
     cb.SetComputeFloatParam(shader,"NearPlane",.1f);cb.SetComputeFloatParam(shader,"DepthBias",.00001f);cb.SetComputeFloatParam(shader,"DepthBiasMaxMetres",0);
-    cb.SetComputeFloatParam(shader,"SmallCullDistance",0);cb.SetComputeIntParam(shader,"DetailMode",0);cb.SetComputeIntParam(shader,"OrientedBoxes",0);cb.SetComputeIntParam(shader,"OpticRingHold",0);
+    cb.SetComputeFloatParam(shader,"SmallCullDistance",0);cb.SetComputeIntParam(shader,"DetailMode",0);cb.SetComputeIntParam(shader,"OrientedBoxes",0);
     cb.SetComputeIntParam(shader,"HeldMaskValid",valid?1:0);cb.SetComputeFloatParam(shader,"HeldGlimpseMaxArea",0);cb.SetComputeBufferParam(shader,kernel,"HeldMask",held?setHeld:clearHeld);
     cb.SetComputeIntParams(shader,"FullSize",size,size);cb.SetComputeIntParam(shader,"BoxCount",1);cb.SetComputeIntParam(shader,"LevelCount",pyramid.Count);cb.SetComputeIntParam(shader,"TopOrigin",0);
     cb.SetComputeIntParam(shader,"Reversed",reverse);cb.SetComputeIntParam(shader,"SourceToken",token);

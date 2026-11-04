@@ -224,6 +224,12 @@ internal sealed class PluginSettings
     /// <summary>View depth in metres closer than which geometry in the centred screen box is ignored as an occluder (<c>Near occluders/IgnoreDepthMetres</c>, 0 to 1.5); 0 disables the near-occluder ignore. Live.</summary>
     internal ConfigEntry<float> NearIgnoreDepth { get; }
 
+    /// <summary>
+    /// View depth in metres a near-ignored sample is treated as (<c>Near occluders/IgnoreRangeMetres</c>, 10 to 100; default <see cref="SettingDefaults.NearIgnoreRangeMetres"/>): ignoring a near occluder
+    /// never reveals geometry farther than this, because the ignored pixels still occlude beyond it. No effect while <see cref="NearIgnoreDepth"/> is 0. Live.
+    /// </summary>
+    internal ConfigEntry<float> NearIgnoreRange { get; }
+
     /// <summary>Width of the centred screen box as a percentage of the screen width (<c>Near occluders/IgnoreWidthPercent</c>, 0 to 100); no effect while <see cref="NearIgnoreDepth"/> is 0. Live.</summary>
     internal ConfigEntry<float> NearIgnoreWidth { get; }
 
@@ -805,6 +811,19 @@ internal sealed class PluginSettings
                 "Ignore geometry closer than this depth in the centre of the screen as an occluder, so the nearby wall or door frame you are probing past does not hide what lies behind it. " +
                 "Reduces pop-in on rapid peeks at the cost of some culling while standing close to walls. 0 disables. Applies live.",
                 new AcceptableValueRange<float>(0f, 1.5f)));
+        NearIgnoreRange = config.Bind(
+            "Near occluders",
+            "IgnoreRangeMetres",
+            SettingDefaults.NearIgnoreRangeMetres,
+            SettingDescription(
+                AccuracyCategory,
+                "Ignored near occluders reveal up to (m)",
+                35,
+                "Distance up to which an ignored near occluder lets you see through it: the ignored pixels still hide everything farther than this, " +
+                "so a nearby wall, door or scope housing never reveals the whole level behind it. " +
+                "Raise it to see farther objects through the ignored box, lower it to keep more culling. " +
+                "Has no effect while the ignore depth is 0, and is not used while an optic is aimed. Applies live.",
+                new AcceptableValueRange<float>(10f, 100f)));
         NearIgnoreWidth = config.Bind(
             "Near occluders",
             "IgnoreWidthPercent",
