@@ -87,10 +87,10 @@ internal sealed class ControlsMenu
         GUILayout.EndVertical();
     }
 
-    /// <summary>Draws the Status block: Hi-Z state (on, enabled and waiting for a started raid, or off), the depth Y flip state and the current <see cref="StatusNotice.Text"/>.</summary>
+    /// <summary>Draws the Status block: Hi-Z state (on, enabled and waiting for a started raid, or off), the depth Y line only while the diagnostic flip is on, and the current <see cref="StatusNotice.Text"/>.</summary>
     internal void DrawStatus() => GUILayout.Label(
         "Hi-Z culling: " + (_controller.Mode == TestMode.D ? "on" : _settings.EnableHiZCulling.Value ? "enabled; waiting for a started raid" : "off")
-        + "\nDepth Y: " + (_settings.FlipDepthY.Value ? "flipped (test)" : "original")
+        + (_settings.FlipDepthY.Value ? "\nDepth Y: flipped (test)" : "")
         + "\n" + _notice.Text);
 
     #endregion

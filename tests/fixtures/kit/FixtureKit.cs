@@ -28,7 +28,7 @@
 // - KitSet converts numbers/enums/strings to the target member type (so KitSet(entry,"kind",1) sets a byte). A "Value" path goes through
 //   ConfigEntry's setter and is clamped by its AcceptableValueRange; use "<Setting>._typedValue" to write an unclamped value.
 // - Settings and host:
-//   * KitSettings returns a PluginSettings bound by PluginSettings.Bind(new ConfigFile(...), null, null): real defaults, no drawers, no
+//   * KitSettings returns a PluginSettings bound by PluginSettings.Bind(new ConfigFile(...), null, null, null): real defaults, no drawers, no
 //     side effects. Overrides address entries by PluginSettings property name (legacy Plugin private names are not accepted).
 //   * KitHost returns a TestHost (the fixture IEngineHost in Engine/TestHost.cs). engineLive becomes its EngineLiveProbe and is
 //     re-evaluated on every EngineLive read. Mode/DebugVisible are plain settable properties; Report* calls are recorded on it.
@@ -261,9 +261,9 @@ object KitSettings(Assembly assembly, params (string name, object value)[] overr
     var config = Activator.CreateInstance(configType, new object[] { "@@OUT@@/kit-" + Guid.NewGuid().ToString("N") + ".cfg", false, null });
     KitSet(config, "SaveOnConfigSet", false);
     var settingsType = assembly.GetType("FuckThisCulling.PluginSettings", true);
-    var bind = settingsType.GetMethods(KitAll).FirstOrDefault(m => m.Name == "Bind" && m.IsStatic && !m.IsGenericMethodDefinition && m.GetParameters().Length == 3 && m.GetParameters()[0].ParameterType == configType)
-        ?? throw new MissingMethodException(settingsType.FullName, "Bind(ConfigFile, Action<ConfigEntryBase>, Action<ConfigEntryBase>)");
-    var settings = KitApiInvoke(bind, null, new object[] { config, null, null });
+    var bind = settingsType.GetMethods(KitAll).FirstOrDefault(m => m.Name == "Bind" && m.IsStatic && !m.IsGenericMethodDefinition && m.GetParameters().Length == 4 && m.GetParameters()[0].ParameterType == configType)
+        ?? throw new MissingMethodException(settingsType.FullName, "Bind(ConfigFile, Action<ConfigEntryBase>, Action<ConfigEntryBase>, Action<ConfigEntryBase>)");
+    var settings = KitApiInvoke(bind, null, new object[] { config, null, null, null });
     foreach (var (name, value) in overrides)
     {
         var entry = KitSettingEntry(settings, name);

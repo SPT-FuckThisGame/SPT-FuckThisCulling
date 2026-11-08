@@ -7,7 +7,7 @@ namespace FuckThisCulling;
 
 /// <summary>
 /// Every config bind, in the order ConfigurationManager discovers categories. Persisted sections and keys are stable; only display metadata (category,
-/// display name, order, description) may change.
+/// display name, order, description, advanced flag) may change.
 /// </summary>
 /// <remarks>
 /// Binding has no side effects beyond the <see cref="ConfigFile"/>: subscriptions and the native manager configuration stay with the Plugin
@@ -34,7 +34,7 @@ internal sealed class PluginSettings
     /// </summary>
     private sealed class ConfigurationManagerAttributes
     {
-        /// <summary>Draws the entry in place of the default editor (the Status, Actions and native update-timings entries); null for ordinary entries.</summary>
+        /// <summary>Draws the entry in place of the default editor (the Notes, Status, Actions and native update-timings entries); null for ordinary entries.</summary>
         public Action<ConfigEntryBase> CustomDrawer;
 
         /// <summary>Hides the reset-to-default button; set whenever a <see cref="CustomDrawer"/> is present.</summary>
@@ -339,20 +339,22 @@ internal sealed class PluginSettings
 
     /// <summary>Binds every setting on <paramref name="config"/>. Has no side effects beyond the <see cref="ConfigFile"/>.</summary>
     /// <param name="config">The config file to bind; fixtures pass a plain one.</param>
+    /// <param name="drawNotes">Drawer of the <c>General/Notes</c> entry (menu-only text, never stored); may be null (fixtures bind without a menu).</param>
     /// <param name="drawStatus">Drawer of the <c>Controls/Status</c> entry; may be null (fixtures bind without a menu).</param>
     /// <param name="drawActions">Drawer of the <c>Controls/Actions</c> entry; may be null (fixtures bind without a menu).</param>
     /// <returns>The bound settings.</returns>
-    internal static PluginSettings Bind(ConfigFile config, Action<ConfigEntryBase> drawStatus, Action<ConfigEntryBase> drawActions)
-        => new(config, drawStatus, drawActions);
+    internal static PluginSettings Bind(ConfigFile config, Action<ConfigEntryBase> drawNotes, Action<ConfigEntryBase> drawStatus, Action<ConfigEntryBase> drawActions)
+        => new(config, drawNotes, drawStatus, drawActions);
 
-    // Display metadata only: persisted sections and keys intentionally retain their original names.
+    // Display metadata only: persisted sections and keys intentionally retain their original names. Entries are advanced (hidden until ConfigurationManager's
+    // advanced toggle is on) unless the caller opts out with advanced: false; only the end-user entries in 1. General opt out.
     private static ConfigDescription SettingDescription(
         string category,
         string name,
         int order,
         string description,
         AcceptableValueBase range = null,
-        bool advanced = false,
+        bool advanced = true,
         Action<ConfigEntryBase> drawer = null)
     {
         return new ConfigDescription(description, range, new ConfigurationManagerAttributes
@@ -392,10 +394,22 @@ internal sealed class PluginSettings
 
     #endregion
 
-    private PluginSettings(ConfigFile config, Action<ConfigEntryBase> drawStatus, Action<ConfigEntryBase> drawActions)
+    private PluginSettings(ConfigFile config, Action<ConfigEntryBase> drawNotes, Action<ConfigEntryBase> drawStatus, Action<ConfigEntryBase> drawActions)
     {
         RemoveObsoleteSettings(config);
         // ConfigurationManager discovers categories in bind order, then sorts settings by descending Order.
+        // Not a ConfigEntry property: it is a menu-only text block with no value, so ConfigDump never lists it.
+        config.Bind(
+            "General",
+            "Notes",
+            "",
+            SettingDescription(
+                GeneralCategory,
+                "Read me first",
+                110,
+                "Recommended latency settings and compatibility notes for other mods.",
+                advanced: false,
+                drawer: drawNotes));
         EnableHiZCulling = config.Bind(
             "Controls",
             "EnableHiZCulling",
@@ -407,7 +421,8 @@ internal sealed class PluginSettings
                 "Replace Perfect Culling geometry visibility with Hi-Z culling; this choice is saved and starts automatically once a raid has started. " +
                 "Ending the raid returns to vanilla visibility, and a runtime failure turns this setting off. " +
                 "Turning it on in a running raid runs the whole startup handoff in one blocking call and can cause a noticeable hitch. " +
-                "Applies live."));
+                "Applies live.",
+                advanced: false));
         config.Bind(
             "Controls",
             "Status",
@@ -417,6 +432,7 @@ internal sealed class PluginSettings
                 "Status",
                 90,
                 "Current Hi-Z state, depth mapping and latest action result. Check here when culling is waiting to start or an action fails.",
+                advanced: false,
                 drawer: drawStatus));
         config.Bind(
             "Controls",
@@ -425,7 +441,7 @@ internal sealed class PluginSettings
             SettingDescription(
                 GeneralCategory,
                 "Actions",
-                80,
+                50,
                 "Freeze or resume visibility, record frame timings, capture renderer changes, export a culling census or resolve captured JIT addresses. " +
                 "Buttons run once on the next game update; diagnostics add measurement overhead.",
                 drawer: drawActions));
@@ -436,9 +452,10 @@ internal sealed class PluginSettings
             SettingDescription(
                 GeneralCategory,
                 "Show overlay",
-                70,
+                60,
                 "Show read-only performance graphs and recent statistics; controls remain in this menu. " +
-                "Turn it off for final performance benchmarks. Applies live."));
+                "Turn it off for final performance benchmarks. Applies live.",
+                advanced: false));
         OverlayCorner = config.Bind(
             "General",
             "OverlayCorner",
@@ -446,7 +463,7 @@ internal sealed class PluginSettings
             SettingDescription(
                 GeneralCategory,
                 "Overlay corner",
-                60,
+                40,
                 "Choose the screen corner for the read-only performance panel. Mode and capture controls stay in this menu. Applies live."));
         OverlayScale = config.Bind(
             "General",
@@ -455,7 +472,7 @@ internal sealed class PluginSettings
             SettingDescription(
                 GeneralCategory,
                 "Overlay scale",
-                50,
+                30,
                 "Adjust panel size relative to automatic screen-height scaling. The panel is clamped to fit the screen. Applies live.",
                 new AcceptableValueRange<float>(.65f, 1.75f)));
 
@@ -508,11 +525,12 @@ internal sealed class PluginSettings
             "PreserveShadows",
             false,
             SettingDescription(
-                EligibilityCategory,
+                GeneralCategory,
                 "Keep shadows of hidden objects",
-                60,
+                80,
                 "Keep shadows drawing when Hi-Z hides an object. Turning this off can remove shadows that are still visible. " +
-                "Objects that are already hidden keep their current shadow state until they are revealed. Applies live."));
+                "Objects that are already hidden keep their current shadow state until they are revealed. Applies live.",
+                advanced: false));
         PreservedShadowMinDiameter = config.Bind(
             "Suppression",
             "PreservedShadowMinDiameterMetres",
@@ -760,13 +778,14 @@ internal sealed class PluginSettings
             "DistanceMetres",
             0f,
             SettingDescription(
-                AccuracyCategory,
+                GeneralCategory,
                 "Near zone distance (m)",
-                80,
+                70,
                 "Keeps objects within this distance of the camera, on roughly your floor and inside the view widened sideways by the side padding, drawn instead of Hi-Z hidden. " +
                 "This avoids visible pop-in of nearby items when peeking doors and openings, at the cost of less culling near you. " +
                 "0 disables the near zone. Shrinking it lets objects hide again through the normal confirmation path. Applies live.",
-                new AcceptableValueRange<float>(0f, 15f)));
+                new AcceptableValueRange<float>(0f, 15f),
+                advanced: false));
         NearZoneSidePadding = config.Bind(
             "Near zone",
             "SidePaddingDegrees",

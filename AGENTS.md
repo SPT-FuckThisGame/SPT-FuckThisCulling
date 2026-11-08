@@ -64,6 +64,8 @@ Never rename, renumber or move these. Preserve them exactly.
 - `TestMode` A=0 and D=3 are persisted metric values. Do not reintroduce B/C shims.
 - Plugin GUID comes from `PluginGuid` in root `Directory.Build.props`. Harmony owners derive from it. Never unpatch another mod's owner.
 - FTFX reflection chain: `Plugin.occlusion` -> `XeGTAOIntegration.bindings` -> `Binding.Camera`/`Effect` -> `CameraOcclusion.actorMask`/`Active`. Re-resolved at most every 120 frames, fail open on mismatch.
+- Smoothie read-only interop (`Interop/SmoothieCullingFixes.cs`): GUID `com.tominocz.smoothie`, section `3. Other fixes`, keys `Hide objects covered by nearer ones (experimental)`, `Skip LOD work for objects you cannot see`, `Skip LOD work for objects too far to draw` (Smoothie commit `748cf2d`). Read only for the F12 note; never write. A missing key shows no state.
+- `General/Notes` is a drawer-only entry ("Read me first"); end users see only the non-advanced `1. General` entries listed in `docs/architecture.md` "Config menu and secondary-mod interop". New settings default to advanced.
 - Assembly, native import and bundle asset identities, and fixture reflection strings name production members. Update them together.
 - Census reason numbers in `src/FuckThisCulling/Engine/VisibleReason.cs` and raw GPU reason codes are written to CSV/census output. Never renumber them.
 - Setting start-vs-live lifetimes: see `docs/architecture.md` "Setting lifetimes". Users' saved values are never rewritten; removed settings are dropped once via `RemovedSettings` in `src/FuckThisCulling/Settings/PluginSettings.cs`.

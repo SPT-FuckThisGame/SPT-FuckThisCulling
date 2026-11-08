@@ -25,6 +25,7 @@ public sealed class Plugin : BaseUnityPlugin
     private HiZController _controller;
     private Benchmark _benchmark;
     private ControlsMenu _menu;
+    private readonly SettingsNotes _notes = new(new SmoothieCullingFixes());
     private OverlayController _overlay;
     private JitAddressResolution _jit;
     private StatusNotice _notice;
@@ -49,7 +50,7 @@ public sealed class Plugin : BaseUnityPlugin
 
     private void Awake()
     {
-        Settings = PluginSettings.Bind(Config, _ => _menu?.DrawStatus(), _ => _menu?.Draw());
+        Settings = PluginSettings.Bind(Config, _ => _notes.Draw(), _ => _menu?.DrawStatus(), _ => _menu?.Draw());
         Settings.ConfigureNativeCullingManager();
         Log.Init(Logger, () => Settings.DebugLogging.Value);
         TryStart("Native CullingManager interception", StartNativeCullingManager);
