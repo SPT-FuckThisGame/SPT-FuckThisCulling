@@ -175,8 +175,7 @@ internal sealed class ShadowProxyController
         }
 
         int layer = 1 << gameObject.layer;
-        if ((cameraMask & layer) == 0 || (_registry.ReservedLayerMask & layer) != 0 ||
-            gameObject.scene.path.Replace('\\', '/').IndexOf("/Locations/", System.StringComparison.OrdinalIgnoreCase) < 0)
+        if ((cameraMask & layer) == 0 || (_registry.ReservedLayerMask & layer) != 0 || !StartupPreparation.MapScene(gameObject.scene))
         {
             return;
         }

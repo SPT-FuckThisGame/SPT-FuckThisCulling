@@ -19,6 +19,8 @@ Full dated record: [docs/history.md](docs/history.md). Decisions D1–D9 are in 
 ### Fixed
 - IgnoreActors stopped working after Hi-Z was switched off and on again in a raid: the bundle unload destroyed the cached actor-mask shader, and the next activation reused it. The shader is now re-resolved after every bundle unload.
 - Hi-Z preparation could throw when a static shadows-only sibling proxy was destroyed between the map walk and the shadow-group preparation; the destroyed proxy is now skipped.
+- Reworked and custom maps whose scenes load from outside `/Locations/` (for example the Manimal Lighthouse rework, `Assets/Lighthouse/TestScenes/*_ML.unity`) were not walked by Hi-Z. Their Perfect Culling details stayed hidden under the gate's paced follow of PC's decode and came back one by one over many seconds, while Hi-Z reported no renderer changes. A scene now also counts as part of the map when it hosts an EFT `LocationScene` component, as every vanilla non-Arena location scene does. Unverified in game.
+- Hi-Z could hide and reveal thousands of renderers per second at a standing view when the scope's optic camera was already rendering when Hi-Z started. The occluded-confirmation requirement is only taken from the TAA/DLSS/FSR settings while no optic is live, so in that case it stayed at zero: a single occluded sample hid an object (ignoring `OccludedConfirmationQueries`), and lanes whose result depends on their own hidden state flipped every frame. Aiming in and out once cleared it. The requirement is now adopted on the first consume even while the optic is live. Unverified in game.
 
 ## 0.4.0
 

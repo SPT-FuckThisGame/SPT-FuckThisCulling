@@ -270,7 +270,7 @@ internal sealed class CullingCensus
             reasons.Add("ineligible current coverage");
         if (!registered && reasons.Count == 0)
         {
-            bool mapScene = renderer.gameObject.scene.path.Replace('\\', '/').IndexOf("/Locations/", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool mapScene = StartupPreparation.MapScene(renderer.gameObject.scene);
             if (!mapScene && f.Owners.Loot == null)
                 reasons.Add("outside initial map-scene scan");
             else if (_boxes.IsAllocated && _registry.Count >= _boxes.Capacity && _registry.FreeDynamicCount == 0)

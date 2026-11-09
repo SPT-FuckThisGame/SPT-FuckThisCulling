@@ -117,6 +117,9 @@ internal sealed class ConfirmationPolicy
     /// <summary>The native jitter cycle length, in frames, last observed.</summary>
     internal int NativeJitterCycleFrames => _nativeJitterCycleFrames;
 
+    /// <summary>True once <see cref="AcceptPolicy"/> stored a native jitter policy; until then <see cref="EffectiveConfirmationQueries"/> is zero.</summary>
+    internal bool PolicyObserved => _confirmationObserved;
+
     /// <summary>
     /// Compares an observation of the native jitter policy with the stored one. Nothing counts as changed before the first <see cref="AcceptPolicy"/>.
     /// </summary>

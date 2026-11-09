@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Comfort.Common;
 using EFT;
 using FuckThisCulling.Diagnostics;
@@ -26,6 +27,8 @@ internal sealed class HiZController : IEngineHost
     private readonly JitAddressResolution _jit;
     private readonly Func<Benchmark> _benchmark;
     private readonly PcGeometryGate _gate = new();
+    // Handles of loaded map scenes, recorded at sceneLoaded so the unload of one off /Locations/ is still recognised.
+    private readonly HashSet<int> _mapSceneHandles = new();
     private VisibilityEngine _engine;
     private StartupPreparation _preparation;
     private bool _preparationReported;
@@ -346,7 +349,7 @@ internal sealed class HiZController : IEngineHost
             bool locations = false;
             for (int i = 0; i < SceneManager.sceneCount; i++)
             {
-                if (StartupPreparation.LocationScene(SceneManager.GetSceneAt(i)))
+                if (StartupPreparation.MapScene(SceneManager.GetSceneAt(i)))
                 {
                     locations = true;
                     break;
@@ -504,28 +507,28 @@ internal sealed class HiZController : IEngineHost
 
     #region Scene and menu hooks
 
-    private static bool LocationScenePath(Scene scene) => scene.path.Replace('\\', '/').IndexOf("/Locations/", StringComparison.OrdinalIgnoreCase) >= 0;
-
-    /// <summary>Resets to vanilla when a Locations scene unloads.</summary>
+    /// <summary>Resets to vanilla when a map scene unloads.</summary>
     /// <param name="scene">The unloaded scene.</param>
     internal void SceneUnloaded(Scene scene)
     {
-        if (LocationScenePath(scene))
+        // LocationScene.OnDestroy has already run, so a map scene off /Locations/ is known only by the handle recorded when it loaded.
+        if (_mapSceneHandles.Remove(scene.handle) | StartupPreparation.LocationsPath(scene))
         {
             _jit.Invalidate();
-            Reset("Locations scene unloaded: " + scene.path, false);
+            Reset("Map scene unloaded: " + scene.path, false);
             _gate.ClearCensusHandoffHistory();
         }
     }
 
-    /// <summary>Resets to vanilla and marks the Perfect Culling topology changed when a Locations scene loads.</summary>
+    /// <summary>Resets to vanilla and marks the Perfect Culling topology changed when a map scene loads.</summary>
     /// <param name="scene">The loaded scene.</param>
     internal void SceneLoaded(Scene scene)
     {
-        if (!LocationScenePath(scene))
+        if (!StartupPreparation.MapScene(scene))
             return;
+        _mapSceneHandles.Add(scene.handle);
         _jit.Invalidate();
-        Reset("Locations scene loaded: " + scene.path, false);
+        Reset("Map scene loaded: " + scene.path, false);
         _gate.ClearCensusHandoffHistory();
         PcGeometryGate.TopologyChanged();
     }

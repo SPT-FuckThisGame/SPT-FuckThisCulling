@@ -886,8 +886,11 @@ internal sealed class VisibilityEngine : IDisposable
                 return;
             // SSAA changes the shared native cycle for TAA/DLSS/FSR and render scale.
             // A new jitter position set restarts proof; a repeat-count change does not.
-            // While the optic (own TAA, shared statics) is live the FPS policy is held.
-            if (!_optic.Live && !RefreshConfirmationPolicy(JitterConfirmation.NativePhases(), JitterConfirmation.NativeCycleFrames(), JitterConfirmation.RequiredFor(_settings)))
+            // While the optic (own TAA, shared statics) is live the FPS policy is held. A policy is still adopted once if none was ever observed: an optic
+            // live from activation otherwise left the requirement at zero (one-sample admission, jitter cycle uncovered) and lanes churned every frame.
+            // The optic only lengthens the cycle over the same positions, so the seed is at least as strict as the FPS policy.
+            if ((!_optic.Live || !Confirmation.PolicyObserved) &&
+                !RefreshConfirmationPolicy(JitterConfirmation.NativePhases(), JitterConfirmation.NativeCycleFrames(), JitterConfirmation.RequiredFor(_settings)))
                 return;
             if (_consume.TakeRetained(c, ref _retained, ref Rejection, ref ResultAge, metrics, out string reason))
                 ConsumeRetained(reason);

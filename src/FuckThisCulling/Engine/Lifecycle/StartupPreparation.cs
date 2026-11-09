@@ -92,8 +92,34 @@ internal sealed class StartupPreparation
     // Either ending closes the preparation to every further request.
     private bool Closed => Committed || Cancelled;
 
-    /// <summary>True for a loaded scene under <c>/Locations/</c>.</summary>
-    internal static bool LocationScene(Scene scene) => scene.isLoaded && scene.path.Replace('\\', '/').IndexOf("/Locations/", StringComparison.OrdinalIgnoreCase) >= 0;
+    /// <summary>
+    /// True for a loaded scene of the raid map: a scene under <c>/Locations/</c>, or one hosting an EFT <c>LocationScene</c> component. Reworked and custom maps
+    /// (for example the Manimal Lighthouse rework's <c>Assets/Lighthouse/TestScenes/*_ML.unity</c>) load their geometry from other paths; every vanilla
+    /// non-Arena location scene hosts exactly one <c>LocationScene</c>, the menu and UI scenes none.
+    /// </summary>
+    /// <param name="scene">The scene.</param>
+    /// <returns>True when the scene belongs to the map.</returns>
+    internal static bool MapScene(Scene scene)
+    {
+        if (!scene.isLoaded)
+            return false;
+        if (LocationsPath(scene))
+            return true;
+        // LocationScene registers itself in Awake and leaves in OnDestroy, so the list is current before sceneLoaded fires.
+        var hosts = global::LocationScene.LoadedScenes;
+        for (int i = 0; i < hosts.Count; i++)
+        {
+            var host = hosts[i];
+            if (host != null && host.gameObject.scene == scene)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>True when the scene's asset path lies under <c>/Locations/</c>; needs no loaded scene, so unload callbacks can use it.</summary>
+    /// <param name="scene">The scene.</param>
+    /// <returns>True for a <c>/Locations/</c> path.</returns>
+    internal static bool LocationsPath(Scene scene) => scene.path.Replace('\\', '/').IndexOf("/Locations/", StringComparison.OrdinalIgnoreCase) >= 0;
 
     /// <summary>Sets the current phase; the engine publishes its own build phases through this.</summary>
     internal void SetPhase(string phase)
@@ -105,10 +131,10 @@ internal sealed class StartupPreparation
 
     #region Discovery
 
-    /// <summary>Queues a location scene for the map walk, once per scene.</summary>
+    /// <summary>Queues a map scene for the map walk, once per scene.</summary>
     internal void AddScene(Scene scene)
     {
-        if (!Closed && LocationScene(scene))
+        if (!Closed && MapScene(scene))
             _walker.AddScene(scene);
     }
 
