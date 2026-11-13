@@ -386,7 +386,7 @@ internal sealed class VisibilityEngine : IDisposable
         // The pipeline is built after the optic view (it records the optic merge), so the optic's two recording seams reach it through the field.
         _optic = new OpticView(host, Boxes, Scheduler, HeldMask, Behind, decal, nearZone, nearIgnore,
             new OpticView.RootSeams(() => _camera, () => _disposed || _invalid, () => Frozen, () => DiagnosticAvailable, ReportDiagnostic,
-                cb => _pipeline.FlushHeldMask(cb), (cb, kernel) => _pipeline.BindBoxAxes(cb, kernel)));
+                cb => _pipeline.FlushHeldMask(cb, 0), (cb, kernel) => _pipeline.BindBoxAxes(cb, kernel)));
         _pipeline = new QueryPipeline(settings, Boxes, HeldMask, Behind, Guards, new ActorMask(settings, host, resolveActorMaskShader), decal, nearIgnore, nearZone,
             new DetailPixelSpace(() => _camera), _optic, compute,
             new QueryPipeline.RootSeams(() => _camera, () => Metrics, () => _disposed || Frozen, Reject, RestoreAll, Fail, RecordCallback, () => DiagnosticAvailable,

@@ -596,6 +596,7 @@ internal sealed class QueryPipeline
         slot.sourceRasterVP = GL.GetGPUProjectionMatrix(slot.projection, false) * slot.sourceView;
         slot.sourceNear = camera.nearClipPlane;
         slot.sourceBias = _settings.DepthBias.Value;
+        slot.detailThresholdScale = DetailPixelSpace.ThresholdScale(_boxes.Coverage.DetailOutputSize.y, slot.queryProjection);
         slot.sourceBoxCount = _seams.RegistryCount();
         _guards.Snapshot(slot.index, _seams.TraceActive());
     }
@@ -685,8 +686,10 @@ internal sealed class QueryPipeline
         cb.SetComputeIntParam(_shader, ShaderIds.DetailModeId, coverage.DetailMode);
         cb.SetComputeVectorParam(_shader, ShaderIds.DetailOutputSizeId, new Vector4(coverage.DetailOutputSize.x, coverage.DetailOutputSize.y, 0, 0));
         cb.SetComputeFloatParam(_shader, ShaderIds.DetailMinDistanceId, coverage.DetailDistance);
-        cb.SetComputeFloatParam(_shader, ShaderIds.DetailMaxDiameterId, coverage.DetailDiameter);
-        cb.SetComputeFloatParam(_shader, ShaderIds.DetailMaxVisibleAreaId, coverage.DetailVisibleArea);
+        // The thresholds are configured for the reference view (DetailPixelSpace.ThresholdScale); diameter scales linearly, areas with its square.
+        float detailScale = slot.detailThresholdScale;
+        cb.SetComputeFloatParam(_shader, ShaderIds.DetailMaxDiameterId, coverage.DetailDiameter * detailScale);
+        cb.SetComputeFloatParam(_shader, ShaderIds.DetailMaxVisibleAreaId, coverage.DetailVisibleArea * detailScale * detailScale);
         cb.SetComputeFloatParam(_shader, ShaderIds.DetailBoundsScaleId, coverage.BoxScale);
         cb.SetComputeFloatParam(_shader, ShaderIds.DetailBoundsPaddingId, coverage.BoxPadding);
         cb.SetComputeFloatParam(_shader, ShaderIds.DetailStaticBoundsPaddingId, coverage.StaticBoxPadding);
@@ -701,7 +704,7 @@ internal sealed class QueryPipeline
         BindBoxAxes(cb, kernel);
         for (int i = 0; i < 13; i++)
             cb.SetComputeTextureParam(_shader, kernel, ShaderIds.HizIds[i], _levels[Math.Min(i, _levels.Count - 1)]);
-        FlushHeldMask(cb);
+        FlushHeldMask(cb, detailScale);
         _heldMask.Bind(cb, _shader, kernel);
         // TestCompact runs one box per thread (four adjacent threads build one packed word); MergeOptic keeps one thread per packed word.
         int packedWords = (slot.sourceBoxCount + 3) / 4;
@@ -737,10 +740,13 @@ internal sealed class QueryPipeline
     }
 
     /// <summary>Uploads the held mask's per-dispatch scalars into the command buffer.</summary>
-    internal void FlushHeldMask(CommandBuffer cb)
+    /// <param name="cb">The command buffer the dispatch is recorded on.</param>
+    /// <param name="detailScale">The dispatch's <see cref="QuerySlot.detailThresholdScale"/>; the held-glimpse area scales with its square.</param>
+    internal void FlushHeldMask(CommandBuffer cb, float detailScale)
     {
         var coverage = _boxes.Coverage;
-        _heldMask.Flush(cb, _shader, _seams.RegistryCapacity(), _seams.RegistryCount(), _seams.ModeD() ? 1 : 0, coverage.DetailMode >= 2 ? coverage.HeldGlimpseArea : 0);
+        _heldMask.Flush(cb, _shader, _seams.RegistryCapacity(), _seams.RegistryCount(), _seams.ModeD() ? 1 : 0,
+            coverage.DetailMode >= 2 ? coverage.HeldGlimpseArea * detailScale * detailScale : 0);
     }
 
     #endregion

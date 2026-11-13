@@ -87,6 +87,9 @@ internal sealed class QuerySlot
     /// <summary>The depth bias setting at submission.</summary>
     internal float sourceBias;
 
+    /// <summary>The <see cref="DetailPixelSpace.ThresholdScale"/> factor the detail pixel thresholds were dispatched with: from the detail display height and the query projection.</summary>
+    internal float detailThresholdScale;
+
     /// <summary>Whether the optic merge was recorded into this query.</summary>
     internal bool opticMerged;
 

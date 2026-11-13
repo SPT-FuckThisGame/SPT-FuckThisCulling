@@ -103,6 +103,9 @@ internal sealed class OpticView
 
         /// <summary>The optic camera's vertical field of view in degrees.</summary>
         internal float Fov;
+
+        /// <summary>The <see cref="DetailPixelSpace.ThresholdScale"/> factor of the optic depth height and the stabilised query projection.</summary>
+        internal float DetailScale;
     }
 
     /// <summary>The attach the last diagnostic line described; a line is written only when it changes.</summary>
@@ -496,6 +499,7 @@ internal sealed class OpticView
         _view.Position = opticTransform.position;
         _view.Near = _opticCamera.nearClipPlane;
         _view.Fov = _opticCamera.fieldOfView;
+        _view.DetailScale = DetailPixelSpace.ThresholdScale(_opticHeight, query);
         // The margin cone covers the optic view where FPS depth cannot vouch for geometry. FPS-occluded
         // boxes inside it hold existing state (reason 34): with the actor mask the remaining FPS occlusion
         // is real geometry or the actor hold, so there is no reveal fallback.
@@ -570,8 +574,8 @@ internal sealed class OpticView
         cb.SetComputeIntParam(shader, ShaderIds.DetailModeId, Math.Min(coverage.DetailMode, 1));
         cb.SetComputeVectorParam(shader, ShaderIds.DetailOutputSizeId, _view.OutputSize);
         cb.SetComputeFloatParam(shader, ShaderIds.DetailMinDistanceId, coverage.DetailDistance);
-        cb.SetComputeFloatParam(shader, ShaderIds.DetailMaxDiameterId, coverage.DetailDiameter);
-        cb.SetComputeFloatParam(shader, ShaderIds.DetailMaxVisibleAreaId, coverage.DetailVisibleArea);
+        cb.SetComputeFloatParam(shader, ShaderIds.DetailMaxDiameterId, coverage.DetailDiameter * _view.DetailScale);
+        cb.SetComputeFloatParam(shader, ShaderIds.DetailMaxVisibleAreaId, coverage.DetailVisibleArea * _view.DetailScale * _view.DetailScale);
         cb.SetComputeFloatParam(shader, ShaderIds.DetailBoundsScaleId, coverage.BoxScale);
         cb.SetComputeFloatParam(shader, ShaderIds.DetailBoundsPaddingId, coverage.BoxPadding);
         cb.SetComputeFloatParam(shader, ShaderIds.DetailStaticBoundsPaddingId, coverage.StaticBoxPadding);

@@ -661,6 +661,9 @@ internal sealed class CullingCensus
             summary.AppendLine("camera_position=" + R(query.position.x) + "," + R(query.position.y) + "," + R(query.position.z));
             summary.AppendLine("camera_rotation=" + R(query.rotation.x) + "," + R(query.rotation.y) + "," + R(query.rotation.z) + "," + R(query.rotation.w));
             summary.AppendLine("camera_fov=" + (camera == null ? "-1" : R(2 * Mathf.Atan(1 / query.queryProjection.m11) * Mathf.Rad2Deg)));
+            summary.AppendLine("detail_threshold_scale=" + (hasEngine ? R(query.detailThresholdScale) : "-1") +
+                " (dispatched DetailDiameter x scale, area thresholds x scale^2; reference " + R(DetailPixelSpace.ReferenceDisplayHeight) + "px at " +
+                R(DetailPixelSpace.ReferenceVerticalFovDegrees) + " deg vertical, capped at 1)");
             summary.AppendLine("camera_pixels=" + (camera == null ? "-1x-1" : camera.pixelWidth + "x" + camera.pixelHeight));
             summary.AppendLine("config_sha256=" + CensusConfigSha256(settings, camera));
             summary.AppendLine("pc_static_cells=" + staticCells);

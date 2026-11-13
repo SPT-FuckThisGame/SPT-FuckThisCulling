@@ -150,15 +150,23 @@ internal sealed class PluginSettings
     /// <summary>Distance in metres from the nearest object bound beyond which approximate tiny-detail removal applies (<c>Distant details/MinimumDistanceMetres</c>, 25 to 1000). Live; a change rebuilds the preparation.</summary>
     internal ConfigEntry<float> DetailDistance { get; }
 
-    /// <summary>Maximum projected width and height in display pixels, regardless of render scale, for hiding a distant detail without full occlusion (<c>Distant details/MaximumBoundsDiameterPixels</c>, 0.5 to 32). Live; a change rebuilds the preparation.</summary>
+    /// <summary>
+    /// Maximum projected width and height in display pixels, regardless of render scale, for hiding a distant detail without full occlusion (<c>Distant details/MaximumBoundsDiameterPixels</c>,
+    /// 0.5 to 32). Defined at a 1440-pixel-high display and 75-degree vertical field of view; lower resolutions and wider views scale it down
+    /// (<see cref="Engine.DetailPixelSpace.ThresholdScale"/>), never up. Live; a change rebuilds the preparation.
+    /// </summary>
     internal ConfigEntry<float> DetailDiameter { get; }
 
-    /// <summary>Visible display-pixel area tolerated by the tiny-gap policy (<c>Distant details/MaximumVisibleAreaPixels</c>, 0 to 64). Live; a change rebuilds the preparation.</summary>
+    /// <summary>
+    /// Visible display-pixel area tolerated by the tiny-gap policy (<c>Distant details/MaximumVisibleAreaPixels</c>, 0 to 64), at the same reference view as
+    /// <see cref="DetailDiameter"/> and scaled by the square of its factor. Live; a change rebuilds the preparation.
+    /// </summary>
     internal ConfigEntry<float> DetailVisibleArea { get; }
 
     /// <summary>
     /// Visible display-pixel area tolerated before revealing an already hidden (or currently occluded) object beyond <see cref="DetailDistance"/> under the tiny-gap
-    /// policy (<c>Distant details/HeldGlimpseAreaPixels</c>, 0 to 64); 0 reveals on any visible pixel. Live; a change rebuilds the preparation.
+    /// policy (<c>Distant details/HeldGlimpseAreaPixels</c>, 0 to 64), at the same reference view as <see cref="DetailDiameter"/> and scaled by the square of its
+    /// factor; 0 reveals on any visible pixel. Live; a change rebuilds the preparation.
     /// </summary>
     internal ConfigEntry<float> HeldGlimpseArea { get; }
 
@@ -607,6 +615,7 @@ internal sealed class PluginSettings
                 "Tiny detail max size (px)",
                 50,
                 "Maximum projected width and height for hiding distant details without full occlusion, measured in display pixels regardless of render scale. " +
+                "The value applies at 1440p with a 75 degree vertical FOV; lower resolutions and wider FOVs lower it automatically so the same view angle is hidden. " +
                 "Higher values can hide larger visible details. Changing it rebuilds Hi-Z preparation. Applies live.",
                 new AcceptableValueRange<float>(.5f, 32f)));
         DetailVisibleArea = config.Bind(
@@ -618,6 +627,7 @@ internal sealed class PluginSettings
                 "Tiny detail max visible area (px)",
                 40,
                 "Visible display-pixel area tolerated by the tiny-gap policy; 4 is roughly a 2 by 2 pixel glimpse. " +
+                "The value applies at 1440p with a 75 degree vertical FOV and is lowered automatically below that. " +
                 "Higher values can hide more visible detail; large or expensive tests still require full occlusion. " +
                 "Changing it rebuilds Hi-Z preparation. Applies live.",
                 new AcceptableValueRange<float>(0f, 64f)));
@@ -631,6 +641,7 @@ internal sealed class PluginSettings
                 30,
                 "Visible display-pixel area tolerated before revealing an already hidden (or currently occluded) object beyond the tiny-detail min distance " +
                 "under the TinyBoundsAndTinyVisibilityHoles policy; 0 = reveal on any visible pixel. " +
+                "The value applies at 1440p with a 75 degree vertical FOV and is lowered automatically below that. " +
                 "Higher values cut reveal/hide flicker but can hide small visible slivers. " +
                 "Changing it rebuilds Hi-Z preparation. Applies live.",
                 new AcceptableValueRange<float>(0f, 64f)));

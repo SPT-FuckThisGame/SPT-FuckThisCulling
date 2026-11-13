@@ -41,6 +41,35 @@ internal sealed class DetailPixelSpace
 
     #endregion
 
+    #region Threshold scale
+
+    /// <summary>The display height in pixels at which the configured detail pixel thresholds apply unscaled.</summary>
+    internal const float ReferenceDisplayHeight = 1440f;
+
+    /// <summary>The vertical field of view in degrees at which the configured detail pixel thresholds apply unscaled.</summary>
+    internal const float ReferenceVerticalFovDegrees = 75f;
+
+    /// <summary>The vertical focal length in display pixels of the reference view: <c>ReferenceDisplayHeight / (2 tan(ReferenceVerticalFovDegrees / 2))</c>.</summary>
+    private static readonly float ReferenceFocalPixels = ReferenceDisplayHeight * .5f / Mathf.Tan(ReferenceVerticalFovDegrees * .5f * Mathf.Deg2Rad);
+
+    /// <summary>
+    /// The factor applied to the configured detail diameter (and, squared, to the area thresholds) so they cover the same view angle as at the reference
+    /// 1440-pixel, 75-degree view. It is the vertical focal length in display pixels over the reference one, capped at 1: lower resolutions and wider fields
+    /// of view lower the thresholds, while higher ones keep the configured values, so scaling never makes the policy more aggressive.
+    /// </summary>
+    /// <param name="displayHeight">The display height in pixels the thresholds are measured in.</param>
+    /// <param name="projection">The query projection (Unity convention); only <c>m11</c>, the cotangent of the half vertical field of view, is read.</param>
+    /// <returns>The scale in [0, 1]; 0 (no approximate detail hides) when either input is unusable.</returns>
+    internal static float ThresholdScale(float displayHeight, Matrix4x4 projection)
+    {
+        float focal = displayHeight * .5f * Math.Abs(projection.m11);
+        if (float.IsNaN(focal) || float.IsInfinity(focal) || focal <= 0)
+            return 0;
+        return Math.Min(1f, focal / ReferenceFocalPixels);
+    }
+
+    #endregion
+
     #region Resolution
 
     /// <summary>Validates the pixel inputs and picks the display size; <see cref="Vector2.zero"/> when any input is unusable or the aspect ratios disagree.</summary>

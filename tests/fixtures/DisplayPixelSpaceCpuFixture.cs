@@ -23,6 +23,15 @@ Check(Resolve(false,Vector2.zero,full,new Rect(0,0,0,1),input)==Vector2.zero,"ze
 Check(Resolve(false,Vector2.zero,full,new Rect(0,0,1,1),new Vector2(0,1440))==Vector2.zero,"zero source fails open");
 Check(Resolve(false,Vector2.zero,full,new Rect(float.NaN,0,1,1),input)==Vector2.zero,"nonfinite viewport fails open");
 Check(Resolve(false,Vector2.zero,full,new Rect(0,0,2,1),input)==Vector2.zero,"unsupported viewport fails open");
+// Detail thresholds are defined at 1440 px / 75 deg vertical and only scale down: 16 px at 1080p / 90 deg becomes ~9.2 px (scale ~0.5755).
+var thresholdScale=detailPixelType.GetMethod("ThresholdScale",statics);
+float Scale(float height,float fov)=>(float)thresholdScale.Invoke(null,new object[]{height,Matrix4x4.Perspective(fov,16f/9f,.1f,1000f)});
+Check(thresholdScale!=null,"ThresholdScale exists");
+Check(Mathf.Abs(Scale(1440,75)-1)<1e-4f,"reference 1440p / 75 deg keeps the configured thresholds");
+Check(Mathf.Abs(Scale(1080,90)-.5755f)<1e-3f,"1080p / 90 deg scales to the reference view angle (~0.5755)");
+Check(Mathf.Abs(Scale(1080,75)-.75f)<1e-4f,"1080p / 75 deg scales with display height only");
+Check(Scale(2160,75)==1&&Scale(1440,30)==1,"higher resolution and zoomed views never raise the thresholds");
+Check(Scale(0,75)==0&&Scale(float.NaN,75)==0&&(float)thresholdScale.Invoke(null,new object[]{1440f,new Matrix4x4()})==0,"unusable height or projection disables approximate detail hides");
 // Installed SSAAImpl.GetOutput* has no instance dereferences: Cecil inspection
 // confirms each body is just Screen.get_width/height; return. An uninitialized
 // managed wrapper avoids Unity Awake/OnEnable and any rendering setup.
@@ -32,5 +41,5 @@ int nativeWidth=(int)nativeType.GetMethod("GetOutputWidth",flags).Invoke(native,
 int nativeHeight=(int)nativeType.GetMethod("GetOutputHeight",flags).Invoke(native,null);
 Check(nativeWidth==Screen.width&&nativeHeight==Screen.height,"actual installed native output API is full Screen dimensions");
 Check(typeof(global::SSAA).GetMethod("GetOutputWidth",flags)!=null&&typeof(global::SSAA).GetMethod("GetOutputHeight",flags)!=null,"public SSAA output provider contract exists");
-var result="DISPLAY_PIXEL_SPACE_CPU_PASS checks="+checks+"; native output API, SSAA input-crop separation, real viewport fallback and invalid/aspect fail-open. No client render or visual acceptance.";
+var result="DISPLAY_PIXEL_SPACE_CPU_PASS checks="+checks+"; native output API, SSAA input-crop separation, real viewport fallback, invalid/aspect fail-open and reference-view detail threshold scale. No client render or visual acceptance.";
 System.IO.File.WriteAllText("@@OUT@@/display-pixel-space-cpu.txt",result);return result;
