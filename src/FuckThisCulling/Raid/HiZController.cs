@@ -104,12 +104,12 @@ internal sealed class HiZController : IEngineHost
     internal bool ActivationReady => Raid.ActivationReady(_timeline.ActivationWindowStart, _gate);
 
     /// <inheritdoc/>
-    /// <remarks>True while the engine's world is still the live raid, the status is Running or Started and the gate's topology is valid.</remarks>
+    /// <remarks>True while the engine's world is still the raid, the status is Running or Started and the gate's topology is valid. A dead local player keeps it live.</remarks>
     public bool EngineLive
     {
         get
         {
-            return Raid.TryLiveRaid(out var current, out var status) && ReferenceEquals(current, _engineWorld) &&
+            return Raid.TryRunningRaid(out var current, out var status) && ReferenceEquals(current, _engineWorld) &&
                 (status == GameStatus.Running || status == GameStatus.Started) && _gate.TopologyValid;
         }
     }
@@ -172,8 +172,9 @@ internal sealed class HiZController : IEngineHost
             _engine.RestoreAll();
             TopologyRefresh.Steps(_gate, _engine);
         }
-        // Raid/world transitions, not absorbable topology mutations, own teardown.
-        bool ended = !Raid.TryLiveRaid(out _, out var raidStatus) || (raidStatus != GameStatus.Running && raidStatus != GameStatus.Started);
+        // Raid/world transitions, not absorbable topology mutations, own teardown. Local death is not one: an active engine keeps running on the
+        // same FPS camera through Fika spectating; only an unfinished preparation is dropped.
+        bool ended = !Raid.TryRunningRaid(out _, out var raidStatus) || (raidStatus != GameStatus.Running && raidStatus != GameStatus.Started);
         if (current != _world || dead && _preparation != null || ended && (_engine != null || _gate.IsOff || _gate.HasCensusHandoffHistory))
         {
             _jit.Invalidate();

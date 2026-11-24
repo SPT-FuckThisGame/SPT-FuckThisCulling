@@ -37,7 +37,18 @@ internal sealed class RaidState
     /// <param name="current">The game world; meaningful only when the method returns true.</param>
     /// <param name="status">The game status; meaningful only when the method returns true.</param>
     /// <returns>True when the raid is live.</returns>
-    internal bool TryLiveRaid(out GameWorld current, out GameStatus status)
+    internal bool TryLiveRaid(out GameWorld current, out GameStatus status) =>
+        TryRunningRaid(out current, out status) && current.MainPlayer.HealthController?.IsAlive == true;
+
+    /// <summary>
+    /// Probes the raid without requiring an alive main player: both singletons and the main player exist. A dead local player keeps the raid
+    /// (Fika spectating continues on the same FPS camera), so an active engine's lifetime follows this probe while preparation and activation
+    /// use <see cref="TryLiveRaid"/>. A failing probe is logged once and reported as not running.
+    /// </summary>
+    /// <param name="current">The game world; meaningful only when the method returns true.</param>
+    /// <param name="status">The game status; meaningful only when the method returns true.</param>
+    /// <returns>True when the raid exists.</returns>
+    internal bool TryRunningRaid(out GameWorld current, out GameStatus status)
     {
         current = null;
         status = default;
@@ -47,7 +58,7 @@ internal sealed class RaidState
                 return false;
             current = Singleton<GameWorld>.Instance;
             var game = Singleton<AbstractGame>.Instance;
-            if (current == null || game == null || current.MainPlayer == null || current.MainPlayer.HealthController?.IsAlive != true)
+            if (current == null || game == null || current.MainPlayer == null)
                 return false;
             status = game.Status;
             return true;

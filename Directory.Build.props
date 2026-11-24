@@ -4,7 +4,7 @@
     <PluginName>FuckThisCulling</PluginName>
     <PluginGuid>com.rootdarkarchon.fuckthisculling</PluginGuid>
     <SptLabel>SPT4.1</SptLabel>
-    <Version>0.4.3</Version>
+    <Version>0.4.4</Version>
     <Authors>rootdarkarchon</Authors>
     <Company>$(Authors)</Company>
     <Product>$(PluginName)</Product>
