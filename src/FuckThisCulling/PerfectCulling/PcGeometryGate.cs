@@ -637,13 +637,24 @@ internal sealed class PcGeometryGate
     /// <param name="syncRoot">The group's visibility lock; read under it.</param>
     /// <param name="counterOf">The compiled counter accessor, see <see cref="CompileGroupCounter"/>.</param>
     /// <param name="label">The caller label used in the failure text.</param>
+    /// <param name="liveComponent">
+    /// The last component this synchronous step loop already verified live. A match skips the native scene lookup; a verified component is stored back.
+    /// The caller resets it to null at the start of every loop call and never keeps it across frames, so liveness is re-proven each frame.
+    /// </param>
     /// <param name="visible">Whether the group is visible, when the read succeeded.</param>
     /// <returns>True when the read belongs to a completed decode; false on a transient decode miss.</returns>
     /// <exception cref="InvalidOperationException">The component, group or lock is gone.</exception>
     internal static bool TryGroupVisible(PerfectCullingCrossSceneGroup component, PerfectCullingBakeGroup group, object syncRoot,
-        Func<PerfectCullingCrossSceneGroup, int> counterOf, string label, out bool visible)
+        Func<PerfectCullingCrossSceneGroup, int> counterOf, string label, ref PerfectCullingCrossSceneGroup liveComponent, out bool visible)
     {
-        if (!SceneObject(component) || group == null || syncRoot == null)
+        // A managed-null component never matches the memo, so it still reaches SceneObject and fails as a lost membership.
+        if (ReferenceEquals(component, null) || !ReferenceEquals(component, liveComponent))
+        {
+            if (!SceneObject(component))
+                throw new InvalidOperationException(label + " bake membership lost");
+            liveComponent = component;
+        }
+        if (group == null || syncRoot == null)
             throw new InvalidOperationException(label + " bake membership lost");
         lock (syncRoot)
         {

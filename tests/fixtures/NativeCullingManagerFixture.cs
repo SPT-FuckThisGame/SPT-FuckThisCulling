@@ -194,6 +194,8 @@ try
     {
         try
         {
+            // The mirror observers are patched only while the mirror setting is on; the mirrored modes need them for the "hooked external mutations" checks.
+            Invoke(configure,false,false,mode>=2,false);
             // One manager/population at a time prevents inactive oracle counters being owned by a mirror.
             managerObject=new GameObject("HiZ native culling fixture manager "+mode);manager=managerObject.AddComponent<CullingManager>();
             Check(ReferenceEquals(CullingManager.Instance,manager),"Awake installs only the isolated manager");manager.enabled=false;

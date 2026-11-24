@@ -306,8 +306,7 @@ internal sealed class UncertainFollowers
         EndWant(state);
         if (_owner.TryGetLive(renderer, out var active) && ReferenceEquals(active, state))
         {
-            if (_owner.ValidateRetainedOwnership(renderer, state))
-                _owner.RevealRetained(renderer, state);
+            _owner.ValidateAndReveal(renderer, state);
             _owner.RemoveLive(renderer);
         }
         state.Transferred = true;
@@ -319,8 +318,7 @@ internal sealed class UncertainFollowers
     internal void RevealUnresolvedFollower(Renderer renderer, RetainedDetail state)
     {
         _followUnresolved++;
-        if (_owner.ValidateRetainedOwnership(renderer, state))
-            _owner.RevealRetained(renderer, state);
+        _owner.ValidateAndReveal(renderer, state);
     }
 
     #endregion
@@ -366,11 +364,8 @@ internal sealed class UncertainFollowers
                 continue;
             try
             {
-                if (_owner.ValidateRetainedOwnership(renderer, state))
-                {
-                    _owner.RevealRetained(renderer, state);
+                if (_owner.ValidateAndReveal(renderer, state))
                     released++;
-                }
             }
             catch (Exception error)
             {
@@ -435,6 +430,7 @@ internal sealed class UncertainFollowers
             _followRefresh.BeginPass(generation);
         }
         _followRefresh.ObserveGeneration(generation);
+        _followRefresh.BeginSlice();
         for (int step = 0; step < FollowerStepsPerFrame; step++)
         {
             if (!_followRefresh.MoveNext())

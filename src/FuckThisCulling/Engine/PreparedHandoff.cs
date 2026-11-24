@@ -294,8 +294,8 @@ internal sealed class PreparedHandoff
     /// <summary>Registers one discovered candidate, unless its renderer is already scanned.</summary>
     /// <param name="renderer">The candidate's renderer.</param>
     /// <param name="filter">The renderer's mesh filter.</param>
-    /// <param name="materials">The renderer's shared materials.</param>
-    internal void AddCandidate(MeshRenderer renderer, MeshFilter filter, Material[] materials)
+    /// <param name="materials">The renderer's shared materials; read during the call only.</param>
+    internal void AddCandidate(MeshRenderer renderer, MeshFilter filter, IReadOnlyList<Material> materials)
     {
         if (_registry.IsScanned(renderer))
             return;
@@ -427,7 +427,7 @@ internal sealed class PreparedHandoff
             if (renderer is MeshRenderer mesh && mesh != null && !_registry.IsScanned(mesh) && mesh.GetComponentInParent<EFT.Player>(true) == null)
             {
                 var filter = mesh.GetComponent<MeshFilter>();
-                var materials = mesh.sharedMaterials;
+                var materials = CoverageClassifier.ReadMaterials(mesh);
                 if (filter != null && filter.sharedMesh != null && PreparationWalker.ValidMaterials(materials) && mesh.shadowCastingMode != ShadowCastingMode.ShadowsOnly)
                     AddCandidate(mesh, filter, materials);
             }

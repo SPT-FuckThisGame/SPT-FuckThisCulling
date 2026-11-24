@@ -99,7 +99,8 @@ void Pump(object engine){AgeAll(engine);PumpRaw(engine);}
 void PumpRaw(object engine)=>KitPumpOnly(engine,KitConsumeContext(engine,false));
 void Apply(object engine){AgeAll(engine);ApplyRaw(engine);}
 void ApplyRaw(object engine)=>KitApplyDisabledLods(engine,KitCallAny(engine,"Context"));
-void Audit(object engine)=>KitCall(KitLodSwitch(engine),"Audit");
+// Makes the membership pass due (the Editor clock cannot be advanced), so each Audit call runs one pass as it did when the pass was per-frame; the pacing blocks drive "_nextMembershipPassAt" themselves.
+void Audit(object engine){KitSet(KitLodSwitch(engine),"_nextMembershipPassAt",0f);KitCall(KitLodSwitch(engine),"Audit");}
 // The disabled-LOD controller's census takes the engine's apply guard as an argument; slot links and resolution live in the membership's per-slot arrays.
 string CensusGroup(object engine,LODGroup group)=>(string)KitCall(KitDisabledLods(engine),"CensusGroup",group,(bool)KitGetAny(engine,"DisabledLodApplyBlocked"));
 string CensusMember(object engine,Renderer member)=>(string)KitCall(KitDisabledLods(engine),"CensusMember",member);
@@ -170,9 +171,10 @@ try
     int perFrame=(int)KitStatic(lodType,"GroupsPerFrame");
     int auditPerFrame=(int)KitStatic(lodType,"AuditGroupsPerFrame");
     int membershipPerFrame=(int)KitStatic(lodType,"MembershipChecksPerFrame");
+    float membershipInterval=(float)KitStatic(lodType,"MembershipCheckIntervalSeconds");
     float revalidateSeconds=(float)KitStatic(lodType,"MembershipRevalidateSeconds");
     int validationCap=(int)KitStatic(lodType,"ApplyValidationsPerFrame");
-    Check(perFrame==128&&auditPerFrame==32&&membershipPerFrame==2&&revalidateSeconds==5f&&validationCap==8,"new-disable budget is 128, apply-time membership walks 8, audit visits are 32 and membership checks 2 per frame, apply revalidates membership after 5 s");
+    Check(perFrame==128&&auditPerFrame==32&&membershipPerFrame==2&&membershipInterval==.05f&&revalidateSeconds==5f&&validationCap==8,"new-disable budget is 128, apply-time membership walks 8, audit visits are 32 per frame, membership passes check at most 2 groups once per 0.05 s, apply revalidates membership after 5 s");
     {
         var engine=Engine(false);var group=Group("setting off",out var members);var indices=RegisterAll(engine,members);HideAll(engine,indices);Pump(engine);
         Check(members.All(r=>r.forceRenderingOff)&&indices.All(i=>KitOwned(engine,i)),"setting off still uses ordinary renderer-owned hides");
@@ -350,6 +352,14 @@ try
         Audit(engine);
         Check(groups[groupCount-1].enabled&&KitStat(KitDisabledLods(engine),"AuditReleases")==1&&KitStat(KitDisabledLods(engine),"Releases")==1&&Count(KitDisabledLods(engine),"DisabledGroupCount")==groupCount-1&&Active(engine).Count==groupCount-1,"the next audit resumes round-robin and releases the externally revealed group");
         Check(Count(KitLodSwitch(engine),"_membershipCursor")==membershipPerFrame*2,"the membership cursor keeps its own position across audits");
+        {
+            // Time pacing: a pass that is not yet due does nothing; a long-overdue pass runs once and reschedules from now, so a hitch never causes a catch-up burst.
+            var lodSwitch=KitLodSwitch(engine);float notDue=Time.realtimeSinceStartup+1000f;
+            KitSet(lodSwitch,"_nextMembershipPassAt",notDue);KitCall(lodSwitch,"Audit");
+            Check(Count(lodSwitch,"_membershipCursor")==membershipPerFrame*2&&(float)KitGet(lodSwitch,"_nextMembershipPassAt")==notDue,"an audit before the membership pass is due leaves the membership cursor and the schedule untouched");
+            KitSet(lodSwitch,"_nextMembershipPassAt",0f);float before=Time.realtimeSinceStartup;KitCall(lodSwitch,"Audit");
+            Check(Count(lodSwitch,"_membershipCursor")==membershipPerFrame*3&&(float)KitGet(lodSwitch,"_nextMembershipPassAt")>=before+membershipInterval,"an overdue membership pass checks at most 2 groups and is rescheduled one interval from now");
+        }
         Check(Active(engine).Cast<object>().Select((s,i)=>Flag(s,"disabled")&&Count(s,"activeIndex")==i).All(v=>v),"audit release keeps every active index consistent with the dense active list");
         KitRestoreAll(engine);
         Check(groups.All(g=>g.enabled)&&firsts.All(r=>!r.forceRenderingOff)&&Count(KitDisabledLods(engine),"DisabledGroupCount")==0&&Active(engine).Count==0,"RestoreAll releases every remaining audit-bound group and restores every member");

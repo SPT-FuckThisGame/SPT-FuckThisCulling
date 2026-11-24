@@ -81,6 +81,34 @@ internal sealed class QueryPipeline
 
     #region State
 
+    /// <summary>
+    /// One depth-pyramid level with the values the per-frame recording needs, read once when the level is allocated: a RenderTexture's size is fixed after
+    /// <c>Create</c> and its identifier is its instance ID, so neither changes until <see cref="ReleaseLevels"/> drops the level.
+    /// </summary>
+    private readonly struct PyramidLevel
+    {
+        /// <summary>The level's render texture; owned by the pipeline and destroyed in <see cref="ReleaseLevels"/>.</summary>
+        internal readonly RenderTexture Texture;
+        /// <summary>The texture as a command-buffer target (the implicit conversion the recording would otherwise repeat per frame).</summary>
+        internal readonly RenderTargetIdentifier Id;
+        /// <summary>The level's width in texels.</summary>
+        internal readonly int Width;
+        /// <summary>The level's height in texels.</summary>
+        internal readonly int Height;
+
+        /// <summary>Captures a freshly allocated level.</summary>
+        /// <param name="texture">The render texture.</param>
+        /// <param name="width">Its width, as allocated.</param>
+        /// <param name="height">Its height, as allocated.</param>
+        internal PyramidLevel(RenderTexture texture, int width, int height)
+        {
+            Texture = texture;
+            Id = texture;
+            Width = width;
+            Height = height;
+        }
+    }
+
     private readonly PluginSettings _settings;
     private readonly QueryBoxes _boxes;
     private readonly HeldMask _heldMask;
@@ -94,7 +122,7 @@ internal sealed class QueryPipeline
     private readonly OpticView _optic;
     private readonly RootSeams _seams;
     private readonly ComputeShader _shader;
-    private readonly List<RenderTexture> _levels = [];
+    private readonly List<PyramidLevel> _levels = [];
     private readonly QuerySlot[] _slots = new QuerySlot[3];
     private readonly int[] _sourceSize = new int[2];
     private readonly int[] _destSize = new int[2];
@@ -262,7 +290,7 @@ internal sealed class QueryPipeline
                 enableRandomWrite = true,
                 filterMode = FilterMode.Point
             };
-            _levels.Add(rt);
+            _levels.Add(new PyramidLevel(rt, w, h));
             if (!rt.Create())
                 throw new InvalidOperationException("HiZ allocation failed");
             yield return null;
@@ -291,7 +319,7 @@ internal sealed class QueryPipeline
         {
             try
             {
-                _timing = new GpuTiming(ModPaths.PluginDir, _levels[0]);
+                _timing = new GpuTiming(ModPaths.PluginDir, _levels[0].Texture);
             }
             catch (Exception ex)
             {
@@ -352,10 +380,10 @@ internal sealed class QueryPipeline
 
     private void ReleaseLevels()
     {
-        foreach (var rt in _levels)
+        foreach (var level in _levels)
         {
-            rt.Release();
-            UnityEngine.Object.Destroy(rt);
+            level.Texture.Release();
+            UnityEngine.Object.Destroy(level.Texture);
         }
         _levels.Clear();
     }
@@ -652,17 +680,17 @@ internal sealed class QueryPipeline
         {
             int k = i == 0 ? level0Kernel : _reduceKernel;
             var dst = _levels[i];
-            _sourceSize[0] = i == 0 ? _width : _levels[i - 1].width;
-            _sourceSize[1] = i == 0 ? _height : _levels[i - 1].height;
-            _destSize[0] = dst.width;
-            _destSize[1] = dst.height;
+            _sourceSize[0] = i == 0 ? _width : _levels[i - 1].Width;
+            _sourceSize[1] = i == 0 ? _height : _levels[i - 1].Height;
+            _destSize[0] = dst.Width;
+            _destSize[1] = dst.Height;
             cb.SetComputeIntParams(_shader, ShaderIds.SourceSizeId, _sourceSize);
             cb.SetComputeIntParams(_shader, ShaderIds.DestinationSizeId, _destSize);
             cb.SetComputeIntParam(_shader, ShaderIds.RecordSourceId, i == 0 ? 1 : 0);
             cb.SetComputeBufferParam(_shader, k, ShaderIds.DepthInfoId, _info);
-            cb.SetComputeTextureParam(_shader, k, ShaderIds.SourceId, i == 0 ? sourceDepth : new RenderTargetIdentifier(_levels[i - 1]));
-            cb.SetComputeTextureParam(_shader, k, ShaderIds.DestinationId, dst);
-            cb.DispatchCompute(_shader, k, (dst.width + 7) / 8, (dst.height + 7) / 8, 1);
+            cb.SetComputeTextureParam(_shader, k, ShaderIds.SourceId, i == 0 ? sourceDepth : _levels[i - 1].Id);
+            cb.SetComputeTextureParam(_shader, k, ShaderIds.DestinationId, dst.Id);
+            cb.DispatchCompute(_shader, k, (dst.Width + 7) / 8, (dst.Height + 7) / 8, 1);
         }
         cb.EndSample("FuckThisCulling.HiZ");
         if (_timing != null)
@@ -703,7 +731,7 @@ internal sealed class QueryPipeline
         cb.SetComputeBufferParam(_shader, kernel, ShaderIds.CompactId, slot.buffer);
         BindBoxAxes(cb, kernel);
         for (int i = 0; i < 13; i++)
-            cb.SetComputeTextureParam(_shader, kernel, ShaderIds.HizIds[i], _levels[Math.Min(i, _levels.Count - 1)]);
+            cb.SetComputeTextureParam(_shader, kernel, ShaderIds.HizIds[i], _levels[Math.Min(i, _levels.Count - 1)].Id);
         FlushHeldMask(cb, detailScale);
         _heldMask.Bind(cb, _shader, kernel);
         // TestCompact runs one box per thread (four adjacent threads build one packed word); MergeOptic keeps one thread per packed word.

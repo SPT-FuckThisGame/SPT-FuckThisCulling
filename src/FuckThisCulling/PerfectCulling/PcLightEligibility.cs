@@ -230,10 +230,11 @@ internal sealed class PcLightEligibility
     /// exit drain displaced workers.
     /// </summary>
     /// <param name="light">The followed light.</param>
+    /// <param name="state">The light's current record in the followed set, which the paced cursor already holds.</param>
     /// <param name="visible">The wanted eligibility.</param>
-    internal void ApplyLightEligibility(CullingObject light, bool visible)
+    private void ApplyLightEligibility(CullingObject light, FollowedLight state, bool visible)
     {
-        if (!_lightSources.TryGetValue(light, out var state) || !ValidateLightOwnership(light, state, _gate.CurrentSnapshot))
+        if (!ValidateLightOwnership(light, state, _gate.CurrentSnapshot))
             return;
         if (light.IsAutocullVisible == visible)
             return;
@@ -265,6 +266,8 @@ internal sealed class PcLightEligibility
         private long _readGeneration = -1;
         private bool _running;
         private bool _interrupted;
+        // Last component proven live in the current paced slice; reset by BeginSlice, never carried across frames.
+        private PerfectCullingCrossSceneGroup _liveComponent;
 
         /// <summary>Whether a refresh pass is in progress; false once it completes, aborts or is stopped.</summary>
         internal bool Running => _running;
@@ -274,6 +277,9 @@ internal sealed class PcLightEligibility
 
         /// <summary>Ends the pass without marking it interrupted (fail-open).</summary>
         internal void Stop() => _running = false;
+
+        /// <summary>Starts one synchronous run of <see cref="MoveNext"/> steps (one frame's budget): the liveness memo is dropped so every frame re-proves its components.</summary>
+        internal void BeginSlice() => _liveComponent = null;
 
         /// <summary>Binds the cursor to its follower.</summary>
         /// <param name="owner">The follower whose lights it walks.</param>
@@ -339,7 +345,7 @@ internal sealed class PcLightEligibility
             if (_sourceIndex < state.SourceCount)
             {
                 var source = state.SourceAt(_sourceIndex);
-                if (!PcGeometryGate.TryGroupVisible(source.Component, source.Group, source.SyncRoot, _owner._lightGroupCounter, "light", out bool sourceVisible))
+                if (!PcGeometryGate.TryGroupVisible(source.Component, source.Group, source.SyncRoot, _owner._lightGroupCounter, "light", ref _liveComponent, out bool sourceVisible))
                 {
                     Abort();
                     return false;
@@ -359,7 +365,7 @@ internal sealed class PcLightEligibility
                         return false;
                     }
                 }
-                _owner.ApplyLightEligibility(light, _visible);
+                _owner.ApplyLightEligibility(light, state, _visible);
                 _index++;
                 _sourceIndex = 0;
                 _visible = false;
@@ -417,6 +423,7 @@ internal sealed class PcLightEligibility
                 _lightRefresh.Reset();
             }
             _lightRefresh.ObserveGeneration(generation);
+            _lightRefresh.BeginSlice();
             // One budget only; no catch-up work after a hitch or skipped generations.
             for (int step = 0; step < LightStepsPerFrame; step++)
             {

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using EFT.Interactive;
 using UnityEngine;
 
@@ -9,7 +10,7 @@ namespace FuckThisCulling.Engine;
 /// registration (<see cref="RendererRegistry"/>), the engine's eligibility policy and the culling census, which classify the same facts without a registered slot.
 /// </summary>
 /// <remarks>
-/// Holds no state and writes none. Main thread only: it reads Unity components, transforms and materials.
+/// Holds no registry state and writes none; its only state is main-thread scratch (<see cref="ReadMaterials"/>'s list and the per-shader name cache). Main thread only: it reads Unity components, transforms and materials.
 /// Null checks on Unity objects are deliberate and differ by member. <c>!= null</c> / <c>== null</c> is the <c>UnityEngine.Object</c> comparison,
 /// so a destroyed object counts as absent; <see cref="object.ReferenceEquals"/> sees the managed wrapper only, so a destroyed object counts as present.
 /// Members below say which of the two they use, and the pairs are not interchangeable.
@@ -117,7 +118,7 @@ internal static class CoverageClassifier
         /// <summary>Whether the renderer is under an <c>EFT.Player</c> subtree.</summary>
         internal readonly bool AttachedToPlayer;
 
-        /// <summary>The material kind: 0 ordinary mesh, 1 tree (SpeedTree), 2 glass pane. See <see cref="MaterialKind"/>.</summary>
+        /// <summary>The material kind: 0 ordinary mesh, 1 tree (SpeedTree), 2 glass pane. See <see cref="Classify"/>.</summary>
         internal readonly byte Kind;
 
         /// <summary>The owner snapshot the facts were derived from.</summary>
@@ -143,61 +144,124 @@ internal static class CoverageClassifier
         internal Facts WithDynamic(bool dynamic) => new(Renderer, GameObject, Retired, Proxy, Sky, dynamic, AttachedToPlayer, Kind, Owners);
     }
 
-    /// <summary>Whether a material is one of the two transparent glass shaders (<c>Global Fog/Transparent Reflective Specular</c>, or the FogSix glass shader with <c>_FogSixGlass</c>).</summary>
-    /// <param name="m">The material; a null or destroyed material (Unity comparison) or one without a shader is not glass.</param>
-    internal static bool Glass(Material m)
+    /// <summary>
+    /// The shader-name-derived facts of one shader, read once per shader instance by <see cref="TraitsOf"/>. Names are immutable, so the flags never change
+    /// for a live shader. <see cref="ShaderTraits.FogSixGlassName"/> is only half of the FogSix glass test: each material must also have <c>_FogSixGlass</c>.
+    /// </summary>
+    [Flags]
+    private enum ShaderTraits : byte
     {
-        if (m == null)
-            return false;
-        var shader = m.shader;
-        return shader != null && IsGlassShader(m, shader.name);
+        /// <summary>The name starts with <c>Time of Day/</c> (ordinal).</summary>
+        Sky = 1,
+
+        /// <summary>The name contains <c>SpeedTree</c> (ordinal).</summary>
+        Tree = 2,
+
+        /// <summary>The name starts with <c>Decal/</c> (ordinal).</summary>
+        Decal = 4,
+
+        /// <summary>The name is <c>Global Fog/Transparent Reflective Specular</c>.</summary>
+        GlassName = 8,
+
+        /// <summary>The name is <c>FogSix/Glass/Transparent Reflective Specular</c>.</summary>
+        FogSixGlassName = 16,
     }
 
-    /// <summary>The glass test for a live material whose live shader's name was already read (one native <c>shader</c> read and one name allocation per material).</summary>
-    /// <param name="m">The material.</param>
-    /// <param name="shaderName">The name of <paramref name="m"/>'s shader.</param>
-    private static bool IsGlassShader(Material m, string shaderName) =>
-        shaderName == "Global Fog/Transparent Reflective Specular" ||
-        (shaderName == "FogSix/Glass/Transparent Reflective Specular" && m.HasProperty("_FogSixGlass"));
+    /// <summary>
+    /// The most shaders <see cref="ShaderTraitCache"/> holds before it is dropped and refilled. A map loads a few hundred to a few thousand distinct shaders,
+    /// so this is never reached in steady state; it only bounds the entries (and the destroyed <c>Shader</c> wrappers they keep alive) a long session can accumulate.
+    /// </summary>
+    private const int ShaderTraitCacheLimit = 4096;
+
+    // Main thread only. Keyed by the Shader reference: a destroyed shader is never looked up (callers test it against null first), and a different
+    // shader never compares equal to a destroyed key.
+    private static readonly Dictionary<Shader, ShaderTraits> ShaderTraitCache = new();
+
+    // Main thread only. Filled by ReadMaterials; valid until the next call.
+    private static readonly List<Material> MaterialScratch = new(8);
 
     /// <summary>
-    /// Classifies a renderer's shared materials. Tree wins over glass, and an empty list is neither.
+    /// Reads a renderer's shared materials into a shared scratch list without allocating (<c>Renderer.sharedMaterials</c> allocates an array per call).
     /// </summary>
-    /// <param name="materials">The renderer's shared materials.</param>
-    /// <param name="decal">True for a nonempty list in which every material and shader exists and every shader name starts with <c>Decal/</c> (ordinal).</param>
-    /// <returns>The kind: 1 when any shader name contains <c>SpeedTree</c>; else 2 when every material is <see cref="Glass"/>; else 0. Persisted into the box tag.</returns>
-    internal static byte MaterialKind(Material[] materials, out bool decal)
+    /// <param name="renderer">The renderer; must be a live Unity object.</param>
+    /// <returns>The scratch list, overwritten by the next call from any caller: consume it before reading another renderer's materials and never keep it.</returns>
+    internal static List<Material> ReadMaterials(Renderer renderer)
     {
-        bool glass = materials.Length > 0;
+        renderer.GetSharedMaterials(MaterialScratch);
+        return MaterialScratch;
+    }
+
+    /// <summary>Drops the shader-trait cache and the material scratch list so an ended engine keeps no shader or material wrappers of its raid alive.</summary>
+    internal static void ResetCaches()
+    {
+        ShaderTraitCache.Clear();
+        MaterialScratch.Clear();
+    }
+
+    /// <summary>The name-derived facts of a live shader; reads <c>shader.name</c> (which allocates) only the first time this shader instance is seen.</summary>
+    /// <param name="shader">A shader that is not null under the Unity comparison.</param>
+    private static ShaderTraits TraitsOf(Shader shader)
+    {
+        if (ShaderTraitCache.TryGetValue(shader, out var traits))
+            return traits;
+        string name = shader.name;
+        traits = 0;
+        if (name.StartsWith("Time of Day/", StringComparison.Ordinal))
+            traits |= ShaderTraits.Sky;
+        if (name.Contains("SpeedTree"))
+            traits |= ShaderTraits.Tree;
+        if (name.StartsWith("Decal/", StringComparison.Ordinal))
+            traits |= ShaderTraits.Decal;
+        if (name == "Global Fog/Transparent Reflective Specular")
+            traits |= ShaderTraits.GlassName;
+        else if (name == "FogSix/Glass/Transparent Reflective Specular")
+            traits |= ShaderTraits.FogSixGlassName;
+        if (ShaderTraitCache.Count >= ShaderTraitCacheLimit)
+            ShaderTraitCache.Clear();
+        ShaderTraitCache[shader] = traits;
+        return traits;
+    }
+
+    /// <summary>
+    /// Classifies a renderer's shared materials in one pass. Tree wins over glass, and an empty list is neither. A null or destroyed material, or one
+    /// whose shader is null or destroyed (Unity comparison), is no sky, no tree, no decal and no glass, and so keeps the whole list from being decal or glass.
+    /// </summary>
+    /// <param name="materials">The renderer's shared materials (the <see cref="ReadMaterials"/> scratch list in production).</param>
+    /// <param name="decal">True for a nonempty list in which every material and shader exists and every shader name starts with <c>Decal/</c> (ordinal).</param>
+    /// <param name="sky">True when any material uses a shader whose name starts with <c>Time of Day/</c> (ordinal); such renderers are sky and never covered.</param>
+    /// <returns>
+    /// The kind: 1 when any shader name contains <c>SpeedTree</c>; else 2 when every material uses one of the two transparent glass shaders
+    /// (<c>Global Fog/Transparent Reflective Specular</c>, or the FogSix glass shader whose material has <c>_FogSixGlass</c>); else 0. Persisted into the box tag.
+    /// </returns>
+    internal static byte Classify(IReadOnlyList<Material> materials, out bool decal, out bool sky)
+    {
+        int count = materials.Count;
+        bool glass = count > 0;
         bool tree = false;
-        decal = materials.Length > 0;
-        for (int i = 0; i < materials.Length; i++)
+        decal = count > 0;
+        sky = false;
+        for (int i = 0; i < count; i++)
         {
             var m = materials[i];
             var shader = m == null ? null : m.shader;
-            string name = shader == null ? null : shader.name;
-            if (name != null && name.Contains("SpeedTree"))
-                tree = true;
-            if (name == null || !name.StartsWith("Decal/", StringComparison.Ordinal))
+            if (shader == null)
+            {
                 decal = false;
-            if (shader == null || !IsGlassShader(m, name))
+                glass = false;
+                continue;
+            }
+            var traits = TraitsOf(shader);
+            if ((traits & ShaderTraits.Sky) != 0)
+                sky = true;
+            if ((traits & ShaderTraits.Tree) != 0)
+                tree = true;
+            if ((traits & ShaderTraits.Decal) == 0)
+                decal = false;
+            // The property test stays per material: the shader name only says the material can be FogSix glass.
+            if ((traits & ShaderTraits.GlassName) == 0 && ((traits & ShaderTraits.FogSixGlassName) == 0 || !m.HasProperty("_FogSixGlass")))
                 glass = false;
         }
         return (byte)(tree ? 1 : glass ? 2 : 0);
-    }
-
-    /// <summary>Whether any material uses a shader whose name starts with <c>Time of Day/</c> (ordinal); such renderers are sky and never covered.</summary>
-    /// <param name="materials">The renderer's shared materials.</param>
-    internal static bool IsSky(Material[] materials)
-    {
-        for (int i = 0; i < materials.Length; i++)
-        {
-            var m = materials[i];
-            var shader = m == null ? null : m.shader;
-            if (shader != null && shader.name.StartsWith("Time of Day/", StringComparison.Ordinal))
-                return true;
-        }
-        return false;
     }
 
     /// <summary>
@@ -268,12 +332,11 @@ internal static class CoverageClassifier
     /// <returns>The facts; <see cref="Facts.Retired"/> is false and <see cref="Facts.Dynamic"/> is owner-derived.</returns>
     internal static Facts Assess(MeshRenderer renderer, bool proxy, out MeshFilter filter, out Mesh mesh)
     {
-        var materials = renderer.sharedMaterials;
+        var materials = ReadMaterials(renderer);
         filter = renderer.GetComponent<MeshFilter>();
         var owners = Owners.Read(renderer);
         mesh = filter == null ? null : filter.sharedMesh;
-        bool sky = IsSky(materials);
-        byte kind = MaterialKind(materials, out _);
+        byte kind = Classify(materials, out _, out bool sky);
         if (owners.Window != null)
             kind = 2;
         bool player = renderer.GetComponentInParent<EFT.Player>(true) != null;

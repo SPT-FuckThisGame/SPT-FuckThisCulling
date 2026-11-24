@@ -58,7 +58,7 @@ internal sealed class RendererRegistry
         /// <summary>The material kind (0 mesh, 1 tree, 2 pane); forced to 2 under a <c>WindowBreaker</c>.</summary>
         internal byte Kind { get; private set; }
 
-        /// <summary>Whether every shared material is a <c>Decal/</c> shader (see <see cref="CoverageClassifier.MaterialKind"/>).</summary>
+        /// <summary>Whether every shared material is a <c>Decal/</c> shader (see <see cref="CoverageClassifier.Classify"/>).</summary>
         internal bool Decal { get; private set; }
 
         /// <summary>Whether the renderer has an owner and so may move; also forced true by <see cref="Stamp"/> for a candidate added after the registry opened.</summary>
@@ -106,9 +106,9 @@ internal sealed class RendererRegistry
         /// <summary>Captures the renderer's geometry, material classification and the given owners, then classifies the candidate.</summary>
         /// <param name="renderer">The renderer; must have a <paramref name="filter"/>.</param>
         /// <param name="filter">The renderer's <c>MeshFilter</c>, from which the shared mesh is read.</param>
-        /// <param name="materials">The renderer's shared materials, from which sky, kind and decal are derived.</param>
+        /// <param name="materials">The renderer's shared materials, from which sky, kind and decal are derived. Read during the call only (a recycled scratch list is fine).</param>
         /// <param name="owners">The owner snapshot, read by the caller (possibly from a shared traversal context).</param>
-        internal Candidate(MeshRenderer renderer, MeshFilter filter, Material[] materials, in CoverageClassifier.Owners owners)
+        internal Candidate(MeshRenderer renderer, MeshFilter filter, IReadOnlyList<Material> materials, in CoverageClassifier.Owners owners)
         {
             Initialize(renderer, filter, materials, in owners);
         }
@@ -120,13 +120,13 @@ internal sealed class RendererRegistry
         /// </summary>
         /// <param name="renderer">The renderer; must have a <paramref name="filter"/>.</param>
         /// <param name="filter">The renderer's <c>MeshFilter</c>, from which the shared mesh is read.</param>
-        /// <param name="materials">The renderer's shared materials, from which sky, kind and decal are derived.</param>
+        /// <param name="materials">The renderer's shared materials, from which sky, kind and decal are derived. Read during the call only (a recycled scratch list is fine).</param>
         /// <param name="owners">The owner snapshot, read by the caller (possibly from a shared traversal context).</param>
-        internal void Initialize(MeshRenderer renderer, MeshFilter filter, Material[] materials, in CoverageClassifier.Owners owners)
+        internal void Initialize(MeshRenderer renderer, MeshFilter filter, IReadOnlyList<Material> materials, in CoverageClassifier.Owners owners)
         {
-            Sky = CoverageClassifier.IsSky(materials);
+            Kind = CoverageClassifier.Classify(materials, out bool decal, out bool sky);
+            Sky = sky;
             Transform = renderer.transform;
-            Kind = CoverageClassifier.MaterialKind(materials, out bool decal);
             Renderer = renderer;
             Filter = filter;
             Mesh = filter.sharedMesh;
@@ -163,7 +163,7 @@ internal sealed class RendererRegistry
         internal void RefreshOwners()
         {
             Owners = CoverageClassifier.Owners.Read(Renderer);
-            Kind = CoverageClassifier.MaterialKind(Renderer.sharedMaterials, out bool decal);
+            Kind = CoverageClassifier.Classify(CoverageClassifier.ReadMaterials(Renderer), out bool decal, out _);
             Decal = decal;
             Classify();
         }
@@ -979,7 +979,7 @@ internal sealed class RendererRegistry
         var r = _records[slot];
         UnbindOwners(slot);
         r.owners = CoverageClassifier.Owners.Read(r.renderer);
-        r.kind = CoverageClassifier.MaterialKind(r.renderer.sharedMaterials, out r.decal);
+        r.kind = CoverageClassifier.Classify(CoverageClassifier.ReadMaterials(r.renderer), out r.decal, out _);
         if (r.owners.Window != null)
             r.kind = 2;
         BindOwners(slot);

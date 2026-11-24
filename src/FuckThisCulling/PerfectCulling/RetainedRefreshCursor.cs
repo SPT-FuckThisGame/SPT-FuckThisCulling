@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Collections.Generic;
+using Koenigz.PerfectCulling.EFT;
 using UnityEngine;
 using RetainedDetail = FuckThisCulling.PerfectCulling.PcRetainedDetails.RetainedDetail;
 
@@ -27,6 +28,8 @@ internal sealed class RetainedRefreshCursor : IEnumerator
     private long _readGeneration = -1;
     private long _passGeneration = -1;
     private bool _visible = true;
+    // Last component proven live in the current paced slice; reset by BeginSlice, never carried across frames.
+    private PerfectCullingCrossSceneGroup _liveComponent;
 
     /// <summary>True while a pass is in progress.</summary>
     internal bool Running { get; private set; }
@@ -70,6 +73,9 @@ internal sealed class RetainedRefreshCursor : IEnumerator
         _passGeneration = generation;
         Reset();
     }
+
+    /// <summary>Starts one synchronous run of <see cref="MoveNext"/> steps (one frame's budget): the liveness memo is dropped so every frame re-proves its components.</summary>
+    internal void BeginSlice() => _liveComponent = null;
 
     /// <summary>Ends the pass without touching its position or generation (suspension, fail-open, follower clearing).</summary>
     internal void Stop() => Running = false;
@@ -131,7 +137,7 @@ internal sealed class RetainedRefreshCursor : IEnumerator
         if (_sourceIndex < state.Sources.Count)
         {
             var source = state.Sources[_sourceIndex];
-            if (!PcGeometryGate.TryGroupVisible(source.Component, source.Group, source.SyncRoot, _owner.GroupCounter, "retained", out bool sourceVisible))
+            if (!PcGeometryGate.TryGroupVisible(source.Component, source.Group, source.SyncRoot, _owner.GroupCounter, "retained", ref _liveComponent, out bool sourceVisible))
             {
                 // An undecoded group leaves one followed detail undecidable: fail it open, keep the pass going.
                 if (_followers != null)
@@ -161,7 +167,7 @@ internal sealed class RetainedRefreshCursor : IEnumerator
                     return false;
                 }
             }
-            _owner.ApplyRetainedVisibility(renderer, _visible);
+            _owner.ApplyDecision(renderer, state, _visible);
             _index++;
             _sourceIndex = 0;
             _visible = true;

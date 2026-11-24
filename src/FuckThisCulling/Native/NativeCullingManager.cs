@@ -21,6 +21,11 @@ namespace FuckThisCulling.Native;
 /// An unsupported <c>CullingManager</c> layout leaves the native Update in place. Any fault in the replacement relinquishes mirror ownership, reports once and returns to the native Update
 /// until a real setting change (<see cref="Configure"/> clears the fault). Main-thread only; the state is process-global because the Harmony hooks are static.
 /// </para>
+/// <para>
+/// The six state-mirror observers (postfixes on <c>SetVisibility</c>, <c>SetAutocullVisibility</c>, <c>Register</c>, <c>UpdateCullingSettings</c>; prefixes on <c>Unregister</c>
+/// and <c>ClearAllData</c>) are patched only while the state mirror setting is on and unpatched, by this owner only, when it turns off, so the default (mirror off) adds
+/// no hook to the per-frame <c>SetVisibility</c> calls. A failed install or removal marks the mirror unsupported, logs once and leaves the native Update in charge.
+/// </para>
 /// </remarks>
 internal static class NativeCullingManager
 {
@@ -62,6 +67,13 @@ internal static class NativeCullingManager
     private static string _faultReason;
     private static string _mirrorUnsupported;
     private static Harmony _harmony;
+    // The mirror observer contract: target methods and our patch methods in parallel (the first MirrorPostfixCount are postfixes, the rest prefixes), and which are patched now.
+    // _mirrorTargets is assigned only after the whole contract resolved; _mirrorHooksInstalled is true only while every observer is patched.
+    private static MethodInfo[] _mirrorTargets;
+    private static MethodInfo[] _mirrorPatches;
+    private static bool[] _mirrorPatched;
+    private static bool _mirrorHooksInstalled;
+    private const int MirrorPostfixCount = 4;
     private static MethodInfo _updateMethod;
     private static AccessTools.FieldRef<CullingManager, List<int>> _activeIndices;
     private static AccessTools.FieldRef<CullingManager, CullingManager.CullingObjectData[]> _objectsData;
@@ -112,7 +124,7 @@ internal static class NativeCullingManager
 
     /// <summary>
     /// Applies the measurement, logging and state-mirror settings live. A real change restarts the measurement window and clears a previous fault;
-    /// disabling the mirror relinquishes its state.
+    /// disabling the mirror relinquishes its state and unpatches its observers, enabling it patches them (see <see cref="SyncMirrorHooks"/>).
     /// </summary>
     /// <param name="measure">Time each Update stage over one-second windows.</param>
     /// <param name="log">Also log each closed window (implies measuring).</param>
@@ -129,6 +141,7 @@ internal static class NativeCullingManager
         _logUpdateTimings = log;
         _stateMirrorLoop = mirror;
         _validateStateMirrorEveryFrame = validateAll;
+        SyncMirrorHooks();
         bool restart = _faulted;
         _faulted = false;
         _faultReason = null;
@@ -142,8 +155,8 @@ internal static class NativeCullingManager
     }
 
     /// <summary>
-    /// Resolves the <c>CullingManager</c> layout and patches <c>Update</c>, then tries the mirror hooks; a mirror failure removes the partial mirror hooks and keeps the
-    /// measurement-only interception. Idempotent while installed.
+    /// Resolves the <c>CullingManager</c> layout and patches <c>Update</c>, resolves the mirror observer contract and, when the state mirror is on, patches the observers;
+    /// a mirror failure keeps the measurement-only interception. Idempotent while installed.
     /// </summary>
     /// <exception cref="NotSupportedException">The layout is unsupported; the interception is marked unsupported and uninstalled and the native Update stays untouched.</exception>
     internal static void Install()
@@ -159,16 +172,13 @@ internal static class NativeCullingManager
             {
                 ResolveMirror();
                 if (_mirrorUnsupported == null)
-                    InstallMirrorHooks();
+                    ResolveMirrorHooks();
             }
             catch (Exception hookError)
             {
-                Relinquish("mirror hook installation failed");
-                _mirrorUnsupported = hookError.Message;
-                // Remove partial mirror hooks without losing the measurement-only interception.
-                _harmony.UnpatchSelf();
-                _harmony.Patch(_updateMethod, prefix: new HarmonyMethod(typeof(NativeCullingManager), nameof(Prefix)));
+                MarkMirrorUnsupported(hookError.Message, "mirror hook resolution failed");
             }
+            SyncMirrorHooks();
             RefreshStatus();
         }
         catch (Exception errorOnInstall)
@@ -190,6 +200,9 @@ internal static class NativeCullingManager
         finally
         {
             _harmony = null;
+            _mirrorHooksInstalled = false;
+            if (_mirrorPatched != null)
+                Array.Clear(_mirrorPatched, 0, _mirrorPatched.Length);
             ResetWindow(0);
             _stepMeasuring = false;
         }
@@ -265,21 +278,126 @@ internal static class NativeCullingManager
         return method;
     }
 
+    /// <summary>Resolves the whole mirror observer contract against the installed assembly once; nothing is patched.</summary>
+    /// <exception cref="NotSupportedException">A target signature or one of our patch methods is missing.</exception>
+    private static void ResolveMirrorHooks()
+    {
+        if (_mirrorTargets != null)
+            return;
+        var targets = new[]
+        {
+            ExactMethod(typeof(CullingObject), "SetVisibility", typeof(void), [typeof(bool)]),
+            ExactMethod(typeof(CullingObject), "SetAutocullVisibility", typeof(void), [typeof(bool)]),
+            ExactMethod(typeof(CullingManager), "Register", typeof(int), [typeof(ICullable)]),
+            ExactMethod(typeof(CullingManager), "UpdateCullingSettings", typeof(void), [typeof(ICullable), typeof(int)]),
+            ExactMethod(typeof(CullingManager), "Unregister", typeof(void), [typeof(ICullable)]),
+            ExactMethod(typeof(CullingManager), "ClearAllData", typeof(void), Type.EmptyTypes)
+        };
+        var patches = new[]
+        {
+            OwnMethod(nameof(ObjectStatePostfix)),
+            OwnMethod(nameof(ObjectStatePostfix)),
+            OwnMethod(nameof(RegisterPostfix)),
+            OwnMethod(nameof(SettingsPostfix)),
+            OwnMethod(nameof(UnregisterPrefix)),
+            OwnMethod(nameof(ClearPrefix))
+        };
+        _mirrorPatched = new bool[targets.Length];
+        _mirrorPatches = patches;
+        _mirrorTargets = targets;
+    }
+
+    private static MethodInfo OwnMethod(string name)
+    {
+        return typeof(NativeCullingManager).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)
+            ?? throw new NotSupportedException("Missing mirror observer " + name);
+    }
+
+    /// <summary>
+    /// Makes the observers match the setting: patched while the state mirror is on and its contract is supported, unpatched when it turns off. Before
+    /// <see cref="Install"/> (no Harmony owner yet) it does nothing; <see cref="Install"/> calls it again. Never throws: a failed patch or unpatch marks the
+    /// mirror unsupported (native Update stays in charge) and logs once.
+    /// </summary>
+    private static void SyncMirrorHooks()
+    {
+        if (_harmony == null)
+            return;
+        bool wanted = _stateMirrorLoop && _mirrorUnsupported == null;
+        if (wanted == _mirrorHooksInstalled)
+            return;
+        try
+        {
+            if (wanted)
+                InstallMirrorHooks();
+            else
+                RemoveMirrorHooks();
+        }
+        catch (Exception error)
+        {
+            string stage = wanted ? "installation" : "removal";
+            MarkMirrorUnsupported(error.Message, "mirror hook " + stage + " failed");
+            Log.WarningOnce("native-mirror-hooks", "Native CullingManager state mirror unavailable (mirror hook " + stage + " failed); native Update stays in charge: " + error.Message);
+        }
+    }
+
+    /// <summary>Patches every observer or none: a partial install is removed again before the failure propagates.</summary>
     private static void InstallMirrorHooks()
     {
-        // Resolve the entire contract before installing any observer.
-        var setVisibility = ExactMethod(typeof(CullingObject), "SetVisibility", typeof(void), [typeof(bool)]);
-        var setAutocull = ExactMethod(typeof(CullingObject), "SetAutocullVisibility", typeof(void), [typeof(bool)]);
-        var register = ExactMethod(typeof(CullingManager), "Register", typeof(int), [typeof(ICullable)]);
-        var settings = ExactMethod(typeof(CullingManager), "UpdateCullingSettings", typeof(void), [typeof(ICullable), typeof(int)]);
-        var unregister = ExactMethod(typeof(CullingManager), "Unregister", typeof(void), [typeof(ICullable)]);
-        var clear = ExactMethod(typeof(CullingManager), "ClearAllData", typeof(void), Type.EmptyTypes);
-        _harmony.Patch(setVisibility, postfix: new HarmonyMethod(typeof(NativeCullingManager), nameof(ObjectStatePostfix)));
-        _harmony.Patch(setAutocull, postfix: new HarmonyMethod(typeof(NativeCullingManager), nameof(ObjectStatePostfix)));
-        _harmony.Patch(register, postfix: new HarmonyMethod(typeof(NativeCullingManager), nameof(RegisterPostfix)));
-        _harmony.Patch(settings, postfix: new HarmonyMethod(typeof(NativeCullingManager), nameof(SettingsPostfix)));
-        _harmony.Patch(unregister, prefix: new HarmonyMethod(typeof(NativeCullingManager), nameof(UnregisterPrefix)));
-        _harmony.Patch(clear, prefix: new HarmonyMethod(typeof(NativeCullingManager), nameof(ClearPrefix)));
+        ResolveMirrorHooks();
+        try
+        {
+            for (int i = 0; i < _mirrorTargets.Length; i++)
+            {
+                var patch = new HarmonyMethod(_mirrorPatches[i]);
+                if (i < MirrorPostfixCount)
+                    _harmony.Patch(_mirrorTargets[i], postfix: patch);
+                else
+                    _harmony.Patch(_mirrorTargets[i], prefix: patch);
+                _mirrorPatched[i] = true;
+            }
+        }
+        catch (Exception)
+        {
+            RemoveMirrorHooks();
+            throw;
+        }
+        _mirrorHooksInstalled = true;
+    }
+
+    /// <summary>
+    /// Unpatches exactly the observers this owner patched, never another mod's patches. If a precise unpatch fails, everything this owner patched is dropped and the
+    /// measurement-only Update prefix is restored; the mirror is then marked unsupported so it cannot run with missing observers.
+    /// </summary>
+    private static void RemoveMirrorHooks()
+    {
+        _mirrorHooksInstalled = false;
+        if (_mirrorPatched == null)
+            return;
+        try
+        {
+            for (int i = 0; i < _mirrorPatched.Length; i++)
+            {
+                if (!_mirrorPatched[i])
+                    continue;
+                _harmony.Unpatch(_mirrorTargets[i], _mirrorPatches[i]);
+                _mirrorPatched[i] = false;
+            }
+        }
+        catch (Exception error)
+        {
+            MarkMirrorUnsupported(error.Message, "mirror hook removal failed");
+            Log.WarningOnce("native-mirror-hooks", "Native CullingManager state mirror unavailable (mirror hook removal failed); native Update stays in charge: " + error.Message);
+            _harmony.UnpatchSelf();
+            Array.Clear(_mirrorPatched, 0, _mirrorPatched.Length);
+            _harmony.Patch(_updateMethod, prefix: new HarmonyMethod(typeof(NativeCullingManager), nameof(Prefix)));
+        }
+    }
+
+    /// <summary>The mirror never runs again this session: native Update stays in charge and the status line shows the reason.</summary>
+    private static void MarkMirrorUnsupported(string reason, string context)
+    {
+        Relinquish(context);
+        _mirrorUnsupported = context + ": " + reason;
     }
 
     #endregion
@@ -340,7 +458,7 @@ internal static class NativeCullingManager
         Resolve();
         if (mirror)
             ResolveMirror();
-        mirror = mirror && !_faulted && _mirrorUnsupported == null;
+        mirror = mirror && !_faulted && _mirrorUnsupported == null && _mirrorHooksInstalled;
         if (!mirror)
             Relinquish("native Update");
         else if (!ReferenceEquals(_mirroredManager, manager))
@@ -530,7 +648,7 @@ internal static class NativeCullingManager
                 NativeCustomUpdate(data, slot, measure);
                 return;
             }
-            // Also supports direct Step without installed observers.
+            // A slot whose owner changed since the last mirror pass is re-synced before its state is used.
             if (!ReferenceEquals(_owner[slot], entry.CullingObject))
             {
                 SyncSlot(data, slot);

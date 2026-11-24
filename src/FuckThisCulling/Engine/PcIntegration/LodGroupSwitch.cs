@@ -22,6 +22,8 @@ internal sealed class LodGroupSwitch
     private readonly List<DisabledLodGroup> _restored = [];
     private int _queueHead, _budgetFrame = -1, _attempts, _validations;
     private int _auditCursor, _membershipCursor;
+    // Realtime at which the next membership pass is due; 0 makes the first pass run on the first audit that finds an active group.
+    private float _nextMembershipPassAt;
 
     #region Construction
 
@@ -247,9 +249,15 @@ internal sealed class LodGroupSwitch
                 _auditCursor = 0;
             }
         }
-        // GetLODs allocates, so membership is revalidated on its own slower cursor covering every active group.
+        // GetLODs allocates, so membership is revalidated on its own slower cursor covering every active group, paced by realtime instead of by frame
+        // (see MembershipCheckIntervalSeconds). The next pass is due one interval from now, so a hitch never causes a catch-up burst.
+        if (_active.Count == 0)
+            return;
+        float now = Time.realtimeSinceStartup;
+        if (now < _nextMembershipPassAt)
+            return;
+        _nextMembershipPassAt = now + DisabledLodController.MembershipCheckIntervalSeconds;
         int checks = Math.Min(DisabledLodController.MembershipChecksPerFrame, _active.Count);
-        float now = checks > 0 ? Time.realtimeSinceStartup : 0f;
         for (int visited = 0; visited < checks && _active.Count > 0; visited++)
         {
             if (_membershipCursor >= _active.Count)

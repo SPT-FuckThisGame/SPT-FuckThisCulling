@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Koenigz.PerfectCulling.EFT;
 using UnityEngine;
 
 namespace FuckThisCulling.PerfectCulling;
@@ -115,6 +116,8 @@ internal sealed class RetainedReadiness
         _retainedRearmGeneration = generation;
         var candidates = _retainedRearmBuffer;
         candidates.Clear();
+        // Liveness memo of this synchronous sweep only.
+        PerfectCullingCrossSceneGroup liveComponent = null;
         for (int i = 0, count = _owner.StartupOrderCount; i < count; i++)
         {
             var renderer = _owner.StartupOrderAt(i);
@@ -128,7 +131,7 @@ internal sealed class RetainedReadiness
                 continue;
             foreach (var source in state.Sources)
             {
-                if (!PcGeometryGate.TryGroupVisible(source.Component, source.Group, source.SyncRoot, _owner.GroupCounter, "retained", out _))
+                if (!PcGeometryGate.TryGroupVisible(source.Component, source.Group, source.SyncRoot, _owner.GroupCounter, "retained", ref liveComponent, out _))
                 {
                     candidates.Clear();
                     return;

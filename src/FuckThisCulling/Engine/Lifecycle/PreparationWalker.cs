@@ -188,7 +188,7 @@ internal sealed class PreparationWalker
             if (!frame.owners.Blocked && r != null && _seen.TryAdd(r, null))
             {
                 var filter = t.GetComponent<MeshFilter>();
-                var materials = r.sharedMaterials;
+                var materials = CoverageClassifier.ReadMaterials(r);
                 if (filter != null && filter.sharedMesh != null && ValidMaterials(materials))
                 {
                     if (r.shadowCastingMode == ShadowCastingMode.ShadowsOnly)
@@ -242,7 +242,7 @@ internal sealed class PreparationWalker
         Clear();
     }
 
-    private RendererRegistry.Candidate RentCandidate(MeshRenderer renderer, MeshFilter filter, Material[] materials, in CoverageClassifier.Owners owners)
+    private RendererRegistry.Candidate RentCandidate(MeshRenderer renderer, MeshFilter filter, IReadOnlyList<Material> materials, in CoverageClassifier.Owners owners)
     {
         if (_spare.Count == 0)
             return new RendererRegistry.Candidate(renderer, filter, materials, in owners);
@@ -251,12 +251,12 @@ internal sealed class PreparationWalker
         return candidate;
     }
 
-    /// <summary>True when the material array is non-empty and every material and shader exists.</summary>
-    internal static bool ValidMaterials(Material[] materials)
+    /// <summary>True when the material list is non-empty and every material and shader exists.</summary>
+    internal static bool ValidMaterials(IReadOnlyList<Material> materials)
     {
-        if (materials.Length == 0)
+        if (materials.Count == 0)
             return false;
-        for (int i = 0; i < materials.Length; i++)
+        for (int i = 0; i < materials.Count; i++)
         {
             if (materials[i] == null || materials[i].shader == null)
                 return false;

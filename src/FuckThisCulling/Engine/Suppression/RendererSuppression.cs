@@ -197,10 +197,13 @@ internal sealed class RendererSuppression
         {
             RestoreStartupFlags(slot, r);
             // Relinquish a property if another owner has changed it in the meantime.
-            if (r.shadowCastingMode == _ledger.AppliedShadow(slot) && _ledger.AppliedShadow(slot) != _ledger.OldShadow(slot))
+            // The ledger terms come first: a hide that kept the shadow mode (applied == old, every non-ShadowsOnly hide) skips the native getter.
+            var appliedShadow = _ledger.AppliedShadow(slot);
+            var oldShadow = _ledger.OldShadow(slot);
+            if (appliedShadow != oldShadow && r.shadowCastingMode == appliedShadow)
             {
-                r.shadowCastingMode = _ledger.OldShadow(slot);
-                NativeWriteTrace.Record(r, NativeWriteTrace.ShadowCastingMode, (int)_ledger.OldShadow(slot));
+                r.shadowCastingMode = oldShadow;
+                NativeWriteTrace.Record(r, NativeWriteTrace.ShadowCastingMode, (int)oldShadow);
                 _stateWrites++;
             }
             // A disabled hide never wrote forceRenderingOff; undo only our own enabled=false, relinquish if someone re-enabled it.
@@ -213,7 +216,7 @@ internal sealed class RendererSuppression
                     _stateWrites++;
                 }
             }
-            else if (!_ledger.OldForce(slot) && r.forceRenderingOff && _ledger.AppliedShadow(slot) == _ledger.OldShadow(slot))
+            else if (!_ledger.OldForce(slot) && appliedShadow == oldShadow && r.forceRenderingOff)
             {
                 r.forceRenderingOff = false;
                 NativeWriteTrace.Record(r, NativeWriteTrace.ForceRenderingOff, 0);
@@ -377,20 +380,30 @@ internal sealed class RendererSuppression
 
     private void RestoreStartupFlags(int slot, MeshRenderer r)
     {
-        // As with ordinary HiZ ownership, only undo properties still bearing
-        // our hidden value. Another writer changing a flag relinquishes it.
-        _gate?.Retained.RelinquishRetainedStartupFlags(r, _ledger.StartupDisabled(slot) && r.enabled, _ledger.StartupForced(slot) && !r.forceRenderingOff);
-        if (_ledger.StartupDisabled(slot) && !r.enabled)
+        bool startupDisabled = _ledger.StartupDisabled(slot);
+        bool startupForced = _ledger.StartupForced(slot);
+        // With neither startup flag set both relinquish arguments are false, which RelinquishRetainedStartupFlags ignores, so the dictionary lookup
+        // and both native getters are skipped.
+        if (startupDisabled || startupForced)
         {
-            r.enabled = true;
-            NativeWriteTrace.Record(r, NativeWriteTrace.RendererEnabled, 1);
-            _stateWrites++;
-        }
-        if (_ledger.StartupForced(slot) && r.forceRenderingOff)
-        {
-            r.forceRenderingOff = false;
-            NativeWriteTrace.Record(r, NativeWriteTrace.ForceRenderingOff, 0);
-            _stateWrites++;
+            // Each native flag is read once, before any write below (the relinquish call writes no renderer state).
+            bool enabledNow = startupDisabled && r.enabled;
+            bool forcedNow = startupForced && r.forceRenderingOff;
+            // As with ordinary HiZ ownership, only undo properties still bearing
+            // our hidden value. Another writer changing a flag relinquishes it.
+            _gate?.Retained.RelinquishRetainedStartupFlags(r, enabledNow, startupForced && !forcedNow);
+            if (startupDisabled && !enabledNow)
+            {
+                r.enabled = true;
+                NativeWriteTrace.Record(r, NativeWriteTrace.RendererEnabled, 1);
+                _stateWrites++;
+            }
+            if (forcedNow)
+            {
+                r.forceRenderingOff = false;
+                NativeWriteTrace.Record(r, NativeWriteTrace.ForceRenderingOff, 0);
+                _stateWrites++;
+            }
         }
         _writer.SetStartupDisabled(slot, false);
         _writer.SetStartupForced(slot, false);

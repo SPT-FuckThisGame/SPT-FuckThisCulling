@@ -381,9 +381,8 @@ internal sealed class PcRetainedDetails
         {
             if (renderer == null || !_retainedDetails.TryGetValue(renderer, out var state) || state.Sources.Count != 0)
                 continue;
-            if (ValidateRetainedOwnership(renderer, state))
+            if (ValidateAndReveal(renderer, state))
             {
-                RevealRetained(renderer, state);
                 _retainedVetoOnlyReveals++;
                 _gate.RecordHandoffOutcome(renderer, "veto-only-revealed");
             }
@@ -409,13 +408,26 @@ internal sealed class PcRetainedDetails
             _retainedDetails.Remove(renderer);
             return false;
         }
+        return ValidateOwnership(renderer, state, renderer.enabled, renderer.forceRenderingOff);
+    }
+
+    /// <summary>
+    /// <see cref="ValidateRetainedOwnership"/> for a non-null renderer whose native flags the caller already read, so one decision reads each flag once.
+    /// </summary>
+    /// <param name="renderer">The live, non-null renderer.</param>
+    /// <param name="state">Its live record.</param>
+    /// <param name="enabled">The renderer's current <c>enabled</c>.</param>
+    /// <param name="forced">The renderer's current <c>forceRenderingOff</c>.</param>
+    /// <returns>True when ownership is intact; false when ownership was relinquished.</returns>
+    private bool ValidateOwnership(Renderer renderer, RetainedDetail state, bool enabled, bool forced)
+    {
         bool changed = false;
-        if (state.OwnEnabled && renderer.enabled != state.ExpectedEnabled)
+        if (state.OwnEnabled && enabled != state.ExpectedEnabled)
         {
             state.OwnEnabled = false;
             changed = true;
         }
-        if (state.OwnForced && renderer.forceRenderingOff != state.ExpectedForced)
+        if (state.OwnForced && forced != state.ExpectedForced)
         {
             state.OwnForced = false;
             changed = true;
@@ -423,7 +435,7 @@ internal sealed class PcRetainedDetails
         if (!changed)
             return true;
         // Relinquish the changed property, and release only the other flag still ours.
-        RevealRetained(renderer, state);
+        RevealWithFlags(renderer, state, enabled, forced);
         _gate.RecordHandoffOutcome(renderer, "released");
         if (state.Follower)
         {
@@ -435,30 +447,65 @@ internal sealed class PcRetainedDetails
     }
 
     /// <summary>
+    /// Validates ownership and, while it is intact, reveals the renderer, reading each native flag once. Equivalent to
+    /// <see cref="ValidateRetainedOwnership"/> followed by <see cref="RevealRetained"/>.
+    /// </summary>
+    /// <param name="renderer">The renderer.</param>
+    /// <param name="state">Its live record.</param>
+    /// <returns>True when ownership was intact and the reveal ran; false when the renderer was destroyed or ownership was relinquished.</returns>
+    internal bool ValidateAndReveal(Renderer renderer, RetainedDetail state)
+    {
+        if (renderer == null)
+        {
+            _retainedDetails.Remove(renderer);
+            return false;
+        }
+        bool enabled = renderer.enabled;
+        bool forced = renderer.forceRenderingOff;
+        if (!ValidateOwnership(renderer, state, enabled, forced))
+            return false;
+        RevealWithFlags(renderer, state, enabled, forced);
+        return true;
+    }
+
+    /// <summary>
     /// The single choke point of every retained/follower exit (reveal, relinquish, fail-open, suspension, lifecycle release, end of follow): the engine
     /// re-enables a disabled LODGroup first, before any flag is written that makes the member drawable. Writes only the flags the gate still owns.
     /// </summary>
     /// <param name="renderer">The renderer.</param>
     /// <param name="state">Its record.</param>
-    internal void RevealRetained(Renderer renderer, RetainedDetail state)
+    internal void RevealRetained(Renderer renderer, RetainedDetail state) =>
+        RevealWithFlags(renderer, state, renderer.enabled, renderer.forceRenderingOff);
+
+    /// <summary>
+    /// <see cref="RevealRetained"/> with the renderer's native flags already read. The hold observer's <c>DetailDrawable</c> only re-enables a LODGroup and
+    /// never writes a renderer flag, so flags read before it equal flags read after it.
+    /// </summary>
+    /// <param name="renderer">The non-null renderer.</param>
+    /// <param name="state">Its record.</param>
+    /// <param name="enabled">The renderer's current <c>enabled</c>.</param>
+    /// <param name="forced">The renderer's current <c>forceRenderingOff</c>.</param>
+    private void RevealWithFlags(Renderer renderer, RetainedDetail state, bool enabled, bool forced)
     {
         // Single choke point of every retained/follower exit (reveal, relinquish, fail-open, suspension, lifecycle release, end of follow):
         // the engine re-enables a disabled LODGroup first, before any flag below makes the member drawable.
         _gate.HoldObserver?.DetailDrawable(renderer);
-        bool hidden = !renderer.enabled || renderer.forceRenderingOff;
-        if (state.OwnForced && renderer.forceRenderingOff)
+        bool hidden = !enabled || forced;
+        if (state.OwnForced && forced)
         {
             renderer.forceRenderingOff = false;
             NativeWriteTrace.Record(renderer, NativeWriteTrace.ForceRenderingOff, 0);
             state.ExpectedForced = false;
+            forced = false;
         }
-        if (state.OwnEnabled && !renderer.enabled)
+        if (state.OwnEnabled && !enabled)
         {
             renderer.enabled = true;
             NativeWriteTrace.Record(renderer, NativeWriteTrace.RendererEnabled, 1);
             state.ExpectedEnabled = true;
+            enabled = true;
         }
-        if (hidden && renderer.enabled && !renderer.forceRenderingOff)
+        if (hidden && enabled && !forced)
             _retainedReveals++;
     }
 
@@ -471,17 +518,38 @@ internal sealed class PcRetainedDetails
     /// <param name="visible">Whether the desired visibility is visible.</param>
     internal void ApplyRetainedVisibility(Renderer renderer, bool visible)
     {
-        if (!_retainedDetails.TryGetValue(renderer, out var state) || !ValidateRetainedOwnership(renderer, state))
+        if (!_retainedDetails.TryGetValue(renderer, out var state))
+            return;
+        ApplyDecision(renderer, state, visible);
+    }
+
+    /// <summary>
+    /// <see cref="ApplyRetainedVisibility"/> for a caller that already holds the renderer's live record (the paced cursors), so the ledger is not looked up
+    /// again and each native flag is read once per decision. The caller guarantees <paramref name="state"/> is the renderer's current live record.
+    /// </summary>
+    /// <param name="renderer">The renderer.</param>
+    /// <param name="state">Its live record.</param>
+    /// <param name="visible">Whether the desired visibility is visible.</param>
+    internal void ApplyDecision(Renderer renderer, RetainedDetail state, bool visible)
+    {
+        if (renderer == null)
+        {
+            _retainedDetails.Remove(renderer);
+            return;
+        }
+        bool enabled = renderer.enabled;
+        bool forced = renderer.forceRenderingOff;
+        if (!ValidateOwnership(renderer, state, enabled, forced))
             return;
         if (visible)
         {
-            RevealRetained(renderer, state);
+            RevealWithFlags(renderer, state, enabled, forced);
             return;
         }
         // PC detail MeshRenderers hide through enabled=false exactly like PC's own PerfectCullingBakeGroup.Toggle; Unity LOD
         // selection is unaffected (the original "never write enabled" concern covered LODGroup.enabled, not renderers).
         // Renderers with other enabled writers (CanDisable=false) keep forceRenderingOff. Already-hidden renderers are untouched.
-        if (!renderer.enabled || renderer.forceRenderingOff)
+        if (!enabled || forced)
             return;
         if (state.OwnEnabled && _gate.CanDisable(renderer))
         {
@@ -513,9 +581,8 @@ internal sealed class PcRetainedDetails
             try
             {
                 // Validate without mutating enumeration; stable order permits relinquishment.
-                if (ValidateRetainedOwnership(renderer, state))
+                if (ValidateAndReveal(renderer, state))
                 {
-                    RevealRetained(renderer, state);
                     _gate.RecordHandoffOutcome(renderer, "released");
                 }
             }
@@ -684,8 +751,8 @@ internal sealed class PcRetainedDetails
             _followers.Tombstone(renderer);
         if (!_retainedHistory.TryGetValue(renderer, out var state))
             return;
-        if (!state.Transferred && ValidateRetainedOwnership(renderer, state))
-            RevealRetained(renderer, state);
+        if (!state.Transferred)
+            ValidateAndReveal(renderer, state);
         _retainedDetails.Remove(renderer);
         // The native lifecycle is now authoritative, including future exit flags.
         // Keeping the old PC baseline would re-hide picked-up/player-owned geometry.
@@ -725,8 +792,7 @@ internal sealed class PcRetainedDetails
     {
         if (!_retainedHistory.TryGetValue(renderer, out var state))
             return false;
-        if (ValidateRetainedOwnership(renderer, state))
-            RevealRetained(renderer, state);
+        ValidateAndReveal(renderer, state);
         return true;
     }
 
@@ -808,6 +874,7 @@ internal sealed class PcRetainedDetails
             _retainedRefresh.BeginPass(generation);
         }
         _retainedRefresh.ObserveGeneration(generation);
+        _retainedRefresh.BeginSlice();
         // Exactly one fixed budget, even after a hitch or several completed generations.
         for (int step = 0; step < RetainedStepsPerFrame; step++)
         {

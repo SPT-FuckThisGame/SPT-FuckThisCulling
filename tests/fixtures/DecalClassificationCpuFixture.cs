@@ -31,8 +31,8 @@ uint Tag(object engine,int index)=>(uint)KitGet(KitBox(engine,index),"tag");
 void Refresh(object engine,int index){KitCall(KitLifecycle(engine),"BeginCoveragePass");KitCall(KitLifecycle(engine),"RefreshDynamicEntryCore",index,false,false);}
 void Classifies(Material[] shared,bool expected,string why)
 {
-    object[] args={shared,false};byte kind=(byte)classifierType.GetMethod("MaterialKind",KitAll).Invoke(null,args);
-    Check((bool)args[1]==expected,why);Check(kind==0,why+" leaves ordinary mesh kind unchanged");
+    object[] args={shared,false,false};byte kind=(byte)classifierType.GetMethod("Classify",KitAll).Invoke(null,args);
+    Check((bool)args[1]==expected,why);Check(kind==0&&!(bool)args[2],why+" leaves ordinary mesh kind unchanged and is not sky");
 }
 try
 {
@@ -55,6 +55,8 @@ try
     Classifies(new Material[]{null},false,"missing material does not classify");
     Classifies(new[]{decal,null},false,"missing material among decals does not classify");
     var engine=Engine(4);var all=Renderer("Decal classification all",decal,secondDecal);var mixed=Renderer("Decal classification mixed",decal,ordinary);var nondecal=Renderer("Decal classification ordinary",ordinary);
+    var scratch=(System.Collections.Generic.IList<Material>)classifierType.GetMethod("ReadMaterials",KitAll).Invoke(null,new object[]{mixed});
+    Check(scratch.Count==2&&scratch[0]==decal&&scratch[1]==ordinary,"ReadMaterials returns the renderer's shared materials in order");
     KitAddCandidate(engine,all);KitAddCandidate(engine,mixed);KitAddCandidate(engine,nondecal);
     var entry=Rec(engine,0);
     Check((bool)KitGet(entry,"preparedMetadata")&&(bool)KitGet(entry,"decal"),"prepared metadata carries decal classification into registration");

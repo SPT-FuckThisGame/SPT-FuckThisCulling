@@ -1063,6 +1063,7 @@ internal sealed class VisibilityEngine : IDisposable
         _pipeline.WaitBusyReadbacks();
         _optic.Dispose();
         _pipeline.Release();
+        CoverageClassifier.ResetCaches();
     }
 
     #endregion

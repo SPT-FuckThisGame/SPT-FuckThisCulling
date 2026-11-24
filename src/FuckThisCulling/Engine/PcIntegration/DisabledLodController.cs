@@ -29,15 +29,27 @@ internal sealed class DisabledLodController
     internal const int GroupsPerFrame = 128;
 
     /// <summary>
-    /// Active groups visited by the audit per frame. Audit visits and membership checks are deliberately small: both run every frame inside the hide-apply timer.
+    /// Active groups visited by the audit per frame. The audit visits are cheap and allocation-free (managed counters, then a few native flag reads), so they run
+    /// every frame inside the hide-apply timer; the allocating membership checks have their own time-based pacing (<see cref="MembershipCheckIntervalSeconds"/>).
     /// </summary>
     internal const int AuditGroupsPerFrame = 32;
 
     /// <summary>
-    /// Active groups whose membership the slower cursor revalidates per audit. Membership (<c>GetLODs</c> allocates) is additionally re-validated on apply only
+    /// The most active groups whose membership one membership pass revalidates (<c>GetLODs</c> allocates), and so the per-frame cap: the audit runs at most
+    /// once per frame and a pass runs at most once per <see cref="MembershipCheckIntervalSeconds"/>. Membership is additionally re-validated on apply only
     /// when the last validation is stale (<see cref="MembershipRevalidateSeconds"/>).
     /// </summary>
     internal const int MembershipChecksPerFrame = 2;
+
+    /// <summary>
+    /// Minimum realtime seconds between membership passes (<c>Time.realtimeSinceStartup</c>, so the allocation rate does not scale with the frame rate).
+    /// A pass checks up to <see cref="MembershipChecksPerFrame"/> groups, so the steady rate is at most 40 checks/s: 1,000 active groups complete a cycle in 25 s,
+    /// and the 30-40 thousand a spun Customs census reaches (see docs/experiments.md) in 13-17 minutes. Membership only changes through another mod's
+    /// <c>SetLODs</c> on a hidden group (every plugin-side mutation releases the group first, and apply re-validates a group older than
+    /// <see cref="MembershipRevalidateSeconds"/>), so this cursor is a slow backstop. The old cadence of 2 per frame was 120 checks/s at 60 fps and 288 at 144 fps.
+    /// The next pass is due one interval after the last one ran, not one interval after the last one was due, so a hitch costs one pass and never a catch-up burst.
+    /// </summary>
+    internal const float MembershipCheckIntervalSeconds = 0.05f;
 
     /// <summary>Age in seconds after which apply re-walks a group's membership.</summary>
     internal const float MembershipRevalidateSeconds = 5f;
@@ -46,8 +58,8 @@ internal sealed class DisabledLodController
     /// Apply-time membership walks (<c>GetLODs</c> allocates) per frame. It caps the allocation burst when many never-validated or stale groups come due in one
     /// frame; it never skips a validation. The group that would exceed it stays queued at the head in dwell order (enabled, i.e. vanilla) and the pass ends,
     /// so the next frame resumes where this one stopped. Walks and disables are independent budgets: <see cref="GroupsPerFrame"/> still bounds disables.
-    /// 8 per frame still drains up to ~480 groups/s at 60 fps while keeping one frame's walk allocation to a few KB; the audit's separate cursor stays at
-    /// <see cref="MembershipChecksPerFrame"/>.
+    /// 8 per frame still drains up to ~480 groups/s at 60 fps while keeping one frame's walk allocation to a few KB; the audit's separate membership pacing
+    /// is <see cref="MembershipCheckIntervalSeconds"/>.
     /// </summary>
     internal const int ApplyValidationsPerFrame = 8;
 
