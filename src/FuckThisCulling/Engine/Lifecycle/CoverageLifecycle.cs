@@ -39,6 +39,8 @@ internal sealed class CoverageLifecycle : IDisposable
     private const BindingFlags DeclaredMethods = BindingFlags.Instance | BindingFlags.Public |
                                                  BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
     private static CoverageLifecycle _instance;
+    // Topology method names resolved at patch time, so the post-hook never reads MethodBase.Name per call. Cleared with the single instance.
+    private static readonly Dictionary<MethodBase, string> TopologyNames = [];
     private Action<Component, bool> _beforeChange;
     private Action<Component, bool> _afterChange;
     private Action<Exception> _failure;
@@ -74,8 +76,53 @@ internal sealed class CoverageLifecycle : IDisposable
 
     #region Owner classification
 
-    /// <summary>True when <paramref name="owner"/> is the player or sits under one (inactive ancestors included). Players, bots and held or worn gear never enter coverage.</summary>
-    internal static bool PlayerOwner(Component owner) => owner != null && (owner is EFT.Player || owner.GetComponentInParent<EFT.Player>(true) != null);
+    // The owner whose player ancestry the current hook invocation or inspection already resolved. Main thread only; see OwnerScope.
+    private static Component _scopedOwner;
+    private static bool _scopedPlayer;
+
+    /// <summary>
+    /// Memoizes <see cref="PlayerOwner"/> for one owner while a single hook invocation or owner inspection runs, so its dispatch chain (filter, pre/post
+    /// handler, owner gather, inspection) walks the hierarchy once instead of at every step. Disposing restores the enclosing scope, so scopes nest. The memo is
+    /// never kept across invocations: a pickup reparents the owner between hooks.
+    /// </summary>
+    internal readonly struct OwnerScope : IDisposable
+    {
+        private readonly Component _previousOwner;
+        private readonly bool _previousPlayer;
+
+        internal OwnerScope(Component owner, bool player)
+        {
+            _previousOwner = _scopedOwner;
+            _previousPlayer = _scopedPlayer;
+            _scopedOwner = owner;
+            _scopedPlayer = player;
+        }
+
+        /// <summary>Restores the scope that was active when this one was entered.</summary>
+        public void Dispose()
+        {
+            _scopedOwner = _previousOwner;
+            _scopedPlayer = _previousPlayer;
+        }
+    }
+
+    /// <summary>Resolves <see cref="PlayerOwner"/> once for <paramref name="owner"/> (a hit on the enclosing scope costs nothing) and memoizes it until the returned scope is disposed.</summary>
+    /// <param name="owner">The owner the invocation handles.</param>
+    /// <returns>The scope; dispose it when the invocation ends, on every exit path.</returns>
+    internal static OwnerScope EnterOwnerScope(Component owner) => new(owner, PlayerOwner(owner));
+
+    /// <summary>
+    /// True when <paramref name="owner"/> is the player or sits under one (inactive ancestors included). Players, bots and held or worn gear never enter coverage.
+    /// Inside an <see cref="OwnerScope"/> for the same owner the memoized answer is returned.
+    /// </summary>
+    internal static bool PlayerOwner(Component owner)
+    {
+        if (owner == null)
+            return false;
+        if (ReferenceEquals(owner, _scopedOwner))
+            return _scopedPlayer;
+        return owner is EFT.Player || owner.GetComponentInParent<EFT.Player>(true) != null;
+    }
 
     private bool FilterPlayer(Component owner)
     {
@@ -229,7 +276,8 @@ internal sealed class CoverageLifecycle : IDisposable
         {
             var target = _installation.Current;
             var prefix = new HarmonyMethod(typeof(CoverageLifecycle), target.Value ? nameof(BeforeRetire) : nameof(BeforeMutation)) { priority = Priority.First };
-            var postfix = target.Value ? null : new HarmonyMethod(typeof(CoverageLifecycle), nameof(AfterMutation));
+            // The postfix is chosen per target here, so a hook never reads the original method's name (a managed string per call).
+            var postfix = target.Value ? null : new HarmonyMethod(typeof(CoverageLifecycle), target.Key.Name is "Init" or "OnEnable" ? nameof(AfterInitialization) : nameof(AfterMutation));
             _harmony.Patch(target.Key, prefix: prefix, postfix: postfix);
             return true;
         }
@@ -243,6 +291,7 @@ internal sealed class CoverageLifecycle : IDisposable
         if (_topologyIndex < _topologyMethods.Length)
         {
             var method = _topologyMethods[_topologyIndex++];
+            TopologyNames[method] = method.Name;
             _harmony.Patch(method, postfix: new HarmonyMethod(typeof(CoverageLifecycle), nameof(OnTopologyMutation)));
             return true;
         }
@@ -254,7 +303,8 @@ internal sealed class CoverageLifecycle : IDisposable
     {
         try
         {
-            PcGeometryGate.RecordTopologyMutation(__instance, __originalMethod.Name);
+            // The name was resolved at patch time; the fallback only covers a reflection handle that is not the patched one.
+            PcGeometryGate.RecordTopologyMutation(__instance, TopologyNames.TryGetValue(__originalMethod, out string name) ? name : __originalMethod.Name);
         }
         catch (Exception error)
         {
@@ -431,13 +481,16 @@ internal sealed class CoverageLifecycle : IDisposable
 
     private static void BeforeRetire(Component __instance) => _instance?.Before(__instance, true);
 
-    private static void AfterMutation(Component __instance, MethodBase __originalMethod) =>
-        _instance?.After(__instance, __originalMethod.Name is "Init" or "OnEnable");
+    private static void AfterMutation(Component __instance) => _instance?.After(__instance, false);
+
+    private static void AfterInitialization(Component __instance) => _instance?.After(__instance, true);
 
     private void Before(Component owner, bool retire)
     {
         try
         {
+            // One ancestry walk serves the filter, the owner callback and everything it calls.
+            using var scope = EnterOwnerScope(owner);
             if (FilterPlayer(owner))
                 return;
             if (owner is LootItem && _retiringOwners.Contains(owner))
@@ -457,6 +510,7 @@ internal sealed class CoverageLifecycle : IDisposable
     {
         try
         {
+            using var scope = EnterOwnerScope(owner);
             if (FilterPlayer(owner))
                 return;
             if (!initialized && owner is LootItem && _retiringOwners.Contains(owner))
@@ -524,7 +578,10 @@ internal sealed class CoverageLifecycle : IDisposable
             _afterChange = null;
             _failure = null;
             if (ReferenceEquals(_instance, this))
+            {
                 _instance = null;
+                TopologyNames.Clear();
+            }
         }
     }
 

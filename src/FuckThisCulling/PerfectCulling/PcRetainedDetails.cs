@@ -83,9 +83,11 @@ internal sealed class PcRetainedDetails
     private readonly RetainedReadiness _readiness;
     private readonly UncertainFollowers _followers;
     // retainedDetails holds every renderer the gate currently controls: startup-retained and followed details.
-    private readonly Dictionary<Renderer, RetainedDetail> _retainedDetails = [];
+    private Dictionary<Renderer, RetainedDetail> _retainedDetails = [];
     // Keep restoration provenance after fail-open, relinquishment and engine transfer.
-    private readonly Dictionary<Renderer, RetainedDetail> _retainedHistory = [];
+    private Dictionary<Renderer, RetainedDetail> _retainedHistory = [];
+    // Entries both ledgers were last presized for; Clear keeps a Dictionary's buckets, so it stays valid across boundaries and a smaller population never rebuilds.
+    private int _ledgerCapacity;
     private readonly List<Renderer> _retainedOrder = [];
     private readonly List<Renderer> _retainedMutationRenderers = [];
     private bool _buildingRetainedSources;
@@ -318,6 +320,8 @@ internal sealed class PcRetainedDetails
                     _followers.ClearFollowIndex();
                 return;
             }
+            if (wantFollow)
+                ReserveLedgerCapacity(_followers.FollowEligibleCount);
             foreach (var state in _retainedDetails.Values)
             {
                 // Static switcher/cell writers are suppressed in D; their handoff vetoes cannot
@@ -344,6 +348,31 @@ internal sealed class PcRetainedDetails
             _buildingRetainedSources = false;
             _followers.SetIndexCapture(false);
         }
+    }
+
+    /// <summary>
+    /// Presizes both ledgers for the retained details already held plus the follow-eligible population, so followers first seen later never grow (rehash)
+    /// them one doubling at a time. Mono's Dictionary has no EnsureCapacity, so a larger ledger replaces the current one with the entries copied in
+    /// insertion order; nothing else holds either dictionary, and the call runs outside any ledger enumeration. A population no larger than the last
+    /// reservation does nothing.
+    /// </summary>
+    /// <param name="followEligible">The renderers with a captured follow membership, an upper bound of the followers this boundary can create.</param>
+    private void ReserveLedgerCapacity(int followEligible)
+    {
+        int target = _retainedHistory.Count + followEligible;
+        if (target <= _ledgerCapacity)
+            return;
+        _retainedHistory = Presized(_retainedHistory, target);
+        _retainedDetails = Presized(_retainedDetails, target);
+        _ledgerCapacity = target;
+    }
+
+    private static Dictionary<Renderer, RetainedDetail> Presized(Dictionary<Renderer, RetainedDetail> source, int capacity)
+    {
+        var presized = new Dictionary<Renderer, RetainedDetail>(capacity);
+        foreach (var pair in source)
+            presized.Add(pair.Key, pair.Value);
+        return presized;
     }
 
     private void ReleaseVetoOnlyRetained()

@@ -7,14 +7,17 @@ using UnityEngine;
 namespace FuckThisCulling;
 
 /// <summary>
-/// Pure reads of EFT's raid singletons. It owns no state: the tracked world is the controller's.
+/// Reads of EFT's raid singletons. The tracked world is the controller's; the only state it keeps is the cached camera-name verdict.
 /// </summary>
 /// <remarks>
-/// Main-thread only. Every probe fails soft: an exception is logged once and the answer is "not live / not available", never thrown.
+/// Main thread only. Every probe fails soft: an exception is logged once and the answer is "not live / not available", never thrown.
 /// </remarks>
 internal sealed class RaidState
 {
     private readonly Func<GameWorld> _trackedWorld;
+    // Camera.name allocates a string per call and TryPreparationCamera runs every Update, so a positive "FPS Camera" verdict is cached for the camera
+    // reference; a negative one is re-judged every probe, so a camera named after its first probe is still found.
+    private Camera _fpsCamera;
 
     /// <summary>Creates the reader over the controller's tracked world.</summary>
     /// <param name="trackedWorld">Returns the world the controller currently tracks; world-scoped answers require agreement with it.</param>
@@ -164,7 +167,7 @@ internal sealed class RaidState
             }
             if (main == null)
                 main = Camera.main;
-            if (main == null || main.name != "FPS Camera" || !main.isActiveAndEnabled)
+            if (main == null || !IsFpsCamera(main) || !main.isActiveAndEnabled)
                 return false;
             gameplay = main;
             return true;
@@ -174,6 +177,16 @@ internal sealed class RaidState
             Log.InfoOnce("plugin.preparation-camera", "Gameplay camera probe failed; treating it as unavailable: " + error.Message);
             return false;
         }
+    }
+
+    private bool IsFpsCamera(Camera camera)
+    {
+        if (ReferenceEquals(camera, _fpsCamera))
+            return true;
+        if (camera.name != "FPS Camera")
+            return false;
+        _fpsCamera = camera;
+        return true;
     }
 
     /// <summary>

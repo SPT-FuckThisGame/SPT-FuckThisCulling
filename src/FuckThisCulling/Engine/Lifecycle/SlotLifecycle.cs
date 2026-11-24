@@ -558,6 +558,7 @@ internal sealed class SlotLifecycle
     {
         if (ReferenceEquals(owner, null))
             return;
+        using var scope = CoverageLifecycle.EnterOwnerScope(owner);
         if (CoverageLifecycle.PlayerOwner(owner))
         {
             // Held equipment that was never world loot has no membership. In
@@ -594,6 +595,7 @@ internal sealed class SlotLifecycle
     {
         if (owner == null)
             return;
+        using var scope = CoverageLifecycle.EnterOwnerScope(owner);
         if (CoverageLifecycle.PlayerOwner(owner))
         {
             BeforeOwnerMutation(owner, true);
@@ -603,9 +605,12 @@ internal sealed class SlotLifecycle
             _registry.ClearOwnerRetired(owner);
         if (_registry.IsOwnerRetired(owner))
             return;
+        float now = Time.unscaledTime;
         if (initialized || !owner.gameObject.activeInHierarchy)
-            _registry.SetActivationDeadline(owner, Time.unscaledTime + 5);
-        _registry.EnqueueOwner(owner);
+            _registry.SetActivationDeadline(owner, now + 5);
+        // The prefix already invalidated every bound slot, so a hook that only joins a burst loses nothing by not queuing another walk: the queue coalesces it.
+        if (!_registry.EnqueueOwner(owner, now, initialized))
+            Metrics?.Add(RuntimeMetrics.Counter.OwnerHooksAbsorbed);
     }
 
     /// <summary>The handoff variant of <see cref="BeforeOwnerMutation"/>: every slot bound to the owner joins the dirty journal first.</summary>
@@ -615,6 +620,7 @@ internal sealed class SlotLifecycle
     {
         if (ReferenceEquals(owner, null))
             return;
+        using var scope = CoverageLifecycle.EnterOwnerScope(owner);
         int owned = GatherOwners(owner, false);
         for (int n = 0; n < owned; n++)
             MarkHandoffDirty(_registry.GatheredSlot(n));
@@ -628,6 +634,7 @@ internal sealed class SlotLifecycle
     {
         if (owner == null)
             return;
+        using var scope = CoverageLifecycle.EnterOwnerScope(owner);
         // Init/reparent can adopt already tracked renderers after its prefix.
         int owned = GatherOwners(owner, false);
         for (int n = 0; n < owned; n++)
@@ -643,11 +650,13 @@ internal sealed class SlotLifecycle
     {
         if (owner == null || _registry.IsOwnerRetired(owner) || !PcGeometryGate.SceneObject(owner))
             return;
+        using var scope = CoverageLifecycle.EnterOwnerScope(owner);
         if (CoverageLifecycle.PlayerOwner(owner))
         {
             BeforeOwnerMutation(owner, true);
             return;
         }
+        Metrics?.Add(OwnerInspectionCounter(owner));
         // Inactive pooled equipment cannot contribute candidates. Its bound
         // membership still retires, without descendant discovery.
         int bound = GatherOwners(owner, true);
@@ -659,6 +668,16 @@ internal sealed class SlotLifecycle
             return;
         _seams.Walk(owner.transform);
     }
+
+    // Splits the inspections by owner kind, most specific type first (a container is also an interactive object).
+    private static RuntimeMetrics.Counter OwnerInspectionCounter(Component owner) => owner switch
+    {
+        WindowBreaker => RuntimeMetrics.Counter.OwnerInspectionWindow,
+        LootableContainer => RuntimeMetrics.Counter.OwnerInspectionContainer,
+        WorldInteractiveObject => RuntimeMetrics.Counter.OwnerInspectionDoor,
+        LootItem => RuntimeMetrics.Counter.OwnerInspectionLoot,
+        _ => RuntimeMetrics.Counter.OwnerInspectionOther,
+    };
 
     #endregion
 
@@ -717,10 +736,16 @@ internal sealed class SlotLifecycle
 
     /// <summary>
     /// Inspects the queued owners within the frame's budget (at most four per frame): a still-inactive owner inside its activation grace period is requeued,
-    /// the others retire their stale slots and re-discover their subtree.
+    /// the others retire their stale slots and re-discover their subtree. Owners whose hooks keep arriving are not in the queue: the registry releases them
+    /// once they have been hook-free for <see cref="RendererRegistry.OwnerQuietSeconds"/> (or inspected nothing for <see cref="RendererRegistry.OwnerMaxDeferSeconds"/>),
+    /// and only into the same queue, so a release adds no budget and a hitch cannot start a catch-up burst.
     /// </summary>
     internal void DrainOwnerQueue()
     {
+        float now = Time.unscaledTime;
+        int released = _registry.PromoteSettledOwners(now);
+        if (released > 0)
+            Metrics?.Add(RuntimeMetrics.Counter.OwnerQuietReleased, released);
         for (int n = 0, limit = Math.Min(Math.Max(0, 4 - _ownerInspections), _registry.OwnerQueueCount); n < limit; n++)
         {
             _ownerInspections++;
@@ -730,14 +755,17 @@ internal sealed class SlotLifecycle
                 && !_registry.IsOwnerRetired(owner)
                 && !owner.gameObject.activeInHierarchy
                 && _registry.TryGetActivationDeadline(owner, out float deadline)
-                && Time.unscaledTime < deadline)
+                && now < deadline)
             {
                 Metrics?.Add(RuntimeMetrics.Counter.OwnerDeferred);
                 _registry.RequeueOwner(owner);
                 continue;
             }
             if (!ReferenceEquals(owner, null))
+            {
                 _registry.ClearActivationDeadline(owner);
+                _registry.NoteOwnerInspected(owner, now);
+            }
             InspectOwner(owner);
         }
     }

@@ -422,9 +422,23 @@ internal sealed class StartupPreparation
     {
         if (Closed || !Complete)
             throw new InvalidOperationException("Hi-Z preparation is not complete");
-        for (int i = 0; i < _walker.Count; i++)
+        Register(_walker, engine);
+        // Objects instantiated under already-walked scenes are not rediscovered.
+        // As with the old one-shot map walk, late loot is handled by coverage init/hooks.
+        Cancel();
+    }
+
+    /// <summary>
+    /// Registers every candidate and shadows-only renderer a completed walker discovered with <paramref name="engine"/> at once, revalidating the owners a
+    /// candidate captured and re-reading its geometry first. The late owner walk calls it on a walker it reuses; the walker is left as it is.
+    /// </summary>
+    /// <param name="walker">A walker whose traversal is complete.</param>
+    /// <param name="engine">The engine that registers the candidates.</param>
+    internal static void Register(PreparationWalker walker, VisibilityEngine engine)
+    {
+        for (int i = 0; i < walker.Count; i++)
         {
-            var e = _walker.CandidateAt(i);
+            var e = walker.CandidateAt(i);
             if (e.Renderer == null || e.Filter == null || e.Filter.sharedMesh == null)
                 continue;
             if (e.NeedsOwnerRevalidation())
@@ -436,15 +450,12 @@ internal sealed class StartupPreparation
             e.RefreshGeometry();
             engine.AddPreparedCandidate(e, true);
         }
-        for (int i = 0; i < _walker.ShadowCount; i++)
+        for (int i = 0; i < walker.ShadowCount; i++)
         {
-            var shadow = _walker.ShadowAt(i);
+            var shadow = walker.ShadowAt(i);
             if (shadow != null)
                 engine.CollectSiblingShadowProxy(shadow);
         }
-        // Objects instantiated under already-walked scenes are not rediscovered.
-        // As with the old one-shot map walk, late loot is handled by coverage init/hooks.
-        Cancel();
     }
 
     #endregion

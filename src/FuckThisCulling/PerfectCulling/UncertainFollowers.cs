@@ -93,6 +93,9 @@ internal sealed class UncertainFollowers
     /// <summary>True when the follow order or the membership index still holds entries (topology reconciliation must clear them).</summary>
     internal bool HasOrderOrIndex => _followOrder.Count > 0 || _followHeads.Count > 0;
 
+    /// <summary>How many renderers have a captured follow membership: the upper bound of the followers a boundary can create.</summary>
+    internal int FollowEligibleCount => _followHeads.Count;
+
     /// <summary>True when the engine registered at least one follow lane.</summary>
     internal bool Requested => _followRequested;
 

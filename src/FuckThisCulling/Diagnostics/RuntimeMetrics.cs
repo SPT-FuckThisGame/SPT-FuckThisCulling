@@ -401,6 +401,20 @@ internal sealed class RuntimeMetrics : IDisposable
         BehindApplied,
         /// <summary>Off-screen behind hides revealed.</summary>
         BehindRevealed,
+        /// <summary>Owner inspections that ran (retired the owner's slots and re-walked its subtree) for a door or other world interactive object that is not a container.</summary>
+        OwnerInspectionDoor,
+        /// <summary>Owner inspections that ran for a lootable container.</summary>
+        OwnerInspectionContainer,
+        /// <summary>Owner inspections that ran for a loot item, including observed (network) loot.</summary>
+        OwnerInspectionLoot,
+        /// <summary>Owner inspections that ran for a window breaker.</summary>
+        OwnerInspectionWindow,
+        /// <summary>Owner inspections that ran for any other owner type.</summary>
+        OwnerInspectionOther,
+        /// <summary>Owner mutation hooks that queued no new inspection because the owner was already queued or waiting out its quiet period (coalesced).</summary>
+        OwnerHooksAbsorbed,
+        /// <summary>Owners released from their quiet period into the inspection queue, by going hook-free or by the maximum-wait cap.</summary>
+        OwnerQuietReleased,
         /// <summary>Number of counters; not a counter itself and never written as a column.</summary>
         Count
     }

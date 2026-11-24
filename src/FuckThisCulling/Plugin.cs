@@ -50,6 +50,9 @@ public sealed class Plugin : BaseUnityPlugin
 
     private void Awake()
     {
+        // OnGUI only paints with GUI.* on Repaint (overlay panel, benchmark progress; no GUILayout). Without a layout pass Unity skips this behaviour's
+        // Layout event (and its per-event allocations); the config drawers run in ConfigurationManager's own OnGUI, which keeps its own layout.
+        useGUILayout = false;
         Settings = PluginSettings.Bind(Config, _ => _notes.Draw(), _ => _menu?.DrawStatus(), _ => _menu?.Draw());
         Settings.ConfigureNativeCullingManager();
         Log.Init(Logger, () => Settings.DebugLogging.Value);

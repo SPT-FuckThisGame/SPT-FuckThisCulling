@@ -38,22 +38,22 @@ internal sealed class RendererRegistry
     internal sealed class Candidate
     {
         /// <summary>The renderer.</summary>
-        internal MeshRenderer Renderer { get; }
+        internal MeshRenderer Renderer { get; private set; }
 
         /// <summary>The renderer's <c>MeshFilter</c>.</summary>
-        internal MeshFilter Filter { get; }
+        internal MeshFilter Filter { get; private set; }
 
         /// <summary>The renderer's transform.</summary>
-        internal Transform Transform { get; }
+        internal Transform Transform { get; private set; }
 
         /// <summary>The renderer's GameObject.</summary>
-        internal GameObject GameObject { get; }
+        internal GameObject GameObject { get; private set; }
 
         /// <summary>The renderer's Unity instance id.</summary>
-        internal int RendererId { get; }
+        internal int RendererId { get; private set; }
 
-        /// <summary>Whether a material uses a <c>Time of Day/</c> shader. Fixed at construction.</summary>
-        internal bool Sky { get; }
+        /// <summary>Whether a material uses a <c>Time of Day/</c> shader. Fixed at initialization.</summary>
+        internal bool Sky { get; private set; }
 
         /// <summary>The material kind (0 mesh, 1 tree, 2 pane); forced to 2 under a <c>WindowBreaker</c>.</summary>
         internal byte Kind { get; private set; }
@@ -110,6 +110,20 @@ internal sealed class RendererRegistry
         /// <param name="owners">The owner snapshot, read by the caller (possibly from a shared traversal context).</param>
         internal Candidate(MeshRenderer renderer, MeshFilter filter, Material[] materials, in CoverageClassifier.Owners owners)
         {
+            Initialize(renderer, filter, materials, in owners);
+        }
+
+        /// <summary>
+        /// Captures a renderer into this candidate, overwriting every field a previous use left (membership flags and the registration serial included), so a
+        /// candidate the walker recycles is indistinguishable from a new one. Only <see cref="PreparationWalker"/> re-initializes, and only candidates it knows
+        /// nothing else references.
+        /// </summary>
+        /// <param name="renderer">The renderer; must have a <paramref name="filter"/>.</param>
+        /// <param name="filter">The renderer's <c>MeshFilter</c>, from which the shared mesh is read.</param>
+        /// <param name="materials">The renderer's shared materials, from which sky, kind and decal are derived.</param>
+        /// <param name="owners">The owner snapshot, read by the caller (possibly from a shared traversal context).</param>
+        internal void Initialize(MeshRenderer renderer, MeshFilter filter, Material[] materials, in CoverageClassifier.Owners owners)
+        {
             Sky = CoverageClassifier.IsSky(materials);
             Transform = renderer.transform;
             Kind = CoverageClassifier.MaterialKind(materials, out bool decal);
@@ -125,6 +139,9 @@ internal sealed class RendererRegistry
             StaticBatched = renderer.isPartOfStaticBatch;
             Decal = decal;
             Owners = owners;
+            Pc = false;
+            Proxy = false;
+            Incarnation = 0;
             Classify();
         }
 
@@ -317,9 +334,25 @@ internal sealed class RendererRegistry
         /// <summary>Whether the slot is a startup-hidden or retained-hidden candidate awaiting the startup claim.</summary>
         internal bool startupCandidate;
 
+        /// <summary>
+        /// Whether <see cref="RendererRegistry.At"/> handed out a <see cref="View"/> of this occupant. A viewed record is never recycled, because its view must keep
+        /// reading this occupant after the slot is reused.
+        /// </summary>
+        internal bool viewed;
+
         /// <summary>Copies the candidate's captured state into a fresh record (version 1).</summary>
         /// <param name="c">The admitted candidate.</param>
         internal Record(Candidate c)
+        {
+            Reset(c);
+        }
+
+        /// <summary>
+        /// Overwrites every field with the candidate's captured state and the defaults of a fresh record (version 1, not retired, no check, no view). The one
+        /// place that lists the record's fields, shared by the constructor and the in-place reuse of a retired slot's record.
+        /// </summary>
+        /// <param name="c">The admitted candidate.</param>
+        internal void Reset(Candidate c)
         {
             renderer = c.Renderer;
             transform = c.Transform;
@@ -332,7 +365,9 @@ internal sealed class RendererRegistry
             sky = c.Sky;
             decal = c.Decal;
             dynamic = c.Dynamic;
+            retired = false;
             owners = c.Owners;
+            attachedToPlayer = false;
             parent = c.Parent;
             anchor = c.Anchor;
             anchorParent = c.AnchorParent;
@@ -340,9 +375,15 @@ internal sealed class RendererRegistry
             localBounds = c.LocalBounds;
             staticBatched = c.StaticBatched;
             matrix = c.Matrix;
+            version = 1;
             incarnation = c.Incarnation;
             rendererId = c.RendererId;
             preparedMetadata = true;
+            dynamicIndex = 0;
+            checkedPass = -1;
+            checkedVersion = 0;
+            startupCandidate = false;
+            viewed = false;
         }
     }
 
@@ -358,6 +399,10 @@ internal sealed class RendererRegistry
     private readonly HashSet<Component> _queuedOwners = [];
     private readonly HashSet<Component> _retiredOwners = [];
     private readonly Dictionary<Component, float> _activationDeadline = [];
+    private readonly Dictionary<Component, OwnerHookState> _ownerHooks = [];
+    private readonly List<Component> _settlingOwners = [];
+    private readonly List<Component> _hookPrune = [];
+    private float _nextHookPrune;
     // Callers finish consuming a gathered snapshot before another lookup: retiring mutates the owner membership lists.
     private readonly List<int> _gathered = [];
     private readonly List<MeshRenderer> _ownerRenderers = [];
@@ -406,6 +451,9 @@ internal sealed class RendererRegistry
 
     /// <summary>The number of owners waiting for inspection in the owner queue.</summary>
     internal int OwnerQueueCount => _ownerQueue.Count;
+
+    /// <summary>The number of owners waiting out their quiet period in the settling list; they join <see cref="OwnerQueueCount"/> when released.</summary>
+    internal int SettlingOwnerCount => _settlingOwners.Count;
 
     #endregion
 
@@ -570,7 +618,12 @@ internal sealed class RendererRegistry
     }
 
     /// <summary>A read-only handle on the slot's current record. It keeps reading that occupant after the slot is retired and reused.</summary>
-    internal View At(int slot) => new(_records[slot]);
+    internal View At(int slot)
+    {
+        var record = _records[slot];
+        record.viewed = true;
+        return new View(record);
+    }
 
     /// <summary>The slot's facts for the eligibility and coverage policy (<see cref="CoverageClassifier.Coverage"/>).</summary>
     internal CoverageClassifier.Facts CoverageFacts(int slot)
@@ -754,20 +807,31 @@ internal sealed class RendererRegistry
     /// (slot, version) captures stop matching; <see cref="View"/> handles taken earlier keep reading the previous occupant's record.
     /// A slot equal to <see cref="Count"/> is appended with version 1.
     /// </summary>
+    /// <remarks>
+    /// A reused slot whose previous record nobody viewed is overwritten in place instead of allocating a new record: the retired occupant is unreachable
+    /// (the slot is unregistered and no table holds a record, only (slot, version)). The record list is still written, so a running <see cref="Slots"/>
+    /// enumeration fails exactly as it does for a replaced record.
+    /// </remarks>
     /// <param name="slot">The reserved slot.</param>
     /// <param name="candidate">The admitted candidate.</param>
     internal void Place(int slot, Candidate candidate)
     {
-        var record = new Record(candidate);
-        if (slot < _records.Count)
+        if (slot >= _records.Count)
         {
-            record.version = _records[slot].version + 1;
+            _records.Add(new Record(candidate));
+            return;
+        }
+        var previous = _records[slot];
+        int version = previous.version + 1;
+        if (previous.viewed)
+        {
+            var record = new Record(candidate) { version = version };
             _records[slot] = record;
+            return;
         }
-        else
-        {
-            _records.Add(record);
-        }
+        previous.Reset(candidate);
+        previous.version = version;
+        _records[slot] = previous;
     }
 
     /// <summary>
@@ -926,6 +990,33 @@ internal sealed class RendererRegistry
 
     #region Owner membership and queues
 
+    /// <summary>
+    /// How long an owner must go without a mutation hook before a coalesced inspection runs, in <c>Time.unscaledTime</c> seconds. A door's or container's
+    /// <c>set_CurrentAngle</c> fires every frame of its animation and network sync packets arrive every few tens of milliseconds, so 0.25 s spans several
+    /// gaps (15 frames at 60 fps, 7 at 30 fps) without a burst splitting in two, yet is short against the seconds a newly spawned or reparented owner's
+    /// renderers may stay unregistered. Unregistered renderers are never hidden, so the delay costs savings, never correctness.
+    /// </summary>
+    internal const float OwnerQuietSeconds = 0.25f;
+
+    /// <summary>
+    /// The longest an owner that keeps receiving hooks goes without an inspection, in <c>Time.unscaledTime</c> seconds: a burst that never goes quiet is
+    /// still inspected about once per second, so descendants it spawns are not left unregistered indefinitely.
+    /// </summary>
+    internal const float OwnerMaxDeferSeconds = 1f;
+
+    /// <summary>Per-owner hook bookkeeping for coalescing: when the owner last received a hook, when it was last inspected and whether it waits in the settling list.</summary>
+    private struct OwnerHookState
+    {
+        /// <summary>The <c>Time.unscaledTime</c> of the owner's latest hook.</summary>
+        internal float lastHook;
+
+        /// <summary>The <c>Time.unscaledTime</c> of the owner's latest inspection, or of its first hook before it has been inspected.</summary>
+        internal float lastInspection;
+
+        /// <summary>Whether the owner is in <c>_settlingOwners</c> instead of the inspection queue.</summary>
+        internal bool settling;
+    }
+
     private void BindOwners(int slot)
     {
         var owners = _records[slot].owners;
@@ -1056,15 +1147,125 @@ internal sealed class RendererRegistry
     /// <returns>True when a deadline is set.</returns>
     internal bool TryGetActivationDeadline(Component owner, out float deadline) => _activationDeadline.TryGetValue(owner, out deadline);
 
-    /// <summary>Queues an owner for inspection unless it is already queued.</summary>
+    /// <summary>
+    /// Records a mutation hook of the owner and queues it for inspection, coalescing a burst. The first hook after a quiet spell queues the owner at once. A hook
+    /// that follows the owner's previous hook within <see cref="OwnerQuietSeconds"/> belongs to the same burst: the owner is not queued but waits in the settling
+    /// list, where every further hook only renews its quiet period, until <see cref="PromoteSettledOwners"/> releases it. An <paramref name="immediate"/> hook (an
+    /// initialization) never waits and pulls a settling owner into the queue.
+    /// </summary>
     /// <param name="owner">The owner component.</param>
-    /// <returns>False when the owner is already queued.</returns>
-    internal bool EnqueueOwner(Component owner)
+    /// <param name="now">The current <c>Time.unscaledTime</c>.</param>
+    /// <param name="immediate">True for a hook that must not wait out a quiet period.</param>
+    /// <returns>True when the owner was newly queued; false when it was already queued or is waiting out its quiet period.</returns>
+    internal bool EnqueueOwner(Component owner, float now, bool immediate)
     {
-        if (!_queuedOwners.Add(owner))
+        bool known = _ownerHooks.TryGetValue(owner, out var state);
+        bool burst = known && now - state.lastHook < OwnerQuietSeconds;
+        state.lastHook = now;
+        if (!known)
+            state.lastInspection = now;
+        bool enqueue;
+        if (_queuedOwners.Contains(owner))
+        {
+            enqueue = false;
+        }
+        else if (state.settling)
+        {
+            enqueue = immediate;
+            if (immediate)
+            {
+                state.settling = false;
+                _settlingOwners.Remove(owner);
+            }
+        }
+        else if (burst && !immediate)
+        {
+            state.settling = true;
+            _settlingOwners.Add(owner);
+            enqueue = false;
+        }
+        else
+        {
+            enqueue = true;
+        }
+
+        _ownerHooks[owner] = state;
+        if (!enqueue)
             return false;
+        _queuedOwners.Add(owner);
         _ownerQueue.Enqueue(owner);
         return true;
+    }
+
+    /// <summary>Records that the owner was inspected now, which anchors its <see cref="OwnerMaxDeferSeconds"/> cap.</summary>
+    /// <param name="owner">The owner component.</param>
+    /// <param name="now">The current <c>Time.unscaledTime</c>.</param>
+    internal void NoteOwnerInspected(Component owner, float now)
+    {
+        if (!_ownerHooks.TryGetValue(owner, out var state))
+            return;
+        state.lastInspection = now;
+        _ownerHooks[owner] = state;
+    }
+
+    /// <summary>
+    /// Moves every settling owner whose quiet period has elapsed (or whose last inspection is older than <see cref="OwnerMaxDeferSeconds"/>, or that was
+    /// destroyed) into the inspection queue, in the order they began settling, and drops the hook state of owners that are neither queued nor settling and
+    /// have been hook-free for the quiet period. Releasing only queues: the inspection budget still decides how many run per frame.
+    /// </summary>
+    /// <param name="now">The current <c>Time.unscaledTime</c>.</param>
+    /// <returns>The number of owners released into the queue.</returns>
+    internal int PromoteSettledOwners(float now)
+    {
+        int released = 0;
+        int kept = 0;
+        for (int i = 0; i < _settlingOwners.Count; i++)
+        {
+            var owner = _settlingOwners[i];
+            // Missing hook state cannot happen today (pruning skips settling owners); release rather than lose the owner if it ever does.
+            if (!_ownerHooks.TryGetValue(owner, out var state))
+            {
+                if (_queuedOwners.Add(owner))
+                    _ownerQueue.Enqueue(owner);
+                released++;
+                continue;
+            }
+            bool due = owner == null || now - state.lastHook >= OwnerQuietSeconds || now - state.lastInspection >= OwnerMaxDeferSeconds;
+            if (!due)
+            {
+                _settlingOwners[kept++] = owner;
+                continue;
+            }
+            state.settling = false;
+            _ownerHooks[owner] = state;
+            if (_queuedOwners.Add(owner))
+                _ownerQueue.Enqueue(owner);
+            released++;
+        }
+
+        if (kept < _settlingOwners.Count)
+            _settlingOwners.RemoveRange(kept, _settlingOwners.Count - kept);
+        if (now >= _nextHookPrune)
+        {
+            _nextHookPrune = now + 1f;
+            PruneOwnerHooks(now);
+        }
+
+        return released;
+    }
+
+    private void PruneOwnerHooks(float now)
+    {
+        _hookPrune.Clear();
+        foreach (var entry in _ownerHooks)
+        {
+            if (!entry.Value.settling && now - entry.Value.lastHook >= OwnerQuietSeconds && !_queuedOwners.Contains(entry.Key))
+                _hookPrune.Add(entry.Key);
+        }
+
+        foreach (var owner in _hookPrune)
+            _ownerHooks.Remove(owner);
+        _hookPrune.Clear();
     }
 
     /// <summary>Takes the oldest queued owner and clears its queued mark. Throws <see cref="System.InvalidOperationException"/> when the queue is empty; check <see cref="OwnerQueueCount"/> first.</summary>

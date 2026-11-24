@@ -43,6 +43,15 @@ internal sealed class DisabledLodController
     internal const float MembershipRevalidateSeconds = 5f;
 
     /// <summary>
+    /// Apply-time membership walks (<c>GetLODs</c> allocates) per frame. It caps the allocation burst when many never-validated or stale groups come due in one
+    /// frame; it never skips a validation. The group that would exceed it stays queued at the head in dwell order (enabled, i.e. vanilla) and the pass ends,
+    /// so the next frame resumes where this one stopped. Walks and disables are independent budgets: <see cref="GroupsPerFrame"/> still bounds disables.
+    /// 8 per frame still drains up to ~480 groups/s at 60 fps while keeping one frame's walk allocation to a few KB; the audit's separate cursor stays at
+    /// <see cref="MembershipChecksPerFrame"/>.
+    /// </summary>
+    internal const int ApplyValidationsPerFrame = 8;
+
+    /// <summary>
     /// Seconds (realtime, so it is frame-rate independent and matches the membership stamp) a group must stay completely hidden before it is disabled.
     /// Fast turns flip small distant objects hidden&lt;-&gt;visible within a few frames; disabling those groups only to release them on the next reveal costs
     /// setter calls and LODGroupManager churn. Any member reveal cancels the dwell with no write; releases stay immediate. The effective dwell is a minimum:

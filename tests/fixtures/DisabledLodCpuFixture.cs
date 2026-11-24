@@ -171,7 +171,8 @@ try
     int auditPerFrame=(int)KitStatic(lodType,"AuditGroupsPerFrame");
     int membershipPerFrame=(int)KitStatic(lodType,"MembershipChecksPerFrame");
     float revalidateSeconds=(float)KitStatic(lodType,"MembershipRevalidateSeconds");
-    Check(perFrame==128&&auditPerFrame==32&&membershipPerFrame==2&&revalidateSeconds==5f,"new-disable budget is 128, audit visits are 32 and membership checks 2 per frame, apply revalidates membership after 5 s");
+    int validationCap=(int)KitStatic(lodType,"ApplyValidationsPerFrame");
+    Check(perFrame==128&&auditPerFrame==32&&membershipPerFrame==2&&revalidateSeconds==5f&&validationCap==8,"new-disable budget is 128, apply-time membership walks 8, audit visits are 32 and membership checks 2 per frame, apply revalidates membership after 5 s");
     {
         var engine=Engine(false);var group=Group("setting off",out var members);var indices=RegisterAll(engine,members);HideAll(engine,indices);Pump(engine);
         Check(members.All(r=>r.forceRenderingOff)&&indices.All(i=>KitOwned(engine,i)),"setting off still uses ordinary renderer-owned hides");
@@ -297,6 +298,8 @@ try
         {
             var group=Single("bounded "+i,out var member);var index=KitRegister(engine,member);KitHide(engine,index);groups.Add(group);states.Add(State(engine,group));firsts.Add(member);
         }
+        // The disable budget is exercised on freshly validated groups; the apply-time walk cap has its own block below.
+        foreach(var s in states)KitSet(s,"membershipValidatedAt",Time.realtimeSinceStartup);
         Check(Pending(engine)==groupCount&&states.All(s=>Flag(s,"queued"))&&groups.All(g=>g.enabled),"every single-member group queues without disabling before apply");
         Apply(engine);
         Check(Count(KitDisabledLods(engine),"DisabledGroupCount")==perFrame&&KitStat(KitDisabledLods(engine),"Applies")==perFrame&&Pending(engine)==groupCount-perFrame&&Count(KitLodSwitch(engine),"_attempts")==perFrame,"first frame disables exactly the budget of 128 groups");
@@ -311,12 +314,32 @@ try
         Check(groups.All(g=>g.enabled)&&firsts.All(r=>!r.forceRenderingOff)&&Count(KitDisabledLods(engine),"DisabledGroupCount")==0&&KitStat(KitDisabledLods(engine),"Releases")==groupCount&&Active(engine).Count==0,"RestoreAll releases every remaining disabled group and restores every member");
     }
     {
+        // Apply-time membership walk cap: never-validated groups are walked (GetLODs) at most validationCap per frame; the rest stay queued and enabled.
+        int groupCount=validationCap*2+1;
+        var engine=Engine(capacity:groupCount+8);var groups=new List<LODGroup>();var states=new List<object>();
+        for(int i=0;i<groupCount;i++)
+        {
+            var group=Single("walk cap "+i,out var member);var index=KitRegister(engine,member);KitHide(engine,index);groups.Add(group);states.Add(State(engine,group));
+        }
+        Apply(engine);
+        Check(Count(KitDisabledLods(engine),"DisabledGroupCount")==validationCap&&KitStat(KitDisabledLods(engine),"Applies")==validationCap&&groups.Take(validationCap).All(g=>!g.enabled)&&groups.Skip(validationCap).All(g=>g.enabled),"the first frame validates and disables exactly the walk cap, in queue order");
+        Check(Pending(engine)==groupCount-validationCap&&Count(KitLodSwitch(engine),"_attempts")==validationCap&&Flag(states[validationCap],"queued")&&(float)KitGet(states[validationCap],"hiddenSince")>=0f&&float.IsNegativeInfinity((float)KitGet(states[validationCap],"membershipValidatedAt")),"the group over the cap stays queued at the head with its dwell intact, unvalidated and unattempted");
+        Check(states.Skip(validationCap).All(s=>Flag(s,"queued")&&!Flag(s,"disabled")&&!Flag(s,"ineligible")),"nothing behind the cap is dropped, disabled or invalidated");
+        Apply(engine);Check(KitStat(KitDisabledLods(engine),"Applies")==validationCap&&Pending(engine)==groupCount-validationCap,"a second call in the same frame cannot renew the walk cap");
+        NextFrame(engine);Apply(engine);
+        Check(Count(KitDisabledLods(engine),"DisabledGroupCount")==validationCap*2&&Pending(engine)==1&&groups.Take(validationCap*2).All(g=>!g.enabled)&&groups[groupCount-1].enabled,"the next frame resumes in order and again walks only the cap");
+        NextFrame(engine);Apply(engine);
+        Check(Count(KitDisabledLods(engine),"DisabledGroupCount")==groupCount&&Pending(engine)==0&&groups.All(g=>!g.enabled)&&Active(engine).Count==groupCount,"every group is eventually validated and disabled; none is lost");
+        KitRestoreAll(engine);
+        Check(groups.All(g=>g.enabled)&&Count(KitDisabledLods(engine),"DisabledGroupCount")==0,"RestoreAll releases every walk-cap group");
+    }
+    {
         // Audit bound: one more group than one audit visits; separate cursors for the audit and the membership walk.
         int groupCount=auditPerFrame+1;
         var engine=Engine(capacity:groupCount+8);var groups=new List<LODGroup>();var firsts=new List<MeshRenderer>();
         for(int i=0;i<groupCount;i++)
         {
-            var group=Single("audit bound "+i,out var member);var index=KitRegister(engine,member);KitHide(engine,index);groups.Add(group);firsts.Add(member);
+            var group=Single("audit bound "+i,out var member);var index=KitRegister(engine,member);KitHide(engine,index);groups.Add(group);firsts.Add(member);KitSet(State(engine,group),"membershipValidatedAt",Time.realtimeSinceStartup);
         }
         Apply(engine);
         Check(Count(KitDisabledLods(engine),"DisabledGroupCount")==groupCount&&groups.All(g=>!g.enabled),"every audit-bound group is disabled in one frame");
@@ -764,7 +787,7 @@ try
         KitRestoreAll(audited);
     }
     Check(EditorApplication.isPaused&&!EditorApplication.isPlaying,"Editor remains in paused Edit mode");
-    var result="DISABLED_LOD_CPU_PASS checks="+checks+"; production Hide/Restore/PumpSuppressionOnly/ApplyDisabledLods/AuditDisabledLods/RestoreAll/Dispose/DetachDisabledLod/RetireEntry/SeedStartupVisibility/ShadowOwnershipChanged/SetShadowGroupSuppressed/RequeueDisabledLods/InvalidateDisabledLodShadow/ResetDisabledLodShadowStates/StartDisabledLodCatchup/StepDisabledLodCatchup/CensusLodGroup/CensusLodMember/OverlayMetrics and PcGeometryGate.IsPcLodGroup/HidesDetail/ApplyRetainedVisibility/EndUncertain/ReleaseRetainedForMutation/FailOpenRetained/Restore with the engine's real gate hooks; real two-level LODGroups with LODGroup.enabled asserted directly; setting off, partial/full hidden, forceRenderingOff and enabled=false members, ShadowsOnly-hidden member blocking, immediate re-enable on Restore/shadow reveal/RestoreAll/Dispose/retire/detach, external group enable relinquish (Restore/audit/RestoreAll) with no write-back, external member/proxy reveal audit, membership/inactive/destroyed audit, 128-per-frame disable budget across 257 groups, 32-visit round-robin audit with an independent 2-per-frame membership cursor, 5 s apply-time membership revalidation window, apply guards, PC static-cell exclusion, unregistered/non-mesh/unmanaged-shadow ineligibility, managed sibling proxy membership and visible-linked-detail veto, startup-seeded ownership, PC-gate-held (follower/retained) members completing groups with engine-owned members, group re-enable before every gate reveal/exit (follower reveal, end of follow, lifecycle release, fail-open, gate Restore), reveal during the dwell, gate-to-engine claim transfer, RestoreAll requeue of gate-held groups, unregistered gate-held member ineligibility, external re-enable audit, the engine/PC overlay split, resolution deferral while the shadow topology is prepared with catch-up afterwards, shadow-reset forgetting and re-resolution, gate-hide replay (hooks unbound / entry registered later), PC proxies as gate-held members and first-blocking-reason census classification. CPU-only: no rendering, GPU, PC discovery, native decode or in-game LOD/shadow verification.";
+    var result="DISABLED_LOD_CPU_PASS checks="+checks+"; production Hide/Restore/PumpSuppressionOnly/ApplyDisabledLods/AuditDisabledLods/RestoreAll/Dispose/DetachDisabledLod/RetireEntry/SeedStartupVisibility/ShadowOwnershipChanged/SetShadowGroupSuppressed/RequeueDisabledLods/InvalidateDisabledLodShadow/ResetDisabledLodShadowStates/StartDisabledLodCatchup/StepDisabledLodCatchup/CensusLodGroup/CensusLodMember/OverlayMetrics and PcGeometryGate.IsPcLodGroup/HidesDetail/ApplyRetainedVisibility/EndUncertain/ReleaseRetainedForMutation/FailOpenRetained/Restore with the engine's real gate hooks; real two-level LODGroups with LODGroup.enabled asserted directly; setting off, partial/full hidden, forceRenderingOff and enabled=false members, ShadowsOnly-hidden member blocking, immediate re-enable on Restore/shadow reveal/RestoreAll/Dispose/retire/detach, external group enable relinquish (Restore/audit/RestoreAll) with no write-back, external member/proxy reveal audit, membership/inactive/destroyed audit, 128-per-frame disable budget across 257 groups, 8-per-frame apply-time membership walk cap across 17 never-validated groups (capped group stays queued and enabled, resumes in order), 32-visit round-robin audit with an independent 2-per-frame membership cursor, 5 s apply-time membership revalidation window, apply guards, PC static-cell exclusion, unregistered/non-mesh/unmanaged-shadow ineligibility, managed sibling proxy membership and visible-linked-detail veto, startup-seeded ownership, PC-gate-held (follower/retained) members completing groups with engine-owned members, group re-enable before every gate reveal/exit (follower reveal, end of follow, lifecycle release, fail-open, gate Restore), reveal during the dwell, gate-to-engine claim transfer, RestoreAll requeue of gate-held groups, unregistered gate-held member ineligibility, external re-enable audit, the engine/PC overlay split, resolution deferral while the shadow topology is prepared with catch-up afterwards, shadow-reset forgetting and re-resolution, gate-hide replay (hooks unbound / entry registered later), PC proxies as gate-held members and first-blocking-reason census classification. CPU-only: no rendering, GPU, PC discovery, native decode or in-game LOD/shadow verification.";
     System.IO.File.WriteAllText("@@OUT@@/disabled-lod-cpu.txt",result);return result;
 }
 finally

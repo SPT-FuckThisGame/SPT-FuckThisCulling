@@ -22,7 +22,6 @@ internal sealed class RestoreTriggers
     private readonly BehindFollowLanes _follow;
     private readonly ConsumeStatistics _stats;
     private int _expiryFrame = -1;
-    private Camera _lastOtherCamera;
 
     private static RuntimeMetrics Metrics => RuntimeMeasurement.Active;
 
@@ -137,11 +136,7 @@ internal sealed class RestoreTriggers
     {
         var metrics = Metrics;
         _stats.CountOtherCallback();
-        if (_lastOtherCamera != c)
-        {
-            _lastOtherCamera = c;
-            _stats.SetOtherCamera(c.name);
-        }
+        _stats.SetOtherCamera(c);
         // Record other-camera restoration separately. An unrelated callback
         // must never overwrite the gameplay consumer's measured duration.
         if (c.cameraType != CameraType.Game)

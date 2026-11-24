@@ -544,14 +544,28 @@ internal sealed class VisibilityEngine : IDisposable
         AttachAuditPopulation(Metrics);
         Scheduler.StartWarmup(Time.realtimeSinceStartupAsDouble);
     }
+    // The walker of the synchronous late walks; null while a walk runs (a nested walk allocates its own) and until the first walk.
+    private PreparationWalker _lateWalker;
     private void Walk(Transform t, bool blocked)
     {
-        var preparation = new StartupPreparation();
-        preparation.AddRoot(t, blocked);
-        while (!preparation.Complete)
-            preparation.Advance(double.MaxValue);
-        ConsumePrepared(preparation);
+        // The walk is synchronous and its candidates are copied into the registry before it ends, so one walker (and the candidates it recycles) serves every
+        // owner inspection; a full StartupPreparation per walk allocated its walker, timings and histograms for a result that needs none of them.
+        var walker = _lateWalker ?? new PreparationWalker();
+        _lateWalker = null;
+        try
+        {
+            walker.AddRoot(t, blocked);
+            while (!walker.Complete)
+                walker.Step();
+            StartupPreparation.Register(walker, this);
+        }
+        finally
+        {
+            walker.Recycle();
+            _lateWalker = walker;
+        }
     }
+    /// <summary>Registers a completed map-only preparation's candidates and ends it. Not used by the late walk; the staged-preparation fixtures compare against it.</summary>
     private void ConsumePrepared(StartupPreparation preparation) => preparation.Consume(this);
 
     #endregion

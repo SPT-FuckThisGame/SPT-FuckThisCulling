@@ -20,7 +20,7 @@ internal sealed class LodGroupSwitch
     private readonly List<DisabledLodGroup> _queue = [];
     // Groups RestoreAll released while gate-held members may still complete them.
     private readonly List<DisabledLodGroup> _restored = [];
-    private int _queueHead, _budgetFrame = -1, _attempts;
+    private int _queueHead, _budgetFrame = -1, _attempts, _validations;
     private int _auditCursor, _membershipCursor;
 
     #region Construction
@@ -294,6 +294,7 @@ internal sealed class LodGroupSwitch
         {
             _budgetFrame = frame;
             _attempts = 0;
+            _validations = 0;
             Audit();
         }
         float now = _queueHead < _queue.Count ? Time.realtimeSinceStartup : 0f;
@@ -339,6 +340,16 @@ internal sealed class LodGroupSwitch
                 // GetLODs allocates: a group validated within the last few seconds (apply or cursor) is not re-walked.
                 if (now - g.membershipValidatedAt > DisabledLodController.MembershipRevalidateSeconds)
                 {
+                    if (_validations >= DisabledLodController.ApplyValidationsPerFrame)
+                    {
+                        // Over the walk cap: put the group back at the head exactly as it was (still queued, same dwell stamps, no attempt used) and end
+                        // the pass. It stays enabled (vanilla) and the next frame resumes in dwell order; the cap is per frame, so no catch-up burst.
+                        _queueHead--;
+                        g.queued = true;
+                        _attempts--;
+                        break;
+                    }
+                    _validations++;
                     if (!_membership.ValidateMembers(g))
                     {
                         Invalidate(g, "membership-changed");

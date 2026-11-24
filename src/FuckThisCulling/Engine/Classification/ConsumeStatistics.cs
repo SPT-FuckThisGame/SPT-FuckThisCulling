@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using UnityEngine;
 
 namespace FuckThisCulling.Engine;
 
@@ -121,8 +122,10 @@ internal sealed class ConsumeStatistics
     /// <summary>Duration of the last other-camera restoration.</summary>
     internal double OtherRestoreMs { get; private set; }
 
-    /// <summary>Name of the last other camera seen.</summary>
-    internal string OtherCameraName { get; private set; } = "none";
+    private Camera _otherCamera;
+
+    /// <summary>Name of the last other camera seen, resolved on read (<c>Camera.name</c> allocates a string, so the camera callback only stores the reference); "none" before the first, "destroyed" once it is gone.</summary>
+    internal string OtherCameraName => (object)_otherCamera == null ? "none" : _otherCamera == null ? "destroyed" : _otherCamera.name;
 
     #endregion
 
@@ -301,9 +304,9 @@ internal sealed class ConsumeStatistics
     /// <summary>Counts an other-camera callback.</summary>
     internal void CountOtherCallback() => OtherCallbacks++;
 
-    /// <summary>Records the name of the last other camera.</summary>
-    /// <param name="name">The camera name.</param>
-    internal void SetOtherCamera(string name) => OtherCameraName = name;
+    /// <summary>Records the last other camera; its name is only resolved when <see cref="OtherCameraName"/> is read.</summary>
+    /// <param name="camera">The camera.</param>
+    internal void SetOtherCamera(Camera camera) => _otherCamera = camera;
 
     /// <summary>Counts an other-camera restoration.</summary>
     /// <param name="count">The owned slots that were restored.</param>

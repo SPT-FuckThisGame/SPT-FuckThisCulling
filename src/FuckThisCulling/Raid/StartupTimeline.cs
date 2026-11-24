@@ -97,7 +97,9 @@ internal sealed class StartupTimeline
             return;
         double now = Time.realtimeSinceStartupAsDouble;
         ObserveStartupEvent(ref _worldSeen, "GameWorld seen", now);
-        if ((double.IsNaN(_running) || double.IsNaN(_started)) &&
+        // Once Started is stamped the Running/Started reads and the countdown probe can no longer change an answer: after a mid-raid Reset the countdown
+        // stamp never comes, so skipping on Started keeps the per-frame probes off for the rest of the raid.
+        if (double.IsNaN(_started) &&
             Singleton<AbstractGame>.Instantiated && Singleton<AbstractGame>.Instance != null)
         {
             var status = Singleton<AbstractGame>.Instance.Status;
@@ -108,22 +110,27 @@ internal sealed class StartupTimeline
         }
         if (double.IsNaN(_lootReady) && raid.LootPreparationReady)
             ObserveStartupEvent(ref _lootReady, "loot ready", now);
-        bool gameplayActive = false;
-        try
+        // ActiveRaidCamera only stamps _cameraActive and gates the gate camera feed; once stamped it is only needed while the gate still wants the camera.
+        bool feedGate = _settings.EnableHiZCulling.Value && !engineExists;
+        if (double.IsNaN(_cameraActive) || feedGate)
         {
-            gameplayActive = RaidState.ActiveRaidCamera(current);
+            bool gameplayActive = false;
+            try
+            {
+                gameplayActive = RaidState.ActiveRaidCamera(current);
+            }
+            catch
+            {
+                // Optional camera contracts retain the timeout/Started path.
+            }
+            if (gameplayActive)
+            {
+                ObserveStartupEvent(ref _cameraActive, "gameplay camera active", now);
+                if (feedGate && raid.TryPreparationCamera(out var gameplay))
+                    gate.ObserveGameplayCamera(gameplay);
+            }
         }
-        catch
-        {
-            // Optional camera contracts retain the timeout/Started path.
-        }
-        if (gameplayActive)
-        {
-            ObserveStartupEvent(ref _cameraActive, "gameplay camera active", now);
-            if (_settings.EnableHiZCulling.Value && !engineExists && raid.TryPreparationCamera(out var gameplay))
-                gate.ObserveGameplayCamera(gameplay);
-        }
-        if (double.IsNaN(_countdown))
+        if (double.IsNaN(_countdown) && double.IsNaN(_started))
         {
             try
             {

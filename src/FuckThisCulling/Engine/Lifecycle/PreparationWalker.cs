@@ -92,6 +92,9 @@ internal sealed class PreparationWalker
     private readonly List<RendererRegistry.Candidate> _candidates = [];
     private readonly List<MeshRenderer> _shadows = [];
     private readonly Dictionary<MeshRenderer, RendererRegistry.Candidate> _seen = [];
+    // Candidates a finished synchronous walk handed back (see Recycle); empty for the startup walker, which never recycles.
+    private readonly Stack<RendererRegistry.Candidate> _spare = [];
+    private const int MaxSpareCandidates = 256;
 
     #region State
 
@@ -194,7 +197,7 @@ internal sealed class PreparationWalker
                     }
                     else
                     {
-                        var entry = new RendererRegistry.Candidate(r, filter, materials, frame.owners.ToOwners());
+                        var entry = RentCandidate(r, filter, materials, frame.owners.ToOwners());
                         _candidates.Add(entry);
                         _seen[r] = entry;
                     }
@@ -225,6 +228,27 @@ internal sealed class PreparationWalker
         _candidates.Clear();
         _shadows.Clear();
         _seen.Clear();
+    }
+
+    /// <summary>
+    /// Like <see cref="Clear"/>, but keeps up to <see cref="MaxSpareCandidates"/> discovered candidates for the next walk to re-initialize instead of allocating.
+    /// Only a caller that has finished with every candidate and kept no reference to one may recycle: the late owner walk registers its candidates
+    /// (the registry copies them) and then recycles. The startup walker's candidates stay reachable through <see cref="TryGetCandidate"/> until it is cleared.
+    /// </summary>
+    internal void Recycle()
+    {
+        for (int i = 0; i < _candidates.Count && _spare.Count < MaxSpareCandidates; i++)
+            _spare.Push(_candidates[i]);
+        Clear();
+    }
+
+    private RendererRegistry.Candidate RentCandidate(MeshRenderer renderer, MeshFilter filter, Material[] materials, in CoverageClassifier.Owners owners)
+    {
+        if (_spare.Count == 0)
+            return new RendererRegistry.Candidate(renderer, filter, materials, in owners);
+        var candidate = _spare.Pop();
+        candidate.Initialize(renderer, filter, materials, in owners);
+        return candidate;
     }
 
     /// <summary>True when the material array is non-empty and every material and shader exists.</summary>
