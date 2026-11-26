@@ -1,10 +1,10 @@
 <Project>
   <PropertyGroup>
     <ModName>FuckThisCulling</ModName>
-    <PluginName>FuckThisCulling</PluginName>
+    <PluginName>Fuck This Culling</PluginName>
     <PluginGuid>com.rootdarkarchon.fuckthisculling</PluginGuid>
     <SptLabel>SPT4.1</SptLabel>
-    <Version>0.4.5</Version>
+    <Version>0.5.0</Version>
     <Authors>rootdarkarchon</Authors>
     <Company>$(Authors)</Company>
     <Product>$(PluginName)</Product>

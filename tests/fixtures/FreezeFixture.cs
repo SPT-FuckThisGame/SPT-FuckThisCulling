@@ -6,8 +6,8 @@ Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
 bool Frozen(object engine)=>(bool)KitGet(engine,"Frozen");
 int checks=0;void Check(bool okay,string message){checks++;if(!okay)throw new Exception("Freeze fixture: "+message);}
-// Entries not overridden take their real defaults; this fixture formerly bound only KeepShadows, so keep hidden LOD groups off.
-var settings=KitSettings(assembly,("KeepShadows",true),("DisableHiddenLodGroups",false));
+// Entries not overridden take their real defaults; this fixture formerly bound only the shadow setting, so keep hidden LOD groups off.
+var settings=KitSettings(assembly,("PreservedShadowRadius",1e9f),("DisableHiddenLodGroups",false));
 var host=KitHost(assembly,null,0);var engine=KitEngine(assembly,3,settings,host,null);
 // The kit initializes the full registry; restore the minimal state this fixture always ran with.
 KitSet(engine,"_pc",null);KitSet(KitFollowLanes(engine),"_gate",null);KitSet(KitPipeline(engine),"_mask",0);KitSet(KitRegistry(engine),"_open",false);

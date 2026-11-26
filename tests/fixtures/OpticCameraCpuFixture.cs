@@ -9,7 +9,7 @@ int checks=0;void Check(bool okay,string why){checks++;if(!okay)throw new Except
 var metricsType=a.GetType("FuckThisCulling.Diagnostics.RuntimeMetrics",true);var counterType=metricsType.GetNestedType("Counter",BindingFlags.Public|BindingFlags.NonPublic);
 const int confirmationSamples=3;
 // Entries not overridden take their real defaults; this fixture formerly left them null, so pin the ones the consumer reads.
-var settings=KitSettings(a,("KeepShadows",false),("StableQueries",confirmationSamples),("CoverJitterCycle",false),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f),("StaticBoundsPadding",-1f),("OrientedBounds",false),("DepthBiasMaxMetres",0f),("PreservedShadowMinDiameter",0f));
+var settings=KitSettings(a,("PreservedShadowRadius",0f),("StableQueries",confirmationSamples),("CoverJitterCycle",false),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f),("StaticBoundsPadding",-1f),("OrientedBounds",false),("DepthBiasMaxMetres",0f),("PreservedShadowMinDiameter",0f));
 var host=KitHost(a,null,"D");var engine=KitEngine(a,2,settings,host,null);
 // The kit initializes the full registry; restore the minimal state this fixture always ran with.
 KitSet(engine,"_pc",null);KitSet(KitFollowLanes(engine),"_gate",null);KitSet(KitLifecycle(engine),"_gate",null);KitSet(KitPipeline(engine),"_slots",null);KitSet(KitPipeline(engine),"_mask",0);KitSet(KitRegistry(engine),"_open",false);KitSet(KitRegistry(engine),"_eligibleLayerMask",-1);KitSet(KitOptic(engine),"_opticLevels",new List<RenderTexture>());

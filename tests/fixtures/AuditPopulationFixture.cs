@@ -26,7 +26,7 @@ object Engine(int capacity=32,int budget=128)
 {
     // Entries not overridden take their real defaults; this fixture formerly left them null, so pin the ones whose absent-value fallback differs from the shipped default.
     // This census/conservation fixture exercises the explicit fast A/B policy (SlowUnsupportedRecovery=false); ColdRecoveryFixture covers paced recovery.
-    var settings=KitSettings(image,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("KeepShadows",false),("CoverJitterCycle",false),("StableQueries",1),("BoundsScale",1.05f),("BoundsPadding",.75f),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("MaxUnownedDynamicRefreshesPerFrame",budget),("MaxDynamicAuditMilliseconds",1000f),("SlowUnsupportedRecovery",false),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("PreservedShadowMinDiameter",0f),("DecalVisibleSharePercent",0f),("StaticBoundsPadding",-1f));
+    var settings=KitSettings(image,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("PreservedShadowRadius",0f),("CoverJitterCycle",false),("StableQueries",1),("BoundsScale",1.05f),("BoundsPadding",.75f),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("MaxUnownedDynamicRefreshesPerFrame",budget),("MaxDynamicAuditMilliseconds",1000f),("SlowUnsupportedRecovery",false),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("PreservedShadowMinDiameter",0f),("DecalVisibleSharePercent",0f),("StaticBoundsPadding",-1f));
     var e=KitEngine(image,capacity,settings,KitHost(image,null,"D"),null);engines.Add(e);return e;
 }
 uint Valid(object e,int index)=>(uint)KitGet(KitBox(e,index),"valid");

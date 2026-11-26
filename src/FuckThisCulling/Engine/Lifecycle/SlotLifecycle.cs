@@ -362,7 +362,6 @@ internal sealed class SlotLifecycle
         // hide mode. Restore and revoke confirmation before any re-hide.
         if (_ledger.IsOwned(index))
             Invalidate(index);
-        _shadows.RefreshPreservedSize(index);
     }
 
     #endregion

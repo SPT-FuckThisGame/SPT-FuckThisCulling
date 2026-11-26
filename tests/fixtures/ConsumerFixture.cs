@@ -7,7 +7,7 @@ Assembly.LoadFrom("@@SPT@@/BepInEx/core/0Harmony.dll");
 var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
 int checks=0;void Check(bool okay,string message){checks++;if(!okay)throw new Exception("Consumer fixture: "+message);}
 // Entries not overridden take their real defaults; this fixture formerly left them null, so pin the ones ConsumeData/PreCull read.
-var settings=KitSettings(assembly,("KeepShadows",true),("StableQueries",1),("CoverJitterCycle",false),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f));
+var settings=KitSettings(assembly,("PreservedShadowRadius",1e9f),("StableQueries",1),("CoverJitterCycle",false),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f));
 var host=KitHost(assembly,null,0);var engine=KitEngine(assembly,3,settings,host,null);
 var stable=KitGet(settings,"StableQueries");var cover=KitGet(settings,"CoverJitterCycle");
 // The kit initializes the full registry; restore the minimal state this fixture always ran with. The consumer and the slot lifecycle hold the gate the engine's _pc used to be, so they go null too (no uncertain follower).

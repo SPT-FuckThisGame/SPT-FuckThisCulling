@@ -79,6 +79,7 @@ internal sealed class PluginSettings
         ("Experiments", "ChangeDetection"),
         ("Controls", "ShadowExperimentScope"),
         ("Instrumentation", "OpticDepthProbe"),
+        ("Suppression", "PreserveShadows"),
     ];
 
     #endregion
@@ -122,12 +123,16 @@ internal sealed class PluginSettings
     /// </summary>
     internal ConfigEntry<bool> CullMovables { get; }
 
-    /// <summary>Keeps shadows drawing when Hi-Z hides an object (<c>Suppression/PreserveShadows</c>); already hidden objects keep their current shadow state until revealed. Live.</summary>
-    internal ConfigEntry<bool> KeepShadows { get; }
+    /// <summary>
+    /// Keeps the shadow of a Hi-Z-hidden object drawing while it lies within this many metres of the gameplay camera (<c>Suppression/PreservedShadowRadiusMetres</c>,
+    /// 0 to 200); 0 turns it off. The distance is measured to the nearest point of the object's unpadded bounds, with a fixed hysteresis; objects are re-checked as
+    /// the camera moves. Live.
+    /// </summary>
+    internal ConfigEntry<float> PreservedShadowRadius { get; }
 
     /// <summary>
-    /// With <see cref="KeepShadows"/> on, shadow casters smaller than this diameter in metres are fully hidden (<c>Suppression/PreservedShadowMinDiameterMetres</c>,
-    /// 0 to 20); 0 keeps every shadow. Applies when Hi-Z starts.
+    /// Shadow casters smaller than this diameter in metres are fully hidden even within <see cref="PreservedShadowRadius"/>
+    /// (<c>Suppression/PreservedShadowMinDiameterMetres</c>, 0 to 20); 0 keeps every size. Applies when Hi-Z starts.
     /// </summary>
     internal ConfigEntry<float> PreservedShadowMinDiameter { get; }
 
@@ -528,16 +533,18 @@ internal sealed class PluginSettings
                 "Include supported interactive objects whose movement and lifecycle changes can be tracked. " +
                 "Objects with unknown physics or animation drivers stay visible; known movement releases the hidden state. " +
                 "Changing it rebuilds Hi-Z preparation. Applies live."));
-        KeepShadows = config.Bind(
+        PreservedShadowRadius = config.Bind(
             "Suppression",
-            "PreserveShadows",
-            false,
+            "PreservedShadowRadiusMetres",
+            50f,
             SettingDescription(
                 GeneralCategory,
-                "Keep shadows of hidden objects",
+                "Keep shadows of hidden objects within (m)",
                 80,
-                "Keep shadows drawing when Hi-Z hides an object. Turning this off can remove shadows that are still visible. " +
-                "Objects that are already hidden keep their current shadow state until they are revealed. Applies live.",
+                "Hidden objects closer than this to you keep drawing their shadow; farther ones are hidden completely. " +
+                "Keeping shadows costs shadow draw work near you, and larger values keep more shadows. 0 turns it off and removes shadows of hidden objects. " +
+                "Objects that are already hidden are re-checked as you move. Applies live.",
+                new AcceptableValueRange<float>(0f, 200f),
                 advanced: false));
         PreservedShadowMinDiameter = config.Bind(
             "Suppression",
@@ -547,7 +554,7 @@ internal sealed class PluginSettings
                 EligibilityCategory,
                 "Drop shadows of hidden objects smaller than (m)",
                 50,
-                "With shadow preservation enabled, fully hide smaller shadow casters, including shadow-only detail in fully hidden Perfect Culling groups; " +
+                "Within the shadow radius, still fully hide smaller shadow casters, including shadow-only detail in fully hidden Perfect Culling groups; " +
                 "0 keeps every shadow. Increasing this can remove visible shadows. Applies when Hi-Z starts.",
                 new AcceptableValueRange<float>(0f, 20f)));
 

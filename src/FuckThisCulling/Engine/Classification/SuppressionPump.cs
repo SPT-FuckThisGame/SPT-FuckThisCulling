@@ -22,6 +22,7 @@ internal sealed class SuppressionPump
     private readonly DisabledLodController _disabledLods;
     private readonly GateHoldTracker _gateHoldTracker;
     private readonly BehindFollowLanes _follow;
+    private readonly PreservedShadowSweep _shadowSweep;
     private readonly ConsumeStatistics _stats;
     // Full restore: it spans the engine root's freeze and packet generation. Replaced when those leave the engine root.
     private readonly Action _restoreAll;
@@ -37,10 +38,11 @@ internal sealed class SuppressionPump
     /// <param name="disabledLods">The LODGroup disable state machine.</param>
     /// <param name="gateHoldTracker">The gate-hold observer whose catch-up replay ends the pump.</param>
     /// <param name="follow">The follow-lane handler that drains the behind queue.</param>
+    /// <param name="shadowSweep">The preserved-shadow sweep stepped once per pump.</param>
     /// <param name="stats">The consume timings and counters.</param>
     /// <param name="restoreAll">The engine's full restore.</param>
     internal SuppressionPump(RendererRegistry registry, HideScheduler scheduler, ConfirmationPolicy confirmation, BehindHides behind, SlotLifecycle lifecycle,
-        DisabledLodController disabledLods, GateHoldTracker gateHoldTracker, BehindFollowLanes follow, ConsumeStatistics stats, Action restoreAll)
+        DisabledLodController disabledLods, GateHoldTracker gateHoldTracker, BehindFollowLanes follow, PreservedShadowSweep shadowSweep, ConsumeStatistics stats, Action restoreAll)
     {
         _registry = registry;
         _scheduler = scheduler;
@@ -50,6 +52,7 @@ internal sealed class SuppressionPump
         _disabledLods = disabledLods;
         _gateHoldTracker = gateHoldTracker;
         _follow = follow;
+        _shadowSweep = shadowSweep;
         _stats = stats;
         _restoreAll = restoreAll;
     }
@@ -90,6 +93,7 @@ internal sealed class SuppressionPump
             RestoreAllMeasured();
             return;
         }
+        StepPreservedShadows(in ctx);
         if (holdNewOcclusion)
             return;
         _confirmation.RequeueDesired(_registry.Count);
@@ -162,6 +166,19 @@ internal sealed class SuppressionPump
             return;
         BeginSuppressionBudget();
         _follow.DrainBehindQueue(in ctx);
+    }
+
+    #endregion
+
+    #region Preserved shadows
+
+    // The sweep converts existing hides only, so it neither needs new occlusion proof nor waits for it: it runs before the hold-new-occlusion exit, which a
+    // walking camera hits constantly. A frozen, disposed or failed engine writes nothing.
+    private void StepPreservedShadows(in ConsumeContext ctx)
+    {
+        if (ctx.Frozen || ctx.Disposed || ctx.Invalid)
+            return;
+        _shadowSweep.Step();
     }
 
     #endregion

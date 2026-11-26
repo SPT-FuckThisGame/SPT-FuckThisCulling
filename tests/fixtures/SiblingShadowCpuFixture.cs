@@ -24,7 +24,7 @@ MeshRenderer Cube(string name,Transform parent,bool proxy=false)
 object Engine(bool preserve,float threshold,int mask=-1)
 {
     // The kit binds real settings; DisableHiddenLodGroups is pinned off because this fixture formerly left it unbound (engine fallback false).
-    var settings=KitSettings(assembly,("KeepShadows",preserve),("PreservedShadowMinDiameter",threshold),("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("BoundsScale",1.05f),("BoundsPadding",.75f),("DisableHiddenLodGroups",false));
+    var settings=KitSettings(assembly,("PreservedShadowRadius",preserve?1e9f:0f),("PreservedShadowMinDiameter",threshold),("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("BoundsScale",1.05f),("BoundsPadding",.75f),("DisableHiddenLodGroups",false));
     var engine=KitEngine(assembly,64,settings,KitHost(assembly,null,"D"),null);engines.Add(engine);KitSet(KitPipeline(engine),"_mask",mask);return engine;
 }
 void Walk(object engine,GameObject node)=>KitCallAny(engine,"Walk",node.transform,false);
@@ -47,9 +47,9 @@ void ClearOwnedSet(object engine)
     for(int position=0;position<KitOwnedCount(engine);position++)slots.Add((int)KitCall(ledger,"OwnedAt",position));
     foreach(int slot in slots)KitCall(writer,"RemoveOwned",slot);
 }
-void Counts(object group,int linked,int visible,int preserved,string label)
+void Counts(object group,int linked,int visible,int kept,string label)
 {
-    Check((int)KitGet(group,"linked")==linked&&(int)KitGet(group,"visible")==visible&&(int)KitGet(group,"preservedSizes")==preserved,label+" linked/visible/preservedSizes");
+    Check((int)KitGet(group,"linked")==linked&&(int)KitGet(group,"visible")==visible&&(int)KitGet(group,"shadowKept")==kept,label+" linked/visible/shadowKept");
 }
 void Totals(object engine,int groups,int proxies,int suppressed,string label)
 {
@@ -100,12 +100,12 @@ try
         var engine=Engine(true,0);var parent=Node("default");var a=Cube("default A",parent.transform);var b=Cube("default B",parent.transform);
         var p=Cube("default proxy A",parent.transform,true);var q=Cube("default proxy B",parent.transform,true);
         Walk(engine,parent);KitCallAny(engine,"InitializeShadowLods");int ai=Index(engine,a),bi=Index(engine,b);var group=Group(engine,parent.transform);
-        Counts(group,2,2,2,"default initial");Totals(engine,1,2,0,"default initial");
+        Counts(group,2,2,0,"default initial");Totals(engine,1,2,0,"default initial");
         for(int iteration=0;iteration<3;iteration++)
         {
             KitHide(engine,ai);KitHide(engine,bi);Counts(group,2,0,2,"default all hidden");
             Check(Drawn(p)&&Drawn(q)&&KitStat(KitShadows(engine),"ShadowLodWrites")==0,"default all-hidden zero sibling writes");Repeat(engine,"Hide",bi,"default hide");
-            KitRestore(engine,ai);KitRestoreAll(engine);Counts(group,2,2,2,"default restored");
+            KitRestore(engine,ai);KitRestoreAll(engine);Counts(group,2,2,0,"default restored");
             Check(Drawn(p)&&Drawn(q)&&KitStat(KitShadows(engine),"ShadowLodWrites")==0,"default restore zero sibling writes");Repeat(engine,"Restore",ai,"default restore");
         }
     }
@@ -116,7 +116,7 @@ try
         var a=Cube("linked A",pa.transform);var b=Cube("linked B",pa.transform);var c=Cube("independent C",pb.transform);
         var p=Cube("proxy A",pa.transform,true);var q=Cube("second proxy A",pa.transform,true);var r=Cube("proxy B",pb.transform,true);var u=Cube("unlinked proxy",pu.transform,true);
         Walk(engine,pa);Walk(engine,pb);Walk(engine,pu);KitCallAny(engine,"InitializeShadowLods");
-        int ai=Index(engine,a),bi=Index(engine,b),ci=Index(engine,c);var ga=Group(engine,pa.transform);var gb=Group(engine,pb.transform);var gu=Group(engine,pu.transform);int size=preserve?0:1;
+        int ai=Index(engine,a),bi=Index(engine,b),ci=Index(engine,c);var ga=Group(engine,pa.transform);var gb=Group(engine,pb.transform);var gu=Group(engine,pu.transform);int size=0;
         Counts(ga,2,2,2*size,"policy initial A");Counts(gb,1,1,size,"policy initial B");Counts(gu,0,0,0,"policy unlinked");Totals(engine,3,4,0,"policy initial");
         KitHide(engine,ai);Check(Drawn(p)&&Drawn(q)&&Drawn(r)&&Drawn(u)&&KitStat(KitShadows(engine),"ShadowLodWrites")==0,"one hidden link cannot suppress siblings");Repeat(engine,"Hide",ai,"partial hide");
         KitHide(engine,bi);Check(Off(p)&&Off(q)&&Drawn(r)&&Drawn(u),"all same-parent hidden suppress only their two proxies via enabled=false without forceRenderingOff");Totals(engine,3,4,2,"all A hidden");Repeat(engine,"Hide",bi,"all hidden");

@@ -7,7 +7,7 @@ var engineType=assembly.GetType("FuckThisCulling.Engine.VisibilityEngine",true);
 var slotType=KitQuerySlotType(assembly);
 int checks=0;void Check(bool value,string message){checks++;if(!value)throw new Exception("Offscreen behind fixture: "+message);}
 // Entries not overridden take their real defaults; this fixture formerly left them null, so pin the ones the CPU paths read through a null fallback.
-var settings=KitSettings(assembly,("KeepShadows",true),("StableQueries",1),("CoverJitterCycle",false),("HideBudget",8),("MaxExternalStatusChecksPerFrame",2),("MaxAge",6),("StartupHideWarmupSeconds",0f),("StartupMaxNewHidesPerFrame",3),("OffscreenBehindHides",false),("OffscreenBehindHidesPerFrame",2),("DisableHiddenLodGroups",false),("DecalVisibleSharePercent",0f),("PreservedShadowMinDiameter",0f));
+var settings=KitSettings(assembly,("PreservedShadowRadius",1e9f),("StableQueries",1),("CoverJitterCycle",false),("HideBudget",8),("MaxExternalStatusChecksPerFrame",2),("MaxAge",6),("StartupHideWarmupSeconds",0f),("StartupMaxNewHidesPerFrame",3),("OffscreenBehindHides",false),("OffscreenBehindHidesPerFrame",2),("DisableHiddenLodGroups",false),("DecalVisibleSharePercent",0f),("PreservedShadowMinDiameter",0f));
 var host=KitHost(assembly,null,0);var engine=KitEngine(assembly,4,settings,host,null);
 var behindSetting=KitGet(settings,"OffscreenBehindHides");var perFrame=KitGet(settings,"OffscreenBehindHidesPerFrame");
 // The kit initializes the full registry; restore the minimal state this fixture always ran with.
@@ -106,7 +106,7 @@ try
 
     // PC uncertain-detail followers: a DRAWN follower (PC desired visible) is taken over with a single owner; hidden followers and
     // startup-retained details stay with the gate. Lane 0 = armed drawn follower, 1 = armed follower hidden by PC, 2 = startup-retained, 3 = plain.
-    KitSet(KitGet(settings,"KeepShadows"),"_typedValue",false);KitSet(behindSetting,"_typedValue",true);KitSet(perFrame,"_typedValue",8);
+    KitSet(KitGet(settings,"PreservedShadowRadius"),"_typedValue",0f);KitSet(behindSetting,"_typedValue",true);KitSet(perFrame,"_typedValue",8);
     var gateType=assembly.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate",true);
     var retainedOwnerType=assembly.GetType("FuckThisCulling.PerfectCulling.PcRetainedDetails",true);
     var retainedType=retainedOwnerType.GetNestedType("RetainedDetail",BindingFlags.NonPublic);

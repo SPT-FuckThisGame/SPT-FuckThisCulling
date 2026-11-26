@@ -63,6 +63,7 @@ internal sealed class ResultConsumer
     /// <param name="shadows">The shadow policy a follower transition consults.</param>
     /// <param name="pcFollow">The uncertain-follow lanes.</param>
     /// <param name="suppression">The one writer of renderer flags for Hi-Z hides.</param>
+    /// <param name="shadowSweep">The preserved-shadow sweep the end-of-pump sequence steps.</param>
     /// <param name="behind">The off-screen behind hides.</param>
     /// <param name="scheduler">The hide scheduler.</param>
     /// <param name="confirmation">The admission policy.</param>
@@ -70,7 +71,7 @@ internal sealed class ResultConsumer
     /// <param name="restoreAll">The engine's full restore.</param>
     internal ResultConsumer(PluginSettings settings, PcGeometryGate gate, RendererRegistry registry, QueryBoxes boxes, CandidateTable candidates,
         HideQueue hideQueue, SuppressionLedger ledger, AuditLanes auditLanes, TinyHoleStability tinyHoleStability, DisabledLodController disabledLods,
-        GateHoldTracker gateHoldTracker, ShadowProxyController shadows, PcFollowLanes pcFollow, RendererSuppression suppression, BehindHides behind,
+        GateHoldTracker gateHoldTracker, ShadowProxyController shadows, PcFollowLanes pcFollow, RendererSuppression suppression, PreservedShadowSweep shadowSweep, BehindHides behind,
         HideScheduler scheduler, ConfirmationPolicy confirmation, SlotLifecycle lifecycle, Action restoreAll)
     {
         _settings = settings;
@@ -83,7 +84,7 @@ internal sealed class ResultConsumer
         _follow = new BehindFollowLanes(gate, registry, boxes, ledger, hideQueue, lifecycle, suppression, pcFollow, shadows, behind);
         _decoder = new PacketDecoder(registry, boxes, ledger, pcFollow, behind, suppression, lifecycle, _follow, _stats);
         _lanes = new LaneClassifier(registry, boxes, candidates, hideQueue, ledger, auditLanes, pcFollow, suppression, behind, scheduler, confirmation, _follow, _stats);
-        _pump = new SuppressionPump(registry, scheduler, confirmation, behind, lifecycle, disabledLods, gateHoldTracker, _follow, _stats, restoreAll);
+        _pump = new SuppressionPump(registry, scheduler, confirmation, behind, lifecycle, disabledLods, gateHoldTracker, _follow, shadowSweep, _stats, restoreAll);
         _triggers = new RestoreTriggers(settings, registry, ledger, suppression, confirmation, _follow, _stats);
     }
 

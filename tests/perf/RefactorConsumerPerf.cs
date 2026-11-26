@@ -28,7 +28,7 @@ var baselineAssembly=Assembly.Load(baselineBytes);var currentAssembly=Assembly.L
 if(!identical&&ReferenceEquals(baselineAssembly,currentAssembly))throw new Exception("Refactor consumer perf: assembly isolation");
 
 // Both worlds read the same settings: real defaults plus these pins (the ones ConsumeData and the registry read).
-var overrides=new (string name,object value)[]{("KeepShadows",true),("StableQueries",18),("CoverJitterCycle",false),("HideBudget",256),("MaxExternalStatusChecksPerFrame",0),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f)};
+var overrides=new (string name,object value)[]{("PreservedShadowRadius",1e9f),("StableQueries",18),("CoverJitterCycle",false),("HideBudget",256),("MaxExternalStatusChecksPerFrame",0),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f)};
 
 // Allocation-free field writers: the timed loop must not allocate (KitSet boxes and reflects on every call).
 Action<int> IntSetter(object owner,string field)

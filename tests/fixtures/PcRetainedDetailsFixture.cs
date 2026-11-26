@@ -103,10 +103,10 @@ void Retain(object gate)
     foreach(var renderer in hidden)Call(gate,"Retained.RetainDetail",renderer);
     hidden.Clear();Call(gate,"Retained.PrepareRetainedSources");
 }
-// Kit engine over a hand-built single registry slot. Pinned to what this fixture's hand-built host carried: mode A, KeepShadows off, hidden-LOD disabling off.
+// Kit engine over a hand-built single registry slot. Pinned to what this fixture's hand-built host carried: mode A, PreservedShadowRadius 0, hidden-LOD disabling off.
 object Engine(object gate,MeshRenderer renderer,bool valid,bool candidate)
 {
-    var settings=KitSettings(assembly,("KeepShadows",false),("PreservedShadowMinDiameter",0f),("DisableHiddenLodGroups",false));
+    var settings=KitSettings(assembly,("PreservedShadowRadius",0f),("PreservedShadowMinDiameter",0f),("DisableHiddenLodGroups",false));
     var engine=KitEngine(assembly,1,settings,KitHost(assembly,null,0),gate);engines.Add(engine);
     KitInjectEntry(engine,renderer,0);SetValid(engine,valid);KitCall(KitRegistry(engine),"SetStartupCandidate",0,candidate);return engine;
 }

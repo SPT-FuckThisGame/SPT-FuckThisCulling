@@ -9,8 +9,8 @@ namespace FuckThisCulling.PerfectCulling;
 
 /// <summary>
 /// Returns Perfect Culling to the exact native state the gate's snapshot captured. The order is an invariant and must not change: native light
-/// eligibility, then the renderer baselines, then the bake groups, then (always, in the finally block) the LODGroups, the global freezes, the static
-/// writers and last the camera writers. Every failure is counted and never stops the remaining restore steps.
+/// eligibility, then analytic-source eligibility, then the renderer baselines, then the bake groups, then (always, in the finally block) the
+/// LODGroups, the global freezes, the static writers and last the camera writers. Every failure is counted and never stops the remaining restore steps.
 /// </summary>
 internal sealed class PcRestore
 {
@@ -35,6 +35,7 @@ internal sealed class PcRestore
         int destroyedRenderers = 0;
         int destroyedWriters = 0;
         int destroyedLights = 0;
+        int destroyedAnalytics = 0;
         int failures = 0;
         int mismatches = 0;
         bool liveGrid = PcWriterSuppression.IsInstalledBy(_gate);
@@ -75,6 +76,25 @@ internal sealed class PcRestore
                     PcNativeDrain.SettleLightAutocull(pair.Key, pair.Value);
                     if (pair.Key.IsAutocullVisible != pair.Value)
                         mismatches++;
+                }
+                catch (Exception)
+                {
+                    failures++;
+                }
+            }
+            // Analytic sources are plain fields; restore them with the lights, before PC's Toggle writers resume.
+            foreach (var pair in saved.AnalyticAutocull)
+            {
+                if (pair.Key == null)
+                {
+                    destroyedAnalytics++;
+                    continue;
+                }
+                try
+                {
+                    if (!_gate.Analytics.NeedsAnalyticRestore(pair.Key))
+                        continue;
+                    pair.Key.IsAutocullVisible = pair.Value;
                 }
                 catch (Exception)
                 {
@@ -185,7 +205,9 @@ internal sealed class PcRestore
             _gate.ClearSnapshot();
             _gate.Retained.ClearRetainedDetails();
             _gate.Lights.ClearLightEligibility();
+            _gate.Analytics.ClearAnalyticEligibility();
             _gate.SetStatus($"PC restored: flags={saved.Renderers.Count}, lights={saved.LightAutocull.Count}, destroyedLights={destroyedLights}, " +
+                $"analytics={saved.AnalyticAutocull.Count}, destroyedAnalytics={destroyedAnalytics}, " +
                 $"destroyedRenderers={destroyedRenderers}, destroyedWriters={destroyedWriters}, mismatches={mismatches}, failures={failures}; " +
                 "global gates released, cameras restored last" + _gate.LodGroups.LodGroupStatus);
         }

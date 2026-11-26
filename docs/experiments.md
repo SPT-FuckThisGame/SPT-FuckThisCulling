@@ -22,7 +22,7 @@ Feature description: [architecture, Off-screen behind hides](architecture.md#off
 
 Status: the default is on in 0.4.0. The user's preliminary in-game check on 2026-11-02 is visual only and reported no visible problems. No performance measurement, shadow, optic or other-map acceptance exists.
 
-Known limits from the design: no occlusion proof, so fast flicks can pop in; hidden shadow casters behind the camera lose shadows unless `PreserveShadows` or the small-caster policy applies.
+Known limits from the design: no occlusion proof, so fast flicks can pop in; hidden shadow casters behind the camera lose shadows unless the preserved-shadow radius (`PreservedShadowRadiusMetres`) or the small-caster policy applies.
 
 ## Actor mask hidden-only hold (`[Near occluders] IgnoreActors`, default on)
 

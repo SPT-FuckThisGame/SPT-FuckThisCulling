@@ -7,7 +7,7 @@ Assembly.LoadFrom("@@SPT@@/BepInEx/core/BepInEx.dll");Assembly.LoadFrom("@@SPT@@
 var a=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.dll"));
 int checks=0;void Check(bool okay,string why){checks++;if(!okay)throw new Exception("Coverage geometry fixture: "+why);}
 // Entries not overridden take their real defaults; this fixture formerly left them null, so pin the ones the CPU paths read through a null fallback.
-var settings=KitSettings(a,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("KeepShadows",false),("CoverJitterCycle",false),("StableQueries",3),("BoundsScale",1.05f),("BoundsPadding",.75f),("HideBudget",0),("MaxExternalStatusChecksPerFrame",0),("StartupHideWarmupSeconds",0f),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f),("PreservedShadowMinDiameter",0f));
+var settings=KitSettings(a,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("PreservedShadowRadius",0f),("CoverJitterCycle",false),("StableQueries",3),("BoundsScale",1.05f),("BoundsPadding",.75f),("HideBudget",0),("MaxExternalStatusChecksPerFrame",0),("StartupHideWarmupSeconds",0f),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f),("PreservedShadowMinDiameter",0f));
 var modPaths=a.GetType("FuckThisCulling.ModPaths",true);KitSet(modPaths,"_pluginDir","@@OUT@@/coverage-trace-fixture");
 const int n=1024;var engine=KitEngine(a,n,settings,KitHost(a,null,"D"),null);
 var hideBudget=KitGet(KitSettingsOf(engine),"HideBudget");

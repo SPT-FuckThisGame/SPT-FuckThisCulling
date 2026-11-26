@@ -112,8 +112,9 @@ internal sealed class BehindFollowLanes
         // Promotion/retirement/proxy changes since the lane was configured end eligibility immediately.
         if (!_pcFollow.IsEligible(index))
             return;
-        // PreserveShadows keeps hidden casters' shadows; the follower's enabled=false would drop them.
-        if (_shadows.PreserveEntryShadows(index) && r.shadowCastingMode != ShadowCastingMode.Off)
+        // A casting detail inside the preserved-shadow radius is not followed: the follower's enabled=false would drop its shadow. The decision is made once
+        // here; a followed detail the player later approaches stays shadowless until its lane state changes (the sweep walks owned entries only).
+        if (ShadowProxyController.CastsShadow(r.shadowCastingMode) && _shadows.InRadius(index, false))
             return;
         _pcFollow.Follow(index, r);
     }

@@ -21,7 +21,7 @@ long Stat(object engine,string name)=>KitStat(KitOwner(engine,name),name);
 object Engine()
 {
     // Entries not overridden take their real defaults; this fixture formerly left them null, so pin the ones the consume/registry paths read to the former fallbacks.
-    var settings=KitSettings(assembly,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("KeepShadows",false),("CoverJitterCycle",false),("StableQueries",2),("BoundsScale",1.05f),("BoundsPadding",.75f),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("MaxAge",6),("MotionDistance",1f),("MotionAngle",10f),("DepthBias",.001f),("StaticBoundsPadding",-1f),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("PreservedShadowMinDiameter",0f));
+    var settings=KitSettings(assembly,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("PreservedShadowRadius",0f),("CoverJitterCycle",false),("StableQueries",2),("BoundsScale",1.05f),("BoundsPadding",.75f),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("MaxAge",6),("MotionDistance",1f),("MotionAngle",10f),("DepthBias",.001f),("StaticBoundsPadding",-1f),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("PreservedShadowMinDiameter",0f));
     var engine=KitEngine(assembly,capacity,settings,KitHost(assembly,null,"D"),null);engines.Add(engine);
     // The kit sets the mask to -1, leaves the camera unset and binds the PC detail hooks; this fixture always ran with the camera mask, the sizes and no hooks.
     KitUnbindGateObserver(engine);KitSet(engine,"_camera",camera);KitSet(KitPipeline(engine),"_mask",camera.cullingMask);KitSet(KitPipeline(engine),"_width",camera.pixelWidth);KitSet(KitPipeline(engine),"_height",camera.pixelHeight);

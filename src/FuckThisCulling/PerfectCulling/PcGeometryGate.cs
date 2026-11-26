@@ -122,6 +122,9 @@ internal sealed class PcGeometryGate
     /// <summary>The native light eligibility owner.</summary>
     internal PcLightEligibility Lights { get; }
 
+    /// <summary>The analytic fill-light (<c>AnalyticSource</c>) eligibility owner.</summary>
+    internal PcAnalyticEligibility Analytics { get; }
+
     /// <summary>The PC static LOD-group cell ownership captured at handoff.</summary>
     internal PcLodGroupOwnership LodGroups { get; }
 
@@ -137,6 +140,7 @@ internal sealed class PcGeometryGate
     {
         Retained = new PcRetainedDetails(this);
         Lights = new PcLightEligibility(this);
+        Analytics = new PcAnalyticEligibility(this);
         LodGroups = new PcLodGroupOwnership();
         Seed = new PcDesiredSeed(this);
         _collector = new PcTopologyCollector(Owned, Proxies, ShadowGroups, ShadowLods, _details, _externalEnabledWriters, _preparedGroups, _preparedLights);
@@ -203,7 +207,7 @@ internal sealed class PcGeometryGate
     internal bool IsOff => _snapshot != null;
     private string _status = "PC geometry gate not discovered";
     /// <summary>The gate's status line: its own text followed by the retained-detail and light fragments.</summary>
-    internal string Status => _status + Retained.RetainedStatus + Lights.LightStatus;
+    internal string Status => _status + Retained.RetainedStatus + Lights.LightStatus + Analytics.AnalyticStatus;
 
     /// <summary>Replaces the gate's own status text.</summary>
     /// <param name="status">The new text.</param>
@@ -497,6 +501,7 @@ internal sealed class PcGeometryGate
         private readonly Dictionary<PerfectCullingBakeGroup, bool> _groups;
         private readonly Dictionary<CullingObject, bool> _lightAutocull;
         private readonly HashSet<CullingObject> _writtenLights;
+        private readonly Dictionary<AnalyticSource, bool> _analyticAutocull = [];
         private bool _workerDisabled;
         private bool _switchersAllowed;
 
@@ -537,6 +542,9 @@ internal sealed class PcGeometryGate
 
         /// <summary>The lights whose native workers or eligibility the gate wrote or drained; a relinquished light is removed.</summary>
         internal PcViews.SetView<CullingObject> WrittenLights => new(_writtenLights);
+
+        /// <summary>The captured <c>IsAutocullVisible</c> of every bake-group analytic source.</summary>
+        internal PcViews.MapView<AnalyticSource, bool> AnalyticAutocull => new(_analyticAutocull);
 
         /// <summary>Captures PC's two global switches.</summary>
         /// <param name="workerDisabled">The current <c>disableWorkThread</c>.</param>
@@ -599,6 +607,14 @@ internal sealed class PcGeometryGate
         /// <param name="light">The light.</param>
         /// <returns>True when the light had been marked.</returns>
         internal bool RelinquishLight(CullingObject light) => _writtenLights.Remove(light);
+
+        /// <summary>Captures an analytic source's <c>IsAutocullVisible</c> unless it is already captured.</summary>
+        /// <param name="source">The source.</param>
+        internal void CaptureAnalytic(AnalyticSource source)
+        {
+            if (!_analyticAutocull.ContainsKey(source))
+                _analyticAutocull.Add(source, source.IsAutocullVisible);
+        }
 
         /// <summary>Presizes the renderer map for the expected handoff population.</summary>
         /// <param name="capacity">The expected renderer count.</param>
@@ -891,6 +907,7 @@ internal sealed class PcGeometryGate
         _snapshot = saved;
         Retained.ResetRetainedBoundary();
         Lights.ResetLightEligibility();
+        Analytics.ResetAnalyticEligibility();
         _handoffOutcomes.Clear();
         _handoffOutcomes.EnsureCapacity(_details.Count);
         _activeGate = this;

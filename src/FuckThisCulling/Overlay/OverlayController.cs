@@ -104,7 +104,7 @@ internal sealed class OverlayController
                 _history,
                 now,
                 mode,
-                detector + (engine != null ? _settings.KeepShadows.Value ? " · Shadows kept" : " · Shadows suppressed" : ""),
+                detector + (engine != null ? _settings.PreservedShadowRadius.Value > 0f ? " · Shadows kept " + _settings.PreservedShadowRadius.Value.ToString("0") + " m" : " · Shadows suppressed" : ""),
                 warning,
                 frozen);
             if (metrics != null)

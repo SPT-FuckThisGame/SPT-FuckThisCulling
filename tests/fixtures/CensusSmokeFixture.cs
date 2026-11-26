@@ -109,7 +109,7 @@ try
     useRoot.Invoke(null,new object[]{"@@OUT@@/census"});
     // The census policy builder also reads the native jitter span and RequiredConfirmation.
     // Entries not overridden take their real defaults; this fixture formerly left them null, so pin the ones whose absent-value fallback differs from the shipped default.
-    var settings=KitSettings(assembly,("StableQueries",8),("CoverJitterCycle",false),("IncludePanes",true),("CullLoot",true),("CullMovables",true),("CullWindows",true),("KeepShadows",true),("PreservedShadowMinDiameter",2f),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f));
+    var settings=KitSettings(assembly,("StableQueries",8),("CoverJitterCycle",false),("IncludePanes",true),("CullLoot",true),("CullMovables",true),("CullWindows",true),("PreservedShadowRadius",1e9f),("PreservedShadowMinDiameter",2f),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f));
     var host=KitHost(assembly,null,"D");var engine=KitEngine(assembly,8,settings,host,null);var gate=KitGate(engine);
     // The kit initializes the delta cache; this fixture ran without one, so the census reports tiny_hole_held as unavailable. RendererSuppression mirrors ownership into the cache it is attached to.
     KitSetDeltaCache(engine,null);

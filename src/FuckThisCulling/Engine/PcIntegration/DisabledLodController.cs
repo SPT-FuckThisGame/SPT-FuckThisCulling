@@ -412,6 +412,28 @@ internal sealed class DisabledLodController
     }
 
     /// <summary>
+    /// An owned member's own shadow is about to draw (<paramref name="drawing"/> true: a <c>ShadowsOnly</c> member counts as drawing for the group predicate, so
+    /// the group is re-enabled and its dwell cancelled before the renderer is written), or has just stopped drawing (the member is fully hidden again and the group
+    /// may start its dwell). The member stays counted hidden by <see cref="OwnerChanged"/> throughout; only its native state changes.
+    /// </summary>
+    /// <param name="slot">The owned slot.</param>
+    /// <param name="drawing">Whether the member draws (its shadow) now.</param>
+    internal void MemberShadowChanged(int slot, bool drawing)
+    {
+        var state = _membership.Group(slot);
+        if (!_disableLods || state == null)
+            return;
+        if (drawing)
+        {
+            state.hiddenSince = -1f;
+            _switch.Release(state);
+            return;
+        }
+        if (!state.ineligible)
+            _switch.QueueGroup(state);
+    }
+
+    /// <summary>
     /// The slot is retired, rebound or reused: its group is released and invalidated and the link and resolution are dropped.
     /// </summary>
     /// <param name="slot">The slot.</param>

@@ -27,8 +27,8 @@ void SaveHidden(object gate,MeshRenderer r,bool enabled,bool forced)
 }
 object Engine(object gate,bool shadows)
 {
-    // Entries not overridden take their real defaults; this fixture formerly bound only KeepShadows, so keep hidden LOD groups off.
-    var settings=KitSettings(a,("KeepShadows",shadows),("DisableHiddenLodGroups",false));
+    // Entries not overridden take their real defaults; this fixture formerly bound only the shadow setting, so keep hidden LOD groups off.
+    var settings=KitSettings(a,("PreservedShadowRadius",shadows?1e9f:0f),("DisableHiddenLodGroups",false));
     var engine=KitEngine(a,3,settings,KitHost(a,null,0),gate);engines.Add(engine);
     // The kit initializes the full registry; restore the minimal state this fixture always ran with.
     KitSet(KitPipeline(engine),"_slots",null);KitSet(KitPipeline(engine),"_mask",0);KitSetGeneration(engine,0);KitSet(KitRegistry(engine),"_open",false);return engine;

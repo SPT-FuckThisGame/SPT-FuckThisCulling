@@ -12,7 +12,7 @@ GameObject Cube(string name){var go=GameObject.CreatePrimitive(PrimitiveType.Cub
 object Engine(int capacity)
 {
     // Entries not overridden take their real defaults; this fixture formerly left them null, so pin the ones the CPU paths read through a null fallback.
-    var settings=KitSettings(a,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("KeepShadows",false),("CoverJitterCycle",false),("StableQueries",1),("BoundsScale",1.05f),("BoundsPadding",.75f),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("StartupHideWarmupSeconds",0f),("StaticBoundsPadding",-1f),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f),("PreservedShadowMinDiameter",0f));
+    var settings=KitSettings(a,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("PreservedShadowRadius",0f),("CoverJitterCycle",false),("StableQueries",1),("BoundsScale",1.05f),("BoundsPadding",.75f),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("StartupHideWarmupSeconds",0f),("StaticBoundsPadding",-1f),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f),("PreservedShadowMinDiameter",0f));
     KitSet(modPaths,"_pluginDir","@@OUT@@/coverage-trace-fixture");
     return KitEngine(a,capacity,settings,KitHost(a,null,"D"),null);
 }
@@ -55,7 +55,7 @@ try
         var seededRenderers=new List<MeshRenderer>();var seededEntries=new List<int>();
         try
         {
-            KitSet(KitGet(resetCfg,"KeepShadows"),"_typedValue",keepShadows);KitSet(KitGet(resetCfg,"StableQueries"),"_typedValue",3);
+            KitSet(KitGet(resetCfg,"PreservedShadowRadius"),"_typedValue",keepShadows?1e9f:0f);KitSet(KitGet(resetCfg,"StableQueries"),"_typedValue",3);
             var resetPc=KitGet(resetEngine,"_pc");
             for(int index=0;index<seededCount;index++)
             {

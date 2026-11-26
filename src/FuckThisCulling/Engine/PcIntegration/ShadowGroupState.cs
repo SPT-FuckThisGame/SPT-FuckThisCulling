@@ -28,8 +28,8 @@ internal sealed class ShadowGroupState
     /// <summary>The number of linked details the engine does not own (still drawing).</summary>
     internal int visible;
 
-    /// <summary>The number of linked details whose size reaches the preserved-shadow threshold.</summary>
-    internal int preservedSizes;
+    /// <summary>The number of linked details the engine owns whose shadow is currently kept drawing (<c>ShadowsOnly</c> hide within the preserved-shadow radius).</summary>
+    internal int shadowKept;
 
     /// <summary>The shadow states the group keeps drawn.</summary>
     internal ShadowLodState[] shadows;

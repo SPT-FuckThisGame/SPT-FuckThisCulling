@@ -6,7 +6,7 @@ var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.
 var slotType=KitQuerySlotType(assembly);
 int checks=0;void Check(bool value,string message){checks++;if(!value)throw new Exception("Budget queue fixture: "+message);}
 // Entries not overridden take their real defaults; this fixture formerly left them null, so pin the ones the CPU paths read through a null fallback.
-var settings=KitSettings(assembly,("KeepShadows",true),("StableQueries",1),("CoverJitterCycle",false),("HideBudget",1),("MaxExternalStatusChecksPerFrame",2),("MaxAge",6),("StartupHideWarmupSeconds",0f),("StartupMaxNewHidesPerFrame",3),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f),("PreservedShadowMinDiameter",0f));
+var settings=KitSettings(assembly,("PreservedShadowRadius",1e9f),("StableQueries",1),("CoverJitterCycle",false),("HideBudget",1),("MaxExternalStatusChecksPerFrame",2),("MaxAge",6),("StartupHideWarmupSeconds",0f),("StartupMaxNewHidesPerFrame",3),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f),("PreservedShadowMinDiameter",0f));
 var engine=KitEngine(assembly,4,settings,KitHost(assembly,null,0),null);var cfg=KitSettingsOf(engine);
 var hideBudget=KitGet(cfg,"HideBudget");var startupWarmupSeconds=KitGet(cfg,"StartupHideWarmupSeconds");var startupHideBudget=KitGet(cfg,"StartupMaxNewHidesPerFrame");
 // The kit initializes the full registry; restore the minimal state this fixture always ran with.

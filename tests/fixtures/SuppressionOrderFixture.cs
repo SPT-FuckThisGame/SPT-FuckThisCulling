@@ -45,7 +45,7 @@ LODGroup GroupWithShadow(string name,out MeshRenderer[] members,out MeshRenderer
 // Same engine rig as DisabledLodCpuFixture (the kit initializes the DisabledLods fields), DisableHiddenLodGroups pinned on.
 object Engine(int capacity=64)
 {
-    var settings=KitSettings(assembly,("KeepShadows",false),("PreservedShadowMinDiameter",0f),("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("BoundsScale",1.05f),("BoundsPadding",.75f),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("DisableHiddenLodGroups",true));
+    var settings=KitSettings(assembly,("PreservedShadowRadius",0f),("PreservedShadowMinDiameter",0f),("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("BoundsScale",1.05f),("BoundsPadding",.75f),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("DisableHiddenLodGroups",true));
     var engine=KitEngine(assembly,capacity,settings,KitHost(assembly,null,"D"),null);engines.Add(engine);return engine;
 }
 int[] RegisterAll(object engine,MeshRenderer[] members)=>members.Select(renderer=>KitRegister(engine,renderer)).ToArray();
@@ -61,13 +61,13 @@ object LinkSiblingShadow(object engine,LODGroup group,MeshRenderer proxy,int[] i
     var shadows=Array.CreateInstance(shadowStateType,1);shadows.SetValue(shadowState,0);
     var shadowGroup=Activator.CreateInstance(shadowGroupType,true);
     KitSet(shadowGroup,"sibling",true);KitSet(shadowGroup,"parent",group.transform);KitSet(shadowGroup,"shadows",shadows);
-    KitSet(shadowGroup,"linked",indices.Length);KitSet(shadowGroup,"visible",indices.Length);KitSet(shadowGroup,"preservedSizes",indices.Length);
+    KitSet(shadowGroup,"linked",indices.Length);KitSet(shadowGroup,"visible",indices.Length);KitSet(shadowGroup,"shadowKept",0);
     ((System.Collections.IDictionary)KitGet(shadowsOf,"_siblingProxies")).Add(proxy,shadowState);
     ((System.Collections.IDictionary)KitGet(shadowsOf,"_siblingGroups")).Add(group.transform,shadowGroup);
     foreach(int index in indices)
     {
         var groups=(System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(shadowGroupType));
-        groups.Add(shadowGroup);((Array)KitGet(shadowsOf,"_slotGroups")).SetValue(groups,index);((bool[])KitGet(shadowsOf,"_slotPreserved"))[index]=true;
+        groups.Add(shadowGroup);((Array)KitGet(shadowsOf,"_slotGroups")).SetValue(groups,index);
         ((System.Collections.IDictionary)KitGet(shadowsOf,"_rendererGroups")).Add(KitRenderer(engine,index),groups);
     }
     KitCall(KitDisabledLods(engine),"IndexShadowState",shadowState);

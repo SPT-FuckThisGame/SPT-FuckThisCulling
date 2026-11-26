@@ -9,7 +9,7 @@ var objects=new List<GameObject>();var materials=new List<Material>();
 object Engine(int capacity)
 {
     // Entries not overridden take their real defaults; this fixture formerly left them null, so pin the ones the registry and box policy read.
-    var settings=KitSettings(assembly,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("KeepShadows",false),("CoverJitterCycle",false),("StableQueries",1),("BoundsScale",1f),("BoundsPadding",.1f),("StaticBoundsPadding",-1f),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f),("OrientedBounds",false),("DepthBiasMaxMetres",0f),("PreservedShadowMinDiameter",0f));
+    var settings=KitSettings(assembly,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("PreservedShadowRadius",0f),("CoverJitterCycle",false),("StableQueries",1),("BoundsScale",1f),("BoundsPadding",.1f),("StaticBoundsPadding",-1f),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f),("OrientedBounds",false),("DepthBiasMaxMetres",0f),("PreservedShadowMinDiameter",0f));
     var engine=KitEngine(assembly,capacity,settings,KitHost(assembly,null,"D"),null);
     Capture(engine,("BoxScale",1f),("BoxPadding",.1f),("StaticBoxPadding",-1f));return engine;
 }

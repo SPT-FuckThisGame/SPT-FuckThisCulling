@@ -43,7 +43,7 @@ LODGroup GroupWithShadow(string name,out MeshRenderer[] members,out MeshRenderer
 // the kit builds the engine through its production constructor and starts it outside the shadow-topology preparing phase.
 object Engine(bool enabled=true,int capacity=32,bool keep=false)
 {
-    var settings=KitSettings(assembly,("KeepShadows",keep),("PreservedShadowMinDiameter",0f),("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("BoundsScale",1.05f),("BoundsPadding",.75f),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("DisableHiddenLodGroups",enabled));
+    var settings=KitSettings(assembly,("PreservedShadowRadius",keep?1e9f:0f),("PreservedShadowMinDiameter",0f),("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("BoundsScale",1.05f),("BoundsPadding",.75f),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("DisableHiddenLodGroups",enabled));
     var engine=KitEngine(assembly,capacity,settings,KitHost(assembly,null,"D"),null);engines.Add(engine);return engine;
 }
 int[] RegisterAll(object engine,MeshRenderer[] members)=>members.Select(renderer=>KitRegister(engine,renderer)).ToArray();
@@ -63,13 +63,13 @@ object LinkSiblingShadow(object engine,LODGroup group,MeshRenderer proxy,int[] i
     var shadows=Array.CreateInstance(shadowStateType,1);shadows.SetValue(shadowState,0);
     var shadowGroup=Activator.CreateInstance(shadowGroupType,true);
     KitSet(shadowGroup,"sibling",true);KitSet(shadowGroup,"parent",group.transform);KitSet(shadowGroup,"shadows",shadows);
-    KitSet(shadowGroup,"linked",indices.Length);KitSet(shadowGroup,"visible",indices.Length);KitSet(shadowGroup,"preservedSizes",indices.Length);
+    KitSet(shadowGroup,"linked",indices.Length);KitSet(shadowGroup,"visible",indices.Length);KitSet(shadowGroup,"shadowKept",0);
     ((System.Collections.IDictionary)KitGet(shadowsOf,"_siblingProxies")).Add(proxy,shadowState);
     ((System.Collections.IDictionary)KitGet(shadowsOf,"_siblingGroups")).Add(group.transform,shadowGroup);
     foreach(int index in indices)
     {
         var groups=(System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(shadowGroupType));
-        groups.Add(shadowGroup);((Array)KitGet(shadowsOf,"_slotGroups")).SetValue(groups,index);((bool[])KitGet(shadowsOf,"_slotPreserved"))[index]=true;
+        groups.Add(shadowGroup);((Array)KitGet(shadowsOf,"_slotGroups")).SetValue(groups,index);
         ((System.Collections.IDictionary)KitGet(shadowsOf,"_rendererGroups")).Add(KitRenderer(engine,index),groups);
     }
     KitCall(KitDisabledLods(engine),"IndexShadowState",shadowState);
@@ -222,10 +222,10 @@ try
         KitRestoreAll(engine);Check(group.enabled&&members.All(r=>r.enabled&&!r.forceRenderingOff),"RestoreAll restores enabled=false and forceRenderingOff members");
     }
     {
-        var engine=Engine(keep:true);var group=Group("shadows only member",out var members);var indices=RegisterAll(engine,members);var keep=KitGet(KitSettingsOf(engine),"KeepShadows");
+        var engine=Engine(keep:true);var group=Group("shadows only member",out var members);var indices=RegisterAll(engine,members);var keep=KitGet(KitSettingsOf(engine),"PreservedShadowRadius");
         KitHide(engine,indices[0]);
         Check(KitOwned(engine,indices[0])&&members[0].shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly&&members[0].enabled&&!members[0].forceRenderingOff,"Keep shadows hides a member as ShadowsOnly");
-        KitSet(keep,"_typedValue",false);KitHide(engine,indices[1]);KitHide(engine,indices[2]);var state=State(engine,group);
+        KitSet(keep,"_typedValue",0f);KitHide(engine,indices[1]);KitHide(engine,indices[2]);var state=State(engine,group);
         Check(Count(state,"hidden")==3&&Flag(state,"queued")&&members[1].forceRenderingOff&&members[2].forceRenderingOff,"every member is owned-hidden, one of them only ShadowsOnly");
         Pump(engine);
         Check(group.enabled&&!Flag(state,"disabled")&&Count(KitDisabledLods(engine),"DisabledGroupCount")==0&&KitStat(KitDisabledLods(engine),"Applies")==0&&Pending(engine)==0,"a ShadowsOnly-hidden member blocks disabling because it would cast shadows at every level");

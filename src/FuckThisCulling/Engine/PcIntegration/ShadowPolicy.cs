@@ -1,11 +1,18 @@
 namespace FuckThisCulling.Engine;
 
 /// <summary>
-/// The shadow-preservation setting as it was when <see cref="ShadowProxyController"/> last captured it. Immutable; changing the setting later has no effect
-/// until the next capture (the start of preparation, or the handoff refresh).
+/// The captured part of the shadow-preservation policy: the size floor as it was when <see cref="ShadowProxyController"/> last captured it. Immutable; changing
+/// the setting later has no effect until the next capture (the start of preparation, or the handoff refresh). The preserved-shadow radius is not captured: it is
+/// read live, and a change is applied by the preserved-shadow sweep.
 /// </summary>
 internal readonly struct ShadowPolicy
 {
+    /// <summary>
+    /// Extra metres an entry that keeps its shadow may drift beyond the radius before it is converted to a full hide. An entry that does not keep its shadow
+    /// starts keeping it at the radius itself, so a boundary crossing never flips every frame.
+    /// </summary>
+    internal const float HysteresisMetres = 5f;
+
     /// <summary>
     /// The smallest world diameter of a hidden detail whose shadow is preserved. Zero (also before any capture, and outside preparation and the D mode)
     /// preserves every size.

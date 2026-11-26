@@ -93,7 +93,7 @@ int token=0;
 // Kit engine over the isolated 8-lane registry. Pinned to what this fixture's hand-built host carried or left null (engine fallback): mode D, offscreen-behind hides, hidden-LOD disabling and decal share off, no preserved shadow size, no static bounds padding.
 object EngineFor(object gate,bool keepShadows)
 {
-    var settings=KitSettings(assembly,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("KeepShadows",keepShadows),("CoverJitterCycle",false),("StableQueries",1),("BoundsScale",1.05f),("BoundsPadding",.75f),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f),("PreservedShadowMinDiameter",0f),("StaticBoundsPadding",-1f));
+    var settings=KitSettings(assembly,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("PreservedShadowRadius",keepShadows?1e9f:0f),("CoverJitterCycle",false),("StableQueries",1),("BoundsScale",1.05f),("BoundsPadding",.75f),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f),("PreservedShadowMinDiameter",0f),("StaticBoundsPadding",-1f));
     var host=KitHost(assembly,null,"D");KitSet(modPaths,"_pluginDir","@@OUT@@/uncertain-follow-fixture");
     var engine=KitEngine(assembly,8,settings,host,gate);engines.Add(engine);return engine;
 }
@@ -298,12 +298,12 @@ try
         Flags(r,true,false,"an externally re-enabled detail is relinquished, not hidden again");Check(!Followed(gate).Contains(r),"external write ends follower ownership");
         Call(gate,"Restore");Flags(r,true,false,"relinquished detail is not overwritten on exit");
     }
-    // PreserveShadows keeps casters of hidden objects: enabled=false would drop them, so those entries are not followed.
+    // PreservedShadowRadius keeps casters of hidden objects: enabled=false would drop them, so those entries are not followed.
     {
         var rig=Build("preserve shadows",false,true);var gate=rig.Gate;var r=rig.Renderer;
-        Check(IsFollowLane(rig.Engine,0),"setup: follow lane exists even with PreserveShadows");
+        Check(IsFollowLane(rig.Engine,0),"setup: follow lane exists even with PreservedShadowRadius");
         Call(gate,"Retained.UpdateRetainedDetails",1d);Packet(rig,2);Call(gate,"Retained.UpdateRetainedDetails",2d);
-        Flags(r,true,false,"PreserveShadows entries stay drawn");Check(Followed(gate).Count==0&&History(gate).Count==0,"PreserveShadows entries create no follower provenance");
+        Flags(r,true,false,"PreservedShadowRadius entries stay drawn");Check(Followed(gate).Count==0&&History(gate).Count==0,"PreservedShadowRadius entries create no follower provenance");
         Call(gate,"Restore");
     }
     // Hard failure still stops everything, including followers.
@@ -382,7 +382,7 @@ try
         foreach(var r in lanes)Flags(r,true,false,"exit restores every baseline");
     }
     Check(EditorApplication.isPaused&&!EditorApplication.isPlaying,"Editor remains in paused Edit mode");
-    var result="PC_UNCERTAIN_FOLLOW_FIXTURE_PASS checks="+checks+"; delta-cache follow lanes (unowned uncertain/outside only, ownership and flag revisits, non-follow silence), uncertain + desired hidden hides with enabled=false, uncertain + desired visible stays drawn and reveals on later visible decisions, Hi-Z visible immediate reveal regardless of desired, outside lane follow, readiness loss immediate reveal then resume on completed matching decode (uncertain-while-not-ready fails open), per-renderer undecoded-group fail-open, occluded adoption of a follower hide without reveal-rehide and drawn-detail ordinary path, exact applied-hidden/visible baseline restore, lifecycle release permanence, external-write relinquishment, PreserveShadows exclusion, camera-loss stop, and more follow lanes than the per-consume registration limit (deferred lanes retried from the overflow queue until every desired-hidden lane is hidden, none dropped, visible-while-queued skipped). Synthetic packets and reflected production engine/gate operations; no native decode, scene step, jobs, GPU, in-game visuals or performance exercised.";
+    var result="PC_UNCERTAIN_FOLLOW_FIXTURE_PASS checks="+checks+"; delta-cache follow lanes (unowned uncertain/outside only, ownership and flag revisits, non-follow silence), uncertain + desired hidden hides with enabled=false, uncertain + desired visible stays drawn and reveals on later visible decisions, Hi-Z visible immediate reveal regardless of desired, outside lane follow, readiness loss immediate reveal then resume on completed matching decode (uncertain-while-not-ready fails open), per-renderer undecoded-group fail-open, occluded adoption of a follower hide without reveal-rehide and drawn-detail ordinary path, exact applied-hidden/visible baseline restore, lifecycle release permanence, external-write relinquishment, PreservedShadowRadius exclusion, camera-loss stop, and more follow lanes than the per-consume registration limit (deferred lanes retried from the overflow queue until every desired-hidden lane is hidden, none dropped, visible-while-queued skipped). Synthetic packets and reflected production engine/gate operations; no native decode, scene step, jobs, GPU, in-game visuals or performance exercised.";
     System.IO.File.WriteAllText("@@OUT@@/pc-uncertain-follow-fixture.txt",result);return result;
 }
 finally

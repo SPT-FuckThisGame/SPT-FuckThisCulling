@@ -56,6 +56,7 @@ internal sealed class PcHandoff
         while (snapshotWork.MoveNext())
         { }
         _gate.Lights.PrepareLightEligibility(components, layout, saved);
+        _gate.Analytics.PrepareAnalyticEligibility(components, layout, saved);
         DrainAndValidateLights(saved);
         ReconcileGeometry(saved, keepVisibility);
     }

@@ -7,9 +7,9 @@ var assembly=Assembly.Load(System.IO.File.ReadAllBytes("@@BIN@@/FuckThisCulling.
 int assertions=0;
 void Check(bool okay,string what){assertions++;if(!okay)throw new Exception("Ownership fixture: "+what);}
 // Entries not overridden take their real defaults; this fixture formerly bound only these four (the engine falls back to constants for the rest), so pin them and keep hidden LOD groups off.
-var settings=KitSettings(assembly,("KeepShadows",true),("MotionDistance",1.5f),("MotionAngle",8f),("MaxAge",6),("DisableHiddenLodGroups",false));
+var settings=KitSettings(assembly,("PreservedShadowRadius",1e9f),("MotionDistance",1.5f),("MotionAngle",8f),("MaxAge",6),("DisableHiddenLodGroups",false));
 var host=KitHost(assembly,null,0);var engine=KitEngine(assembly,3,settings,host,null);
-var keep=KitGet(settings,"KeepShadows");
+var keep=KitGet(settings,"PreservedShadowRadius");
 // The gate is captured at construction by the engine and its components; KitUseGate swaps every holder (engine, disabled-LOD controller, shadow policy, follow lanes, gate-hold tracker, behind, suppression).
 // The kit initializes the full registry; restore the minimal state this fixture always ran with.
 KitUseGate(engine,null);KitSet(KitPipeline(engine),"_slots",null);KitSet(KitPipeline(engine),"_mask",0);KitSetGeneration(engine,0);KitSet(engine,"_core.Registry._open",false);
@@ -37,15 +37,15 @@ try
     long writes=Stat("StateWrites");KitHide(engine,0);Check(Stat("StateWrites")==writes,"duplicate hide does not write again");
     int shadowOnlyPixels=Pixels();Check(shadowOnlyPixels==0,"ShadowsOnly removes camera colour output");
     KitRestoreAll(engine);Check(renderer.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.On&&!renderer.forceRenderingOff,"shadow mode restored");Check(Pixels()==visiblePixels,"colour output restored exactly");
-    KitSet(keep,"_typedValue",false);KitHide(engine,0);Check(renderer.forceRenderingOff&&renderer.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.On,"explicit shadow suppression policy");Check(Pixels()==0,"forceRenderingOff removes colour output");KitRestoreAll(engine);Check(!renderer.forceRenderingOff,"force flag restored");
-    KitSet(keep,"_typedValue",true);KitHide(engine,0);renderer.enabled=false;KitRestoreAll(engine);Check(!renderer.enabled,"external disable preserved during restore");renderer.enabled=true;
+    KitSet(keep,"_typedValue",0f);KitHide(engine,0);Check(renderer.forceRenderingOff&&renderer.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.On,"explicit shadow suppression policy");Check(Pixels()==0,"forceRenderingOff removes colour output");KitRestoreAll(engine);Check(!renderer.forceRenderingOff,"force flag restored");
+    KitSet(keep,"_typedValue",1e9f);KitHide(engine,0);renderer.enabled=false;KitRestoreAll(engine);Check(!renderer.enabled,"external disable preserved during restore");renderer.enabled=true;
     KitHide(engine,0);renderer.forceRenderingOff=true;KitRestoreAll(engine);Check(renderer.forceRenderingOff,"external force flag preserved during ShadowsOnly ownership");renderer.forceRenderingOff=false;
     Check(KitOwnedCount(engine)==0&&KitSuppressed(engine)[1]==0,"ownership empty after restoration");
     // PC details FTC hides use PC's own enabled=false (off Unity's culling scene) unless ShadowsOnly preservation or another known enabled writer applies.
     var gateType=assembly.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate",true);var gate=Activator.CreateInstance(gateType,true);
     var gateDetails=(HashSet<Renderer>)KitGet(gate,"_details");var gateExternal=(HashSet<Renderer>)KitGet(gate,"_externalEnabledWriters");
     var shadowOn=UnityEngine.Rendering.ShadowCastingMode.On;
-    KitUseGate(engine,gate);KitSet(keep,"_typedValue",false);renderer.enabled=true;renderer.forceRenderingOff=false;renderer.shadowCastingMode=shadowOn;
+    KitUseGate(engine,gate);KitSet(keep,"_typedValue",0f);renderer.enabled=true;renderer.forceRenderingOff=false;renderer.shadowCastingMode=shadowOn;
     Check(!(bool)KitCall(gate,"CanDisable",renderer)&&!(bool)KitCall(gate,"CanDisable",(Renderer)null),"CanDisable rejects renderers outside PC details and null");
     gateDetails.Add(renderer);SetPc(true);Check((bool)KitCall(gate,"CanDisable",renderer),"CanDisable accepts a PC detail without external enabled writers");
     long pcWrites=Stat("StateWrites");KitHide(engine,0);
@@ -62,7 +62,7 @@ try
     gateDetails.Remove(renderer);Check(!(bool)KitCall(gate,"CanDisable",renderer),"CanDisable rejects renderer removed from PC details");
     KitHide(engine,0);Check(renderer.enabled&&renderer.forceRenderingOff&&!DisabledHide(),"PC-flagged entry outside gate details keeps forceRenderingOff");KitRestoreAll(engine);
     SetPc(false);KitHide(engine,0);Check(renderer.enabled&&renderer.forceRenderingOff&&!DisabledHide(),"non-PC renderer keeps forceRenderingOff");KitRestoreAll(engine);Check(renderer.enabled&&!renderer.forceRenderingOff,"non-PC force-off restores");
-    gateDetails.Add(renderer);SetPc(true);KitSet(keep,"_typedValue",true);renderer.shadowCastingMode=shadowOn;
+    gateDetails.Add(renderer);SetPc(true);KitSet(keep,"_typedValue",1e9f);renderer.shadowCastingMode=shadowOn;
     KitHide(engine,0);Check(KitOwned(engine,0)&&renderer.enabled&&!renderer.forceRenderingOff&&!DisabledHide()&&renderer.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly,"shadow-preserving PC detail uses ShadowsOnly, not enabled=false");
     KitRestoreAll(engine);Check(renderer.enabled&&!renderer.forceRenderingOff&&renderer.shadowCastingMode==shadowOn,"ShadowsOnly PC detail restores");
     gateDetails.Clear();SetPc(false);KitUseGate(engine,null);

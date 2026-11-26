@@ -1,5 +1,6 @@
 using System;
 using FuckThisCulling.PerfectCulling;
+using UnityEngine;
 
 namespace FuckThisCulling.Engine;
 
@@ -41,6 +42,8 @@ internal sealed class EngineCore
     internal GateHoldTracker GateHoldTracker { get; }
     /// <summary>The hide and restore transitions and the startup claims: the only engine writer of renderer flags for Hi-Z hides. Holds the ledger's only writer.</summary>
     internal RendererSuppression Suppression { get; }
+    /// <summary>The preserved-shadow sweep: converts owned hides between fully hidden and <c>ShadowsOnly</c> as the camera crosses the preserved-shadow radius. Writes renderers only through <see cref="Suppression"/>.</summary>
+    internal PreservedShadowSweep ShadowSweep { get; }
     /// <summary>The off-screen behind hides: the bucket queues, the lane flags, the dispatch cone and the counters. Reads the ledger; never writes a renderer.</summary>
     internal BehindHides Behind { get; }
     /// <summary>The hide queue's scheduler: the per-frame hide budgets, the pending-hide pump steps and the external-disable retry pass. Writes renderers only through <see cref="Suppression"/>.</summary>
@@ -65,9 +68,10 @@ internal sealed class EngineCore
     /// <param name="settings">The plugin settings the query boxes read.</param>
     /// <param name="gate">The Perfect Culling gate; the disabled-LOD controller, the follow lanes and the suppression read its queries. May be null where no gate exists.</param>
     /// <param name="disableLods">The captured <c>DisableHiddenLodGroups</c> setting; fixed for the lifetime of the controller.</param>
+    /// <param name="gameplayCamera">Resolves the gameplay camera the preserved-shadow radius is measured from; may return null.</param>
     /// <param name="restoreAll">The engine's full restore, handed to <see cref="Consumer"/>; it spans the freeze and the packet generation, which the engine root owns.</param>
     /// <param name="seams">The engine-root state and operations the slot lifecycle reads (the preparation flag, the camera mask, the subtree walk).</param>
-    internal EngineCore(PluginSettings settings, PcGeometryGate gate, bool disableLods, Action restoreAll, SlotLifecycle.EngineSeams seams)
+    internal EngineCore(PluginSettings settings, PcGeometryGate gate, bool disableLods, Func<Camera> gameplayCamera, Action restoreAll, SlotLifecycle.EngineSeams seams)
     {
         Registry = new RendererRegistry();
         Boxes = new QueryBoxes(settings);
@@ -79,9 +83,10 @@ internal sealed class EngineCore
         HeldMask = new HeldMask(Ledger, Candidates, GateHolds);
         AuditLanes = new AuditLanes(Registry, Boxes, Ledger, Candidates, HideQueue);
         DisabledLods = new DisabledLodController(Registry, Ledger, GateHolds, gate, disableLods);
-        Shadows = new ShadowProxyController(settings, Registry, Ledger, DisabledLods, gate);
+        Shadows = new ShadowProxyController(settings, Registry, Ledger, DisabledLods, gate, gameplayCamera);
         GateHoldTracker = new GateHoldTracker(GateHolds, gateHoldWriter, Ledger, Registry, HeldMask, DisabledLods, gate);
         Suppression = new RendererSuppression(settings, gate, Registry, Boxes, Candidates, HideQueue, Ledger, ledgerWriter, HeldMask, AuditLanes, DisabledLods, Shadows, GateHoldTracker);
+        ShadowSweep = new PreservedShadowSweep(Ledger, Shadows, Suppression);
         Scheduler = new HideScheduler(settings, Registry, Boxes, Candidates, HideQueue, Ledger, AuditLanes, Suppression, Guards);
         TinyHoleStability = new TinyHoleStability(Boxes, settings);
         PcFollow = new PcFollowLanes(gate, Registry, PcFollowLanes.DefaultPerConsume);
@@ -91,7 +96,7 @@ internal sealed class EngineCore
             Behind, Scheduler, Confirmation, Guards, seams);
         Audit = new CoverageAudit(settings, Registry, Boxes, Candidates, HideQueue, Ledger, AuditLanes, Lifecycle);
         Consumer = new ResultConsumer(settings, gate, Registry, Boxes, Candidates, HideQueue, Ledger, AuditLanes, TinyHoleStability, DisabledLods, GateHoldTracker, Shadows,
-            PcFollow, Suppression, Behind, Scheduler, Confirmation, Lifecycle, restoreAll);
+            PcFollow, Suppression, ShadowSweep, Behind, Scheduler, Confirmation, Lifecycle, restoreAll);
     }
 
     /// <summary>

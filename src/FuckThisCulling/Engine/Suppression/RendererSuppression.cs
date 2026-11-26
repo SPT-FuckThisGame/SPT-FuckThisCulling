@@ -51,7 +51,7 @@ internal sealed class RendererSuppression
     private static RuntimeMetrics Metrics => RuntimeMeasurement.Active;
 
     /// <summary>Creates the component. It owns no per-slot state: every flag and baseline lives in <paramref name="ledger"/>.</summary>
-    /// <param name="settings">The plugin settings; <c>KeepShadows</c> is read live by the startup claim.</param>
+    /// <param name="settings">The plugin settings; the preserved-shadow radius is read live by the startup claim.</param>
     /// <param name="gate">The Perfect Culling gate whose <c>CanDisable</c> picks the hide flavour and whose claims seed the startup hides; null where no gate exists.</param>
     /// <param name="registry">The slot registry the renderers are resolved through.</param>
     /// <param name="boxes">The query boxes; a startup claim needs the slot's box valid.</param>
@@ -62,7 +62,7 @@ internal sealed class RendererSuppression
     /// <param name="heldMask">The held/hidden GPU mirror synced after every ownership change.</param>
     /// <param name="auditLanes">The audit lanes synced after every ownership change.</param>
     /// <param name="lods">The disabled-LOD controller told about every ownership change before it can matter to a renderer write.</param>
-    /// <param name="shadows">The shadow policy: preserved-shadow sizes and the group inheritance of an ownership change.</param>
+    /// <param name="shadows">The shadow policy: the preserve-shadow decision and the group inheritance of an ownership change.</param>
     /// <param name="gateHolds">The gate-hold tracker; a claimed gate-held member's hold is released when the engine takes ownership.</param>
     internal RendererSuppression(PluginSettings settings, PcGeometryGate gate, RendererRegistry registry, QueryBoxes boxes, CandidateTable candidates, HideQueue hideQueue,
         SuppressionLedger ledger, SuppressionLedger.Writer writer, HeldMask heldMask, AuditLanes auditLanes, DisabledLodController lods, ShadowProxyController shadows,
@@ -135,7 +135,10 @@ internal sealed class RendererSuppression
         if (_ledger.IsOwned(slot) || r == null || !r.enabled || r.forceRenderingOff || !(_registry.GameObject(slot) ?? r.gameObject).activeInHierarchy)
             return _ledger.IsOwned(slot);
         _writer.CaptureBaseline(slot, r.shadowCastingMode);
-        if (_shadows.PreserveEntryShadows(slot) && _ledger.OldShadow(slot) != ShadowCastingMode.Off && _ledger.OldShadow(slot) != ShadowCastingMode.ShadowsOnly)
+        // The group flag (inRadius) follows the radius alone; the renderer itself converts to ShadowsOnly only when its original mode casts.
+        bool inRadius = _shadows.InRadius(slot, false);
+        bool keep = inRadius && ShadowProxyController.CastsShadow(_ledger.OldShadow(slot));
+        if (keep)
         {
             _writer.SetAppliedShadow(slot, ShadowCastingMode.ShadowsOnly);
             r.shadowCastingMode = _ledger.AppliedShadow(slot);
@@ -169,7 +172,7 @@ internal sealed class RendererSuppression
         _auditObserver?.Change(slot, 5);
         Metrics?.Add(RuntimeMetrics.Counter.HideApplied);
         _hideQueue.RecordQueueAge(slot, true);
-        _shadows.OwnershipChanged(slot, true);
+        _shadows.OwnershipChanged(slot, true, inRadius);
         _auditLanes.Sync(slot);
         if (kind == HideKind.Behind)
             _writer.AddBehindHidden(slot);
@@ -227,7 +230,7 @@ internal sealed class RendererSuppression
         _writer.SetOwned(slot, false);
         _heldMask.Sync(slot);
         _auditObserver?.Change(slot, 6);
-        _shadows.OwnershipChanged(slot, false);
+        _shadows.OwnershipChanged(slot, false, false);
         if (_deltaCache != null && _deltaCache.GetRawState(slot) == 3)
             _candidates.SetAdmitted(slot, false);
         _deltaCache?.SetOwned(slot, false);
@@ -245,6 +248,98 @@ internal sealed class RendererSuppression
         _deltaCache?.SetBehindHidden(slot, false);
         _behindRevealedTotal++;
         Metrics?.Add(RuntimeMetrics.Counter.BehindRevealed);
+    }
+
+    #endregion
+
+    #region Shadow conversion
+
+    /// <summary>
+    /// Moves an owned slot between "its shadow is kept" and "hidden completely", as the preserved-shadow sweep needs when the camera crosses the radius. The
+    /// slot's group flag (<see cref="ShadowProxyController.KeptChanged"/>) always follows <paramref name="keep"/>, so linked proxies and PC shadow LODs track the
+    /// radius whatever the detail's own shadow mode is. The renderer itself converts between a full hide and <c>ShadowsOnly</c> only when its original shadow
+    /// mode casts and nobody else changed the hide or the mode since this component applied it; otherwise no native write happens and the slot is relinquished
+    /// (<see cref="Restore"/> then writes only what still bears the applied value).
+    /// </summary>
+    /// <param name="slot">A registered slot.</param>
+    /// <param name="keep">True to keep the shadow (inside the radius); false to drop it again.</param>
+    /// <returns>Whether the slot's kept state changed.</returns>
+    internal bool SetShadowKept(int slot, bool keep)
+    {
+        if (!_ledger.IsOwned(slot) || _shadows.IsKept(slot) == keep)
+            return false;
+        var r = _registry.Renderer(slot);
+        bool converted = r != null && (keep ? KeepShadow(slot, r) : DropShadow(slot, r));
+        if (!converted)
+            _shadows.KeptChanged(slot, keep);
+        return true;
+    }
+
+    // Full hide -> ShadowsOnly. The disabled LOD group is re-enabled before the member can draw (a ShadowsOnly member counts as drawing for its group), and
+    // the shadow mode changes before enabled/forceRenderingOff are cleared, so colour is never exposed, not even transiently.
+    private bool KeepShadow(int slot, MeshRenderer r)
+    {
+        var original = _ledger.OldShadow(slot);
+        if (!ShadowProxyController.CastsShadow(original))
+            return false;
+        bool disabledHide = _ledger.DisabledHide(slot);
+        bool startupDisabled = _ledger.StartupDisabled(slot);
+        bool startupForced = _ledger.StartupForced(slot);
+        bool enabledOurs = !r.enabled && (disabledHide || startupDisabled);
+        bool forcedOurs = r.forceRenderingOff && (startupForced || !disabledHide);
+        // Nothing of ours left to undo, a hide of another owner would keep the member from drawing anyway, or the mode was changed: relinquish.
+        if (!(enabledOurs || forcedOurs) || !(r.enabled || enabledOurs) || r.forceRenderingOff && !forcedOurs || r.shadowCastingMode != original)
+            return false;
+        _lods.MemberShadowChanged(slot, true);
+        _writer.SetAppliedShadow(slot, ShadowCastingMode.ShadowsOnly);
+        r.shadowCastingMode = ShadowCastingMode.ShadowsOnly;
+        NativeWriteTrace.Record(r, NativeWriteTrace.ShadowCastingMode, (int)ShadowCastingMode.ShadowsOnly);
+        _stateWrites++;
+        if (enabledOurs)
+        {
+            r.enabled = true;
+            NativeWriteTrace.Record(r, NativeWriteTrace.RendererEnabled, 1);
+            _stateWrites++;
+        }
+        if (forcedOurs)
+        {
+            r.forceRenderingOff = false;
+            NativeWriteTrace.Record(r, NativeWriteTrace.ForceRenderingOff, 0);
+            _stateWrites++;
+        }
+        _writer.SetDisabledHide(slot, false);
+        _writer.SetStartupDisabled(slot, false);
+        _writer.SetStartupForced(slot, false);
+        _shadows.KeptChanged(slot, true);
+        return true;
+    }
+
+    // ShadowsOnly -> full hide, with the flavour Hide picks. Colour never draws here: the hide is written before the original shadow mode comes back.
+    private bool DropShadow(int slot, MeshRenderer r)
+    {
+        // Another owner hid it or changed the mode since the shadow was kept: relinquish.
+        if (!r.enabled || r.forceRenderingOff || r.shadowCastingMode != ShadowCastingMode.ShadowsOnly)
+            return false;
+        if (_registry.IsPc(slot) && _gate != null && _gate.CanDisable(r))
+        {
+            r.enabled = false;
+            NativeWriteTrace.Record(r, NativeWriteTrace.RendererEnabled, 0);
+            _writer.SetDisabledHide(slot, true);
+        }
+        else
+        {
+            r.forceRenderingOff = true;
+            NativeWriteTrace.Record(r, NativeWriteTrace.ForceRenderingOff, 1);
+        }
+        _stateWrites++;
+        var original = _ledger.OldShadow(slot);
+        r.shadowCastingMode = original;
+        NativeWriteTrace.Record(r, NativeWriteTrace.ShadowCastingMode, (int)original);
+        _stateWrites++;
+        _writer.SetAppliedShadow(slot, original);
+        _shadows.KeptChanged(slot, false);
+        _lods.MemberShadowChanged(slot, false);
+        return true;
     }
 
     #endregion
@@ -325,6 +420,8 @@ internal sealed class RendererSuppression
         _writer.SetStartupDisabled(slot, !r.enabled);
         _writer.SetStartupForced(slot, r.forceRenderingOff);
         _writer.CaptureBaseline(slot, r.shadowCastingMode);
+        bool inRadius = _shadows.InRadius(slot, false);
+        bool keep = inRadius && ShadowProxyController.CastsShadow(_ledger.OldShadow(slot));
         _writer.SetDisabledHide(slot, false);
         _writer.SetAppliedShadow(slot, _ledger.OldShadow(slot));
         _writer.SetOwned(slot, true);
@@ -332,7 +429,7 @@ internal sealed class RendererSuppression
         _writer.AddOwned(slot);
         LodOwnerChanged(slot, true);
         _deltaCache?.SetOwned(slot, true);
-        _shadows.OwnershipChanged(slot, true);
+        _shadows.OwnershipChanged(slot, true, inRadius);
         if (_candidates.AddDesired(slot))
         {
             _heldMask.Sync(slot);
@@ -342,7 +439,7 @@ internal sealed class RendererSuppression
         _writer.IncrementSuppressed(_registry.Kind(slot));
         _hideTransitions++;
         _writer.IncrementStartupSuppressed();
-        if (_shadows.PreserveEntryShadows(slot) && _ledger.OldShadow(slot) != ShadowCastingMode.Off)
+        if (keep)
         {
             // A claimed gate-held member can already sit in a disabled group: re-enable it before the member can draw shadows.
             _lods.ReleaseSlot(slot);
@@ -370,7 +467,7 @@ internal sealed class RendererSuppression
                 _writer.SetStartupForced(slot, false);
             }
         }
-        else if (_settings.KeepShadows.Value && !_shadows.PreserveEntryShadows(slot) && !r.forceRenderingOff)
+        else if (_shadows.RadiusActive && !r.forceRenderingOff)
         {
             r.forceRenderingOff = true;
             NativeWriteTrace.Record(r, NativeWriteTrace.ForceRenderingOff, 1);

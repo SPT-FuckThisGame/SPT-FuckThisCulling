@@ -44,7 +44,7 @@ object Registry()
 {
     // Entries not overridden take their real defaults; the old hand-built host left them null and the engine fell back to constants,
     // so pin the ones AddCandidate/Walk/RestoreAll/preparation read to those former fallbacks.
-    var settings=KitSettings(assembly,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("KeepShadows",false),("BoundsScale",1.05f),("BoundsPadding",.75f),("StaticBoundsPadding",-1f),("DisableHiddenLodGroups",false),("PreservedShadowMinDiameter",0f));
+    var settings=KitSettings(assembly,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("PreservedShadowRadius",0f),("BoundsScale",1.05f),("BoundsPadding",.75f),("StaticBoundsPadding",-1f),("DisableHiddenLodGroups",false),("PreservedShadowMinDiameter",0f));
     var registry=KitEngine(assembly,16,settings,KitHost(assembly,null,"D"),null);
     // The kit binds the PC detail hooks on its gate; the old registry left the gate unhooked.
     KitUnbindGateObserver(registry);

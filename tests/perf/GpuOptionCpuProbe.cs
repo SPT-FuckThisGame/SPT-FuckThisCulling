@@ -10,7 +10,7 @@ foreach(string version in new[]{"GPU-mask"})
     var box=KitBoxType(a);
     // Pre-migration probe: five entries pinned, every other entry null so the engine's absent-entry fallback applied. The fallbacks are gone, so each one is pinned
     // here to its former constant (SettingDefaults-backed fallbacks already equal the shipped default).
-    var settings=KitSettings(a,("KeepShadows",true),("StableQueries",18),("CoverJitterCycle",false),("HideBudget",256),("MaxExternalStatusChecksPerFrame",0),
+    var settings=KitSettings(a,("PreservedShadowRadius",1e9f),("StableQueries",18),("CoverJitterCycle",false),("HideBudget",256),("MaxExternalStatusChecksPerFrame",0),
         ("StaticBoundsPadding",-1f),("OrientedBounds",false),("DepthBiasMaxMetres",0f),("DetailPolicy","Conservative"),("DetailDistance",100f),("DetailDiameter",2f),("DetailVisibleArea",4f),("HeldGlimpseArea",8f),
         ("PreservedShadowMinDiameter",0f),("IgnoreActors",false),("NearIgnoreDepth",0f),("NearIgnoreWidth",0f),("NearIgnoreHeight",0f),("OffscreenBehindHides",false),("StabilizeTinyHoles",true),
         ("DecalVisibleSharePercent",0f),("NearZoneSidePadding",15f),("NearZoneBandBelow",2f),("NearZoneBandAbove",1f),("StartupHideWarmupSeconds",0f),("DisableHiddenLodGroups",false));

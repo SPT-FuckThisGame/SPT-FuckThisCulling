@@ -62,11 +62,15 @@ internal sealed class PcSnapshotCapture
         }
     }
 
-    /// <summary>Prepares light eligibility, then drains each captured light's native worker one budgeted step at a time, never releasing eligibility.</summary>
+    /// <summary>
+    /// Prepares light and analytic-source eligibility, then drains each captured light's native worker one budgeted step at a time, never releasing
+    /// eligibility.
+    /// </summary>
     internal IEnumerator LightSteps()
     {
         var saved = _gate.CurrentSnapshot;
         _gate.Lights.PrepareLightEligibility(_gate.PreparedComponents, _gate.PreparedLayout, saved);
+        _gate.Analytics.PrepareAnalyticEligibility(_gate.PreparedComponents, _gate.PreparedLayout, saved);
         foreach (var pair in saved.LightAutocull)
         {
             var light = pair.Key;

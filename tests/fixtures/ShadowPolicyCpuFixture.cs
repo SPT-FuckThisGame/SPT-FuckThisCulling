@@ -31,7 +31,7 @@ void Snapshot(object gate,MeshRenderer r,bool enabled,bool forced,bool startup=f
 object Engine(object gate,bool preserve,float threshold)
 {
     // The kit binds real settings; DisableHiddenLodGroups is pinned off because this fixture formerly left it unbound (engine fallback false).
-    var settings=KitSettings(assembly,("KeepShadows",preserve),("PreservedShadowMinDiameter",threshold),("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("BoundsScale",1.05f),("BoundsPadding",.75f),("DisableHiddenLodGroups",false));
+    var settings=KitSettings(assembly,("PreservedShadowRadius",preserve?1e9f:0f),("PreservedShadowMinDiameter",threshold),("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("BoundsScale",1.05f),("BoundsPadding",.75f),("DisableHiddenLodGroups",false));
     var engine=KitEngine(assembly,32,settings,KitHost(assembly,null,"D"),gate);engines.Add(engine);
     Check((float)KitGet(KitShadows(engine),"_policy.PreservedMinDiameter")==threshold,"D captures configured diameter threshold");return engine;
 }
@@ -68,9 +68,9 @@ void Repeat(object engine,int index,bool hide,string label)
     Check(KitStat(KitShadows(engine),"ShadowLodWrites")==writes&&KitStat(KitOwner(engine,"StateWrites"),"StateWrites")==all,label+" repeated transition has no writes");
 }
 object LinkedGroup(object engine,MeshRenderer r)=>((System.Collections.IList)((System.Collections.IDictionary)KitGet(KitShadows(engine),"_rendererGroups"))[r])[0];
-void Counts(object group,int linked,int visible,int preserved,string label)
+void Counts(object group,int linked,int visible,int kept,string label)
 {
-    Check((int)KitGet(group,"linked")==linked&&(int)KitGet(group,"visible")==visible&&(int)KitGet(group,"preservedSizes")==preserved,label+" exact linked/visible/preservedSizes");
+    Check((int)KitGet(group,"linked")==linked&&(int)KitGet(group,"visible")==visible&&(int)KitGet(group,"shadowKept")==kept,label+" exact linked/visible/shadowKept");
 }
 object Admit(object engine,int index)
 {
@@ -119,7 +119,7 @@ try
     {
         var gate=Gate();var a=Cube("all-linked A");var b=Cube("all-linked B");var lod=Cube("all-linked LOD");lod.shadowCastingMode=UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly;Snapshot(gate,lod,false,true);
         var engine=Engine(gate,false,0);int ai=Entry(engine,a),bi=Entry(engine,b);var group=Group(gate,new[]{a,b},lod);KitCallAny(engine,"InitializeShadowLods");
-        Check(Drawn(lod),"KeepShadows false starts drawn while details visible");long initial=KitStat(KitShadows(engine),"ShadowLodWrites");
+        Check(Drawn(lod),"PreservedShadowRadius 0 starts drawn while details visible");long initial=KitStat(KitShadows(engine),"ShadowLodWrites");
         KitHide(engine,ai);Check(Drawn(lod)&&!(bool)KitGet(group,"Suppressed")&&KitStat(KitShadows(engine),"ShadowLodWrites")==initial,"one linked hide cannot suppress LOD");Repeat(engine,ai,true,"partial linked hide");
         KitHide(engine,bi);Check(Off(lod)&&(bool)KitGet(group,"Suppressed"),"all linked details suppress LOD via enabled=false without forceRenderingOff");Repeat(engine,bi,true,"all linked hide");
         KitRestore(engine,ai);Check(Drawn(lod)&&!(bool)KitGet(group,"Suppressed"),"any linked restore immediately reveals LOD");Repeat(engine,ai,false,"linked reveal");
@@ -164,20 +164,20 @@ try
         Snapshot(gate,a,true,false);Snapshot(gate,b,true,false);Snapshot(gate,lod,false,true);
         float threshold=preserve?a.bounds.extents.magnitude*2f+.5f:0f;var engine=Engine(gate,preserve,threshold);
         int ai=KitRegister(engine,a),bi=KitRegister(engine,b);var source=Group(gate,new[]{a,b},lod);KitCallAny(engine,"InitializeShadowLods");var group=LinkedGroup(engine,a);
-        var membership=((System.Collections.IDictionary)KitGet(KitShadows(engine),"_rendererGroups"))[a];int sizes=preserve?0:2;
+        var membership=((System.Collections.IDictionary)KitGet(KitShadows(engine),"_rendererGroups"))[a];int sizes=0;
         Counts(group,2,2,sizes,"retire/readd initial");Check(ReferenceEquals(group,LinkedGroup(engine,b))&&Drawn(lod),"both real candidates link to the same drawn group");
         KitHide(engine,ai);Hidden(engine,ai,false,"retire/readd first hidden");Counts(group,2,1,sizes,"retire/readd partial hide");
         KitHide(engine,bi);Hidden(engine,bi,false,"retire/readd second hidden");Counts(group,2,0,sizes,"retire/readd all hidden");
         Check(Off(lod)&&(bool)KitGet(source,"Suppressed")&&KitStat(KitShadows(engine),"ShadowLodsSuppressed")==1&&OwnedBy(LodState(group)),"retire/readd all-linked suppression before retirement disables LOD and records disabledByUs");
         var oldIncarnation=KitIncarnation(engine,ai);var oldView=KitCall(KitRegistry(engine),"At",ai);var packet=Admit(engine,ai);int version=KitVersion(engine,ai);long writes=KitStat(KitShadows(engine),"ShadowLodWrites"),restores=KitStat(KitOwner(engine,"RestoreTransitions"),"RestoreTransitions");
         KitRetire(engine,ai);
-        Counts(group,1,0,preserve?0:1,"hidden retirement removes restored visibility and size");
+        Counts(group,1,0,0,"hidden retirement removes restored visibility and size");
         Check((bool)KitGet(oldView,"Retired")&&!KitOwned(engine,ai)&&(int)KitCall(KitShadows(engine),"GroupCount",ai)==0&&Drawn(a)&&a.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.TwoSided,"retirement releases native flags and detaches old entry");
         Check(KitVersion(engine,ai)==version+1&&!KitAdmitted(engine,ai)&&!KitDesired(engine,ai)&&KitOccludedSamples(engine,ai)==0&&KitPacketInvalidated(engine,packet).Contains(ai),"retirement revokes old admission and retained packet");
         Check(KitSlotOf(engine,a)<0&&ReferenceEquals(membership,((System.Collections.IDictionary)KitGet(KitShadows(engine),"_rendererGroups"))[a]),"retirement removes registry index but retains renderer-group mapping");
         Check(Off(lod)&&(bool)KitGet(source,"Suppressed")&&KitStat(KitShadows(engine),"ShadowLodsSuppressed")==1&&KitStat(KitShadows(engine),"ShadowLodWrites")==writes+2&&KitStat(KitOwner(engine,"RestoreTransitions"),"RestoreTransitions")==restores+1,"retirement restores then detaches with no phantom visible detail");
         writes=KitStat(KitShadows(engine),"ShadowLodWrites");long allWrites=KitStat(KitOwner(engine,"StateWrites"),"StateWrites");KitRetire(engine,ai);
-        Counts(group,1,0,preserve?0:1,"duplicate retirement");
+        Counts(group,1,0,0,"duplicate retirement");
         Check(KitVersion(engine,ai)==version+1&&KitStat(KitShadows(engine),"ShadowLodWrites")==writes&&KitStat(KitOwner(engine,"StateWrites"),"StateWrites")==allWrites&&KitStat(KitOwner(engine,"RestoreTransitions"),"RestoreTransitions")==restores+1,"duplicate retirement changes no version, flags or transitions");
         int oldVersion=KitVersion(engine,ai);int replacementIndex=KitRegister(engine,a);
         Check(replacementIndex==ai&&KitIncarnation(engine,replacementIndex)!=oldIncarnation&&KitVersion(engine,replacementIndex)>oldVersion&&(int)KitCall(KitRegistry(engine),"Incarnation",replacementIndex)>(int)KitGet(oldView,"Incarnation")&&!KitAdmitted(engine,replacementIndex),"AddCandidate reuses slot with a replacement incarnation and no admission");
@@ -204,17 +204,17 @@ try
         detail.transform.localScale=Vector3.one*(growing?1f:.25f);var resized=detail.bounds;KitCall(KitLifecycle(engine),"UpdateShadowBounds",i,resized,detail.localBounds,detail.isPartOfStaticBatch);
         Check(!KitOwned(engine,i)&&Drawn(detail)&&detail.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.TwoSided&&KitOwnedCount(engine)==0,"threshold crossing immediately releases native ownership");
         Check(KitVersion(engine,i)==version+1&&!KitAdmitted(engine,i)&&!KitDesired(engine,i)&&KitOccludedSamples(engine,i)==0&&(byte)KitCall(KitCandidates(engine),"LastState",i)==255&&KitPacketInvalidated(engine,packet).Contains(i),"threshold crossing revokes admission, confirmation and retained old-version proof");
-        Check(Raw(engine,i).Equals(resized)&&((bool[])KitGet(KitShadows(engine),"_slotPreserved"))[i]==growing,"threshold crossing stores current raw bounds and size policy");
-        Counts(group,1,1,growing?1:0,"threshold crossing restored visible count");
+        Check(Raw(engine,i).Equals(resized)&&((bool[])KitGet(KitShadows(engine),"_slotKept"))[i]==false,"threshold crossing stores current raw bounds and clears the kept shadow");
+        Counts(group,1,1,0,"threshold crossing restored visible count");
         Check(Drawn(lod)&&!(bool)KitGet(source,"Suppressed")&&KitStat(KitShadows(engine),"ShadowLodsSuppressed")==0&&KitStat(KitShadows(engine),"ShadowLodWrites")==writes+(growing?1:0),"threshold crossing reveals only when needed without transient LOD writes");
         Check(KitStat(KitOwner(engine,"RestoreTransitions"),"RestoreTransitions")==restores+1&&KitStat(KitOwner(engine,"CoverageInvalidations"),"CoverageInvalidations")==invalidations+1&&KitStat(KitOwner(engine,"CoverageRestorations"),"CoverageRestorations")==coverageRestores+1,"threshold crossing performs exactly one restore and proof invalidation");
         writes=KitStat(KitShadows(engine),"ShadowLodWrites");long allWrites=KitStat(KitOwner(engine,"StateWrites"),"StateWrites");KitCall(KitLifecycle(engine),"UpdateShadowBounds",i,resized,detail.localBounds,detail.isPartOfStaticBatch);
-        Counts(group,1,1,growing?1:0,"duplicate threshold bounds");
+        Counts(group,1,1,0,"duplicate threshold bounds");
         Check(KitVersion(engine,i)==version+1&&KitStat(KitOwner(engine,"StateWrites"),"StateWrites")==allWrites&&KitStat(KitShadows(engine),"ShadowLodWrites")==writes&&KitStat(KitOwner(engine,"RestoreTransitions"),"RestoreTransitions")==restores+1&&KitStat(KitOwner(engine,"CoverageInvalidations"),"CoverageInvalidations")==invalidations+1,"duplicate bounds update has no restore, version change or writes");
         // Direct Hide here models the later fresh-proof transition; old admission remains revoked.
         KitHide(engine,i);Hidden(engine,i,growing,"crossing subsequent hide");Counts(group,1,0,growing?1:0,"crossing subsequent hide");
         Check((growing?Drawn(lod):Off(lod))&&(bool)KitGet(source,"Suppressed")==!growing&&KitStat(KitShadows(engine),"ShadowLodWrites")==writes+(growing?0:1)&&!KitAdmitted(engine,i),"subsequent hide uses new size policy, not stale admission");Repeat(engine,i,true,"crossing subsequent hide");
-        KitRestoreAll(engine);Counts(group,1,1,growing?1:0,"crossing RestoreAll");Check(Drawn(detail)&&detail.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.TwoSided&&Drawn(lod),"crossing RestoreAll restores native modes");Repeat(engine,i,false,"crossing restored");
+        KitRestoreAll(engine);Counts(group,1,1,0,"crossing RestoreAll");Check(Drawn(detail)&&detail.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.TwoSided&&Drawn(lod),"crossing RestoreAll restores native modes");Repeat(engine,i,false,"crossing restored");
         KitCall(gate,"Restore");Check(Drawn(detail)&&!lod.enabled&&lod.forceRenderingOff&&lod.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly,"crossing gate restores exact native flags");
     }
     {
@@ -227,7 +227,7 @@ try
         Check(Drawn(lod)&&!(bool)KitGet(source,"Suppressed")&&KitStat(KitShadows(engine),"ShadowLodsSuppressed")==0&&KitStat(KitShadows(engine),"ShadowLodWrites")==writes&&KitStat(KitOwner(engine,"StateWrites"),"StateWrites")==allWrites&&KitStat(KitOwner(engine,"RestoreTransitions"),"RestoreTransitions")==restores&&KitStat(KitOwner(engine,"CoverageInvalidations"),"CoverageInvalidations")==invalidations,"zero threshold bounds update performs no restore or native write");
         KitCall(KitLifecycle(engine),"UpdateShadowBounds",i,resized,detail.localBounds,detail.isPartOfStaticBatch);Repeat(engine,i,true,"zero threshold duplicate hide");Counts(group,1,0,1,"zero threshold duplicate bounds");
         Check(KitVersion(engine,i)==version&&KitStat(KitOwner(engine,"RestoreTransitions"),"RestoreTransitions")==restores&&KitStat(KitShadows(engine),"ShadowLodWrites")==writes&&KitStat(KitOwner(engine,"StateWrites"),"StateWrites")==allWrites,"zero threshold duplicate bounds remains owned without writes");
-        KitRestoreAll(engine);Counts(group,1,1,1,"zero threshold explicit RestoreAll");Check(Drawn(detail)&&detail.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.On&&Drawn(lod),"zero threshold explicit restore recovers native modes");
+        KitRestoreAll(engine);Counts(group,1,1,0,"zero threshold explicit RestoreAll");Check(Drawn(detail)&&detail.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.On&&Drawn(lod),"zero threshold explicit restore recovers native modes");
         KitCall(gate,"Restore");Check(Drawn(detail)&&!lod.enabled&&lod.forceRenderingOff&&lod.shadowCastingMode==UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly,"zero threshold gate exit restores exact saved flags");
     }
     // Suppression disables the LOD (leaving Unity's scene walk); draw re-enables, including an inherited disabled+forced LOD.

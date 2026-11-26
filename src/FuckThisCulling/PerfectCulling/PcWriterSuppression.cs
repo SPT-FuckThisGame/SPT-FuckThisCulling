@@ -14,8 +14,8 @@ namespace FuckThisCulling.PerfectCulling;
 /// <remarks>
 /// <c>RecomputeSwitchQueuesMT</c> clears both queues before rebuilding at most one entry per bake group:
 /// it has no renderer writes and cannot accumulate queues while <c>UpdateSwitchQueues</c> is intercepted.
-/// Toggle also drives baked light/analytic/LOD eligibility: suppressing it preserves the existing handoff,
-/// while native light distance/frustum policy and <c>ObservedCullingObject</c> dynamic eligibility keep running.
+/// Toggle also drives baked light/analytic/LOD eligibility: suppressing it preserves the existing handoff, while <see cref="PcLightEligibility"/> and
+/// <see cref="PcAnalyticEligibility"/> follow the decode, and native light distance/frustum policy and <c>ObservedCullingObject</c> dynamic eligibility keep running.
 /// The gate that engaged is the owner and the only one that may release or report installation. State is static and main-thread only.
 /// </remarks>
 internal static class PcWriterSuppression

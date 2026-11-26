@@ -11,7 +11,7 @@ var et=a.GetType("FuckThisCulling.Engine.VisibilityEngine",true);var rt=a.GetTyp
 var gt=a.GetType("FuckThisCulling.PerfectCulling.PcGeometryGate",true);var lt=a.GetType("FuckThisCulling.Engine.CoverageLifecycle",true);
 int checks=0;void Check(bool okay,string why){checks++;if(!okay)throw new Exception("Startup preparation fixture: "+why);}
 // Entries not overridden take their real defaults; this fixture formerly left them null, so pin the ones preparation consumption reads to the former fallbacks.
-var settings=KitSettings(a,("KeepShadows",true),("PreservedShadowMinDiameter",0f),("DisableHiddenLodGroups",false));
+var settings=KitSettings(a,("PreservedShadowRadius",1e9f),("PreservedShadowMinDiameter",0f),("DisableHiddenLodGroups",false));
 object Engine()
 {
     var e=KitEngine(a,1,settings,KitHost(a,null,"D"),null);
@@ -116,7 +116,7 @@ string[] ShadowMembership(object engine)
     foreach(var group in (System.Collections.IEnumerable)pair.Value)
     {
         var source=KitGet(group,"source");string key=source==null?"sibling":string.Join(",",((HashSet<Renderer>)KitGet(source,"_shadows")).Select(r=>r.GetInstanceID()).OrderBy(x=>x));
-        result.Add(((MeshRenderer)pair.Key).GetInstanceID()+":"+key+":"+KitGet(group,"linked")+":"+KitGet(group,"visible")+":"+KitGet(group,"preservedSizes"));
+        result.Add(((MeshRenderer)pair.Key).GetInstanceID()+":"+key+":"+KitGet(group,"linked")+":"+KitGet(group,"visible")+":"+KitGet(group,"shadowKept"));
     }
     return result.OrderBy(x=>x).ToArray();
 }
@@ -429,7 +429,7 @@ try
             foreach(string phase in new[]{"Ambient","Candidates","Coverage","Storage","ShadowTopology","Audit","GPU","ReadyStorage"})
             {
                 // Entries not overridden take their real defaults; this fixture formerly left them null, so pin the ones PrepareRuntime reads to the former fallbacks.
-                var storageSettings=KitSettings(a,("FlipDepthY",false),("GpuTimers",false),("SmallObjectDistanceCull",false),("KeepShadows",true),("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),
+                var storageSettings=KitSettings(a,("FlipDepthY",false),("GpuTimers",false),("SmallObjectDistanceCull",false),("PreservedShadowRadius",1e9f),("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),
                     ("DynamicReserve",8),("BoundsScale",1.05f),("BoundsPadding",.75f),("StaticBoundsPadding",-1f),("PreservedShadowMinDiameter",0f),("SmallObjectDiameter",1f),("SmallObjectDistance",100f),
                     ("DisableHiddenLodGroups",false),("OrientedBounds",false),("DepthBiasMaxMetres",0f),("DetailPolicy","Conservative"),("DetailDistance",100f),("DetailDiameter",2f),("DetailVisibleArea",4f),("HeldGlimpseArea",8f));
                 var storageHost=KitHost(a,null,"D");

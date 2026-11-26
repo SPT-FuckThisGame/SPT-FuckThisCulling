@@ -378,7 +378,7 @@ internal sealed class VisibilityEngine : IDisposable
         _settings = settings;
         _statistics = new EngineStatistics();
         // The captured DisableHiddenLodGroups value is a constructor argument of the disabled-LOD controller, which EngineCore builds.
-        _core = new EngineCore(settings, gate, settings.DisableHiddenLodGroups.Value, RestoreAll,
+        _core = new EngineCore(settings, gate, settings.DisableHiddenLodGroups.Value, () => _camera, RestoreAll,
             new SlotLifecycle.EngineSeams(() => _preparing, () => _preparing || _host.Mode == TestMode.D, () => _pipeline.Mask, root => Walk(root, false)));
         var decal = new DecalPolicy(settings, host, RetireForDecalPolicy);
         var nearIgnore = new NearOccluderIgnore(settings, host);
@@ -828,6 +828,8 @@ internal sealed class VisibilityEngine : IDisposable
             _pc.Retained.UpdateRetainedDetails(now);
             _pc.Lights.CheckLightCamera(_camera);
             _pc.Lights.UpdateLightEligibility(now);
+            _pc.Analytics.CheckAnalyticCamera(_camera);
+            _pc.Analytics.UpdateAnalyticEligibility(now);
         }
         if (_disposed || _settings.FlipDepthY.Value == _pipeline.DepthMapping)
             return;

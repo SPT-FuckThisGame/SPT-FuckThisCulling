@@ -13,7 +13,7 @@ GameObject Cube(string name){var go=GameObject.CreatePrimitive(PrimitiveType.Cub
 object Engine(int capacity)
 {
     // Entries not overridden take their real defaults; this fixture formerly left them null, so pin the ones the registry and box policy read.
-    var settings=KitSettings(a,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("KeepShadows",false),("CoverJitterCycle",false),("StableQueries",1),("BoundsScale",1.05f),("BoundsPadding",.75f),("StaticBoundsPadding",-1f),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f),("OrientedBounds",false),("DepthBiasMaxMetres",0f),("PreservedShadowMinDiameter",0f));
+    var settings=KitSettings(a,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("PreservedShadowRadius",0f),("CoverJitterCycle",false),("StableQueries",1),("BoundsScale",1.05f),("BoundsPadding",.75f),("StaticBoundsPadding",-1f),("HideBudget",256),("MaxExternalStatusChecksPerFrame",32),("DisableHiddenLodGroups",false),("OffscreenBehindHides",false),("DecalVisibleSharePercent",0f),("OrientedBounds",false),("DepthBiasMaxMetres",0f),("PreservedShadowMinDiameter",0f));
     KitSet(modPaths,"_pluginDir","@@OUT@@/coverage-trace-fixture");
     var created=KitEngine(a,capacity,settings,KitHost(a,null,"D"),null);
     return created;

@@ -69,7 +69,7 @@ object Setup(bool keepShadows)
     KitSet(snapshot,"_workerDisabled",originalWorker);KitSet(snapshot,"_switchersAllowed",originalSwitchers);
     ((System.Collections.IDictionary)KitGet(snapshot,"_writers")).Add(writer,true);KitSet(gate,"_snapshot",snapshot);
     // Entries not overridden take their real defaults; this fixture formerly left them null, so pin the ones the handoff path reads to the former fallbacks.
-    var settings=KitSettings(a,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("KeepShadows",keepShadows),("PreservedShadowMinDiameter",0f),("BoundsScale",1f),("BoundsPadding",0f),("StaticBoundsPadding",-1f),("DisableHiddenLodGroups",false));
+    var settings=KitSettings(a,("CullLoot",true),("CullMovables",true),("CullWindows",true),("IncludePanes",true),("PreservedShadowRadius",keepShadows?1e9f:0f),("PreservedShadowMinDiameter",0f),("BoundsScale",1f),("BoundsPadding",0f),("StaticBoundsPadding",-1f),("DisableHiddenLodGroups",false));
     var engine=KitEngine(a,32,settings,KitHost(a,null,0),gate);
     // The kit's engine is registered with the PC detail hooks bound; this fixture's engine stayed unregistered and unhooked until the manual registration below.
     KitUnbindGateObserver(engine);KitSet(KitRegistry(engine),"_open",false);KitSet(engine,"_preparing",true);KitCall(KitDisabledLods(engine),"BeginShadowTopology");

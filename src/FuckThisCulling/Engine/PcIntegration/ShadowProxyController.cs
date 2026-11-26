@@ -1,8 +1,10 @@
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using FuckThisCulling.Diagnostics;
 using FuckThisCulling.PerfectCulling;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace FuckThisCulling.Engine;
 
@@ -12,7 +14,7 @@ namespace FuckThisCulling.Engine;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Owns the per-slot group memberships and preserved-size flags, the renderer-to-group map, the sibling proxy and group sets, the prepared shadow states
+/// Owns the per-slot group memberships and kept-shadow flags, the renderer-to-group map, the sibling proxy and group sets, the prepared shadow states
 /// and the shadow counters, and is the only writer of the fields of <see cref="ShadowGroupState"/> and of every field of <see cref="ShadowLodState"/> except
 /// <see cref="ShadowLodState.lodGroup"/>. It is the only engine writer of shadow renderers' <c>enabled</c> and <c>forceRenderingOff</c>, and records each
 /// write next to it. It reads the registry, the suppression ledger and the gate's queries, and tells <see cref="DisabledLodController"/> about every shadow
@@ -36,29 +38,37 @@ internal sealed class ShadowProxyController
     private readonly PcGeometryGate _gate;
     private ShadowPolicy _policy;
     private List<ShadowGroupState>[] _slotGroups;
-    private bool[] _slotPreserved;
+    // Per slot: the engine's hide of the slot keeps its own shadow drawing. Renderer state, not membership: it survives ClearSlot and is cleared by a restore.
+    private bool[] _slotKept;
     // Null until a topology is prepared, and again after it is reset; only then may a late registration attach to it.
     private Dictionary<MeshRenderer, List<ShadowGroupState>> _rendererGroups;
     private readonly Dictionary<MeshRenderer, ShadowLodState> _siblingProxies = [];
     private Dictionary<Transform, ShadowGroupState> _siblingGroups;
     private ShadowGroupState _siblingRootGroup;
     private readonly List<ShadowLodState> _preparedStates = [];
+    private readonly Func<Camera> _camera;
+    private int _keptCount;
+    private int _cameraFrame = -1;
+    private bool _cameraKnown;
+    private Vector3 _cameraPosition;
 
     private static RuntimeMetrics Metrics => RuntimeMeasurement.Active;
 
     /// <summary>Creates the controller with no per-slot storage; <see cref="Allocate"/> sizes it.</summary>
-    /// <param name="settings">The plugin settings; <c>KeepShadows</c> is read live, the preserved-size threshold only through <see cref="CaptureShadowPolicy"/>.</param>
+    /// <param name="settings">The plugin settings; the preserved-shadow radius is read live, the preserved-size threshold only through <see cref="CaptureShadowPolicy"/>.</param>
     /// <param name="registry">The slot registry whose bounds, parents and renderers the membership reads.</param>
     /// <param name="ledger">The suppression ledger, read only, for the engine-owned state of a linked detail.</param>
     /// <param name="lods">The disabled-LOD controller told about every shadow change and owning the topology phase.</param>
     /// <param name="gate">The PC gate whose shadow groups and writer queries the policy reads; null when the engine has no gate.</param>
-    internal ShadowProxyController(PluginSettings settings, RendererRegistry registry, SuppressionLedger ledger, DisabledLodController lods, PcGeometryGate gate)
+    /// <param name="camera">Resolves the gameplay camera whose position the preserved-shadow radius is measured from (called at most once per frame); may return null.</param>
+    internal ShadowProxyController(PluginSettings settings, RendererRegistry registry, SuppressionLedger ledger, DisabledLodController lods, PcGeometryGate gate, Func<Camera> camera)
     {
         _settings = settings;
         _registry = registry;
         _ledger = ledger;
         _lods = lods;
         _gate = gate;
+        _camera = camera;
     }
 
     /// <summary>Sizes the per-slot membership to the sealed slot capacity. Every slot starts unlinked.</summary>
@@ -66,17 +76,17 @@ internal sealed class ShadowProxyController
     internal void Allocate(int capacity)
     {
         _slotGroups = new List<ShadowGroupState>[capacity];
-        _slotPreserved = new bool[capacity];
+        _slotKept = new bool[capacity];
     }
 
     /// <summary>
-    /// A slot reused by a different renderer starts unlinked. Its old membership was detached when the previous renderer retired.
+    /// A slot reused by a different renderer starts unlinked and not kept. Its old membership was detached when the previous renderer retired.
     /// </summary>
     /// <param name="slot">The reused slot.</param>
     internal void ResetSlot(int slot)
     {
         _slotGroups[slot] = null;
-        _slotPreserved[slot] = false;
+        SetKept(slot, false);
     }
 
     /// <summary>
@@ -125,13 +135,72 @@ internal sealed class ShadowProxyController
     /// <param name="slot">A slot below the allocated capacity.</param>
     internal int GroupCount(int slot) => _slotGroups[slot]?.Count ?? 0;
 
+    /// <summary>Whether the preserved-shadow radius is on (<c>PreservedShadowRadiusMetres</c> above zero).</summary>
+    internal bool RadiusActive => _settings.PreservedShadowRadius.Value > 0f;
+
+    /// <summary>The preserved-shadow radius in metres, read live; zero when off.</summary>
+    internal float Radius => _settings.PreservedShadowRadius.Value;
+
+    /// <summary>The number of owned slots currently counted inside the preserved-shadow radius.</summary>
+    internal int KeptCount => _keptCount;
+
+    /// <summary>Whether the slot is currently counted inside the preserved-shadow radius (its own renderer is converted to <c>ShadowsOnly</c> too when its original mode casts).</summary>
+    /// <param name="slot">A slot below the allocated capacity.</param>
+    internal bool IsKept(int slot) => _slotKept[slot];
+
     /// <summary>
-    /// Whether the slot's hidden shadow must be kept: <c>KeepShadows</c> is on and the detail's size reaches the captured threshold.
+    /// The gameplay camera's position, read once per frame. False when the camera is gone or unknown, which callers treat as "keep" (the conservative choice).
+    /// </summary>
+    /// <param name="position">The camera position when known.</param>
+    internal bool TryCameraPosition(out Vector3 position)
+    {
+        int frame = Time.frameCount;
+        if (_cameraFrame != frame)
+        {
+            _cameraFrame = frame;
+            var camera = _camera();
+            _cameraKnown = camera != null;
+            _cameraPosition = _cameraKnown ? camera.transform.position : default;
+        }
+        position = _cameraPosition;
+        return _cameraKnown;
+    }
+
+    /// <summary>Whether a renderer with this original shadow mode casts a shadow the engine can keep drawing as <c>ShadowsOnly</c> (not <c>Off</c>, not already <c>ShadowsOnly</c>).</summary>
+    /// <param name="original">The renderer's shadow casting mode before the engine changed it.</param>
+    internal static bool CastsShadow(ShadowCastingMode original) => original != ShadowCastingMode.Off && original != ShadowCastingMode.ShadowsOnly;
+
+    /// <summary>
+    /// Whether a hidden engine-owned slot is within the preserved-shadow radius now: the radius is on, the unpadded size reaches the captured floor and the
+    /// nearest point of its raw bounds lies within the radius (within radius plus <see cref="ShadowPolicy.HysteresisMetres"/> while <paramref name="kept"/>).
+    /// The slot's own shadow mode is ignored on purpose: the result drives the group count that keeps linked shadow proxies and PC shadow LODs drawing, which
+    /// matters most for details that cast nothing themselves; only the native <c>ShadowsOnly</c> conversion of the renderer also needs
+    /// <see cref="CastsShadow"/>. A missing camera or NaN bounds count as inside.
     /// </summary>
     /// <param name="slot">A registered slot.</param>
-    internal bool PreserveEntryShadows(int slot)
+    /// <param name="kept">Whether the slot is currently counted as inside the radius.</param>
+    internal bool InRadius(int slot, bool kept)
     {
-        return _settings.KeepShadows.Value && PreservedShadowSize(slot);
+        float radius = _settings.PreservedShadowRadius.Value;
+        if (!(radius > 0f))
+            return false;
+        var bounds = _registry.RawBounds(slot);
+        if (!PreservedBoundsSize(bounds))
+            return false;
+        if (!TryCameraPosition(out var camera))
+            return true;
+        float limit = kept ? radius + ShadowPolicy.HysteresisMetres : radius;
+        return !(SqrDistanceToBounds(camera, bounds) > limit * limit);
+    }
+
+    private static float SqrDistanceToBounds(Vector3 point, Bounds bounds)
+    {
+        var center = bounds.center;
+        var extents = bounds.extents;
+        float dx = Mathf.Max(Mathf.Abs(point.x - center.x) - extents.x, 0f);
+        float dy = Mathf.Max(Mathf.Abs(point.y - center.y) - extents.y, 0f);
+        float dz = Mathf.Max(Mathf.Abs(point.z - center.z) - extents.z, 0f);
+        return dx * dx + dy * dy + dz * dz;
     }
 
     private bool PreservedShadowSize(int slot)
@@ -146,10 +215,9 @@ internal sealed class ShadowProxyController
             !(bounds.extents.magnitude * 2f < _policy.PreservedMinDiameter);
     }
 
-    private bool SuppressGroup(ShadowGroupState group)
+    private static bool SuppressGroup(ShadowGroupState group)
     {
-        return group.linked > 0 && group.visible == 0 &&
-            (!_settings.KeepShadows.Value || group.preservedSizes == 0);
+        return group.linked > 0 && group.visible == 0 && group.shadowKept == 0;
     }
 
     #endregion
@@ -202,12 +270,11 @@ internal sealed class ShadowProxyController
         ShadowLodGroups = ShadowLodsSuppressed = SiblingShadowGroups = SiblingShadowSuppressed = 0;
     }
 
-    /// <summary>Drops the slot's membership and preserved-size flag without touching the group counters (they were reset with the topology).</summary>
+    /// <summary>Drops the slot's membership without touching the group counters (they were reset with the topology). The kept flag belongs to the renderer's hide and stays.</summary>
     /// <param name="slot">A slot below the allocated capacity.</param>
     internal void ClearSlot(int slot)
     {
         _slotGroups[slot] = null;
-        _slotPreserved[slot] = false;
     }
 
     /// <summary>
@@ -245,9 +312,8 @@ internal sealed class ShadowProxyController
                 group.linked++;
                 if (!_ledger.IsOwned(index))
                     group.visible++;
-                _slotPreserved[index] = PreservedShadowSize(index);
-                if (_slotPreserved[index])
-                    group.preservedSizes++;
+                if (_slotKept[index])
+                    group.shadowKept++;
             }
             group.shadows = new ShadowLodState[source.Shadows.Count];
             int shadowIndex = 0;
@@ -336,12 +402,11 @@ internal sealed class ShadowProxyController
             var groups = Membership(_registry.Renderer(index));
             groups.Add(group);
             _slotGroups[index] = groups;
-            _slotPreserved[index] = PreservedShadowSize(index);
             group.linked++;
             if (!_ledger.IsOwned(index))
                 group.visible++;
-            if (_slotPreserved[index])
-                group.preservedSizes++;
+            if (_slotKept[index])
+                group.shadowKept++;
         }
         SiblingShadowGroups = _siblingGroups.Count + (_siblingRootGroup == null ? 0 : 1);
         SiblingShadowProxies = _siblingProxies.Count;
@@ -466,22 +531,21 @@ internal sealed class ShadowProxyController
         if (groups == null)
             return false;
         _slotGroups[slot] = groups;
-        _slotPreserved[slot] = PreservedShadowSize(slot);
         for (int i = 0; i < groups.Count; i++)
         {
             var group = groups[i];
             group.linked++;
             if (!_ledger.IsOwned(slot))
                 group.visible++;
-            if (_slotPreserved[slot])
-                group.preservedSizes++;
+            if (_slotKept[slot])
+                group.shadowKept++;
             RefreshGroup(group);
         }
         return true;
     }
 
     /// <summary>
-    /// Unlinks the slot from its groups, removing its visible and preserved-size counts. The groups keep the renderer in the persistent membership map so a
+    /// Unlinks the slot from its groups, removing its visible and shadow-kept counts. The groups keep the renderer in the persistent membership map so a
     /// replacement re-attaches.
     /// </summary>
     /// <param name="slot">The slot, before its ownership state or size changes.</param>
@@ -498,16 +562,16 @@ internal sealed class ShadowProxyController
             group.linked--;
             if (!_ledger.IsOwned(slot))
                 group.visible--;
-            if (_slotPreserved[slot])
-                group.preservedSizes--;
+            if (_slotKept[slot])
+                group.shadowKept--;
             RefreshGroup(group);
         }
         return true;
     }
 
     /// <summary>
-    /// Whether replacing the slot's bounds with <paramref name="value"/> would cross the preserved-size threshold. Must be asked before the registry
-    /// stores the new bounds.
+    /// Whether replacing the slot's bounds with <paramref name="value"/> would cross the preserved-size threshold (the size floor of the preserved-shadow decision): an owned slot is then restored and its proof
+    /// revoked, because a changed shadow policy cannot inherit proof from the previous hide mode. Must be asked before the registry stores the new bounds.
     /// </summary>
     /// <param name="slot">A registered slot.</param>
     /// <param name="value">The new world bounds.</param>
@@ -517,52 +581,58 @@ internal sealed class ShadowProxyController
     }
 
     /// <summary>
-    /// Re-derives the slot's preserved-size flag from its stored bounds and updates its linked groups. A restore of the slot may already have updated the
-    /// counts, in which case nothing changes.
-    /// </summary>
-    /// <param name="slot">A registered slot whose bounds were stored.</param>
-    internal void RefreshPreservedSize(int slot)
-    {
-        var groups = _slotGroups[slot];
-        if (groups == null)
-            return;
-        bool preservedSize = PreservedShadowSize(slot);
-        int delta = preservedSize == _slotPreserved[slot] ? 0 : preservedSize ? 1 : -1;
-        _slotPreserved[slot] = preservedSize;
-        if (delta == 0)
-            return; // Restore may already have updated the counts.
-        for (int i = 0; i < groups.Count; i++)
-        {
-            groups[i].preservedSizes += delta;
-            RefreshGroup(groups[i]);
-        }
-    }
-
-    /// <summary>
     /// The engine's ownership of the slot changed (hide or startup claim: <paramref name="suppressed"/> true; restore: false). Updates the visible and
-    /// preserved-size counts of every linked group and suppresses or reveals their shadow renderers.
+    /// shadow-kept counts of every linked group and suppresses or reveals their shadow renderers.
     /// </summary>
     /// <param name="slot">The slot.</param>
     /// <param name="suppressed">Whether the engine now owns the slot's hide.</param>
-    internal void OwnershipChanged(int slot, bool suppressed)
+    /// <param name="kept">Whether the slot is inside the preserved-shadow radius (counted by its linked groups; its own renderer converts to <c>ShadowsOnly</c> only when its original mode casts); ignored on a restore, which always ends the kept state.</param>
+    internal void OwnershipChanged(int slot, bool suppressed, bool kept)
     {
+        bool newKept = suppressed && kept;
+        int keptDelta = newKept == _slotKept[slot] ? 0 : newKept ? 1 : -1;
+        SetKept(slot, newKept);
         var groups = _slotGroups[slot];
         if (groups == null)
             return;
         Metrics?.Add(RuntimeMetrics.Counter.ShadowOwnershipTransitions);
         Metrics?.Add(RuntimeMetrics.Counter.ShadowOwnershipFanout, groups.Count);
-        bool preservedSize = PreservedShadowSize(slot);
-        int sizeDelta = preservedSize == _slotPreserved[slot] ? 0 : preservedSize ? 1 : -1;
-        _slotPreserved[slot] = preservedSize;
         for (int i = 0; i < groups.Count; i++)
         {
             var group = groups[i];
             group.visible += suppressed ? -1 : 1;
-            // Threshold counts are equivalent to testing the group's largest
-            // diameter, without rescanning details after a dynamic resize.
-            group.preservedSizes += sizeDelta;
+            group.shadowKept += keptDelta;
             RefreshGroup(group);
         }
+    }
+
+    /// <summary>
+    /// An owned slot's own shadow started or stopped being kept drawing (the preserved-shadow sweep converted its hide). Updates the shadow-kept count of every
+    /// linked group and suppresses or reveals their shadow renderers; a group's proxies stay suppressed only while no linked detail keeps its shadow.
+    /// </summary>
+    /// <param name="slot">An owned slot.</param>
+    /// <param name="kept">Whether the slot's shadow is now kept.</param>
+    internal void KeptChanged(int slot, bool kept)
+    {
+        if (_slotKept[slot] == kept)
+            return;
+        SetKept(slot, kept);
+        var groups = _slotGroups[slot];
+        if (groups == null)
+            return;
+        for (int i = 0; i < groups.Count; i++)
+        {
+            groups[i].shadowKept += kept ? 1 : -1;
+            RefreshGroup(groups[i]);
+        }
+    }
+
+    private void SetKept(int slot, bool kept)
+    {
+        if (_slotKept[slot] == kept)
+            return;
+        _slotKept[slot] = kept;
+        _keptCount += kept ? 1 : -1;
     }
 
     private void RefreshGroup(ShadowGroupState group)
