@@ -134,6 +134,8 @@ try
         var armed=NewState(true);history[renderers[0]]=armed;live[renderers[0]]=armed;
         var hiddenFollower=NewState(true);history[renderers[1]]=hiddenFollower;live[renderers[1]]=hiddenFollower;renderers[1].enabled=false;
         var startup=NewState(false);history[renderers[2]]=startup;live[renderers[2]]=startup;
+        // The engine's per-slot history memos are valid only for the ledger's history epoch; the direct dictionary writes above bypass the ledger's writers.
+        KitSet(gate,"Retained._historyEpoch",(int)KitGet(gate,"Retained._historyEpoch")+1);
     }
     bool Flag(object state,string name)=>(bool)KitGet(state,name);
     Reset();SetupFollowers();renderers[1].enabled=false;

@@ -333,6 +333,94 @@ internal static class DeltaCacheTests
                 }
             }
     }
+    // A view change clears the tiny-hole history; held-visible lanes are revisited only when the next packet moves them off the applied state, and
+    // ResetTinyHoleHistory(false) discards revisits that are still pending. Runs on the linear and the GPU-mask scan (40 lanes: ten words, so the linear
+    // scan's unrolled path runs).
+    internal static void TinyHoleResetRevisits()
+    {
+        const int count = 40, lane = 5, words = count / 4, maskOffset = 4 + words + 1;
+        uint[] Pack(byte[] raw, bool markWord)
+        {
+            var packed = new uint[maskOffset + 1];
+            for (int i = 0; i < count; i++)
+                packed[4 + i / 4] |= (uint)raw[i] << ((i % 4) * 8);
+            if (markWord)
+                packed[maskOffset] |= 1u << (lane / 4);
+            return packed;
+        }
+        void Scan(VisibilityDeltaCache cache, byte[] raw, bool markWord, bool sparse, bool revisits)
+        {
+            var packed = Pack(raw, markWord);
+            if (revisits)
+                cache.ApplyTinyHoleRevisits(packed);
+            if (sparse)
+                cache.UpdateGpuMask(packed, maskOffset);
+            else
+                cache.Update(packed);
+        }
+        // Leaves the lane held visible: claim seen (1/33), contradicted by a visible result, then optionally a repeated claim that the hold filters to visible.
+        VisibilityDeltaCache Held(byte[] raw, bool sparse, bool claimWhileHeld)
+        {
+            var cache = new VisibilityDeltaCache(count);
+            for (int i = 0; i < count; i++)
+                cache.Configure(i, 0, true);
+            cache.EnableActionFiltering();
+            cache.SetTinyHoleFiltering(true);
+            Array.Fill(raw, (byte)3);
+            Scan(cache, raw, true, sparse, false);
+            raw[lane] = 0x85;
+            Scan(cache, raw, true, sparse, false);
+            raw[lane] = 0x60;
+            Scan(cache, raw, true, sparse, false);
+            if (claimWhileHeld)
+            {
+                raw[lane] = 0x85;
+                Scan(cache, raw, true, sparse, false);
+            }
+            Program.Check(cache.tinyHeld == 1 && cache.GetRawState(lane) == 0, "tiny-reset index=" + lane + " lane is held visible with its applied state 0");
+            return cache;
+        }
+        foreach (bool sparse in new[] { false, true })
+        {
+            string mode = sparse ? "sparse" : "linear";
+
+            // (a) The packet leaves the held lane on its applied state 0: nothing is forced, visited or reported.
+            Program.Context = "seed=deterministic step=tiny-reset-same count=" + count + " " + mode;
+            var raw = new byte[count];
+            var cache = Held(raw, sparse, false);
+            cache.ResetTinyHoleHistory(true);
+            Program.Check(cache.tinyHeld == 0, "tiny-reset index=" + lane + " reset zeroes the held count");
+            Scan(cache, raw, false, sparse, true);
+            Program.Check(
+                cache.ChangedCount == 0 && cache.ExaminedWords == 0 && cache.LastForcedWords == 0,
+                "tiny-reset index=" + lane + " held lane that stays on its applied state is not forced, examined or reported; changed=" + cache.ChangedCount + " examined=" + cache.ExaminedWords);
+
+            // (b) A repeated 1/33 claim, or an uncertain/outside result, moves the lane off its applied state: the revisit is forced and reported fresh.
+            foreach (byte next in new byte[] { 0x85, 2, 3 })
+            {
+                Program.Context = "seed=deterministic step=tiny-reset-forced next=" + next + " count=" + count + " " + mode;
+                cache = Held(raw, sparse, next == 0x85);
+                cache.ResetTinyHoleHistory(true);
+                raw[lane] = next;
+                Scan(cache, raw, next != 0x85, sparse, true);
+                Program.Check(
+                    cache.ChangedCount == 1 && cache.ChangedIndices[0] == lane && cache.PreviousStates[0] == 255 && cache.CurrentStates[0] == (next & 3),
+                    "tiny-reset index=" + lane + " held lane that leaves its applied state is forced and reported; changed=" + cache.ChangedCount);
+                Program.Check(cache.tinyHeld == 0, "tiny-reset index=" + lane + " the revisited lane is no longer held");
+            }
+
+            // (c) Dropping the history without a revisit discards the pending revisit, so the same packet reports nothing.
+            Program.Context = "seed=deterministic step=tiny-reset-dropped count=" + count + " " + mode;
+            cache = Held(raw, sparse, false);
+            cache.ResetTinyHoleHistory(true);
+            cache.ResetTinyHoleHistory(false);
+            raw[lane] = 3;
+            Scan(cache, raw, true, sparse, true);
+            Program.Check(
+                cache.ChangedCount == 0 && cache.LastForcedWords == 0,
+                "tiny-reset index=" + lane + " ResetTinyHoleHistory(false) drops pending revisits; changed=" + cache.ChangedCount + " forced=" + cache.LastForcedWords);
+        }
+    }
     // Owned (hidden) lanes already map raw 1 and raw 3 to the same action, so 1<->3 flips stay silent while the cached state keeps tracking.
     internal static void OwnedOutsideFlips()
     {

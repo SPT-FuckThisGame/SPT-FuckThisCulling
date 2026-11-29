@@ -1,3 +1,6 @@
+using FuckThisCulling.Diagnostics;
+using UnityEngine;
+
 namespace FuckThisCulling.Engine;
 
 /// <summary>
@@ -82,30 +85,52 @@ internal sealed class LaneClassifier
     /// <returns>The number of lanes queued for <see cref="RestoreQueued"/>.</returns>
     internal int Classify(uint[] data, bool debugVisible, int generation)
     {
+        var deltaCache = _deltaCache;
+        int changed = deltaCache.ChangedCount;
+        if (changed == 0)
+        {
+            _stats.SetActionable(0);
+            return 0;
+        }
+        // Everything the lanes share is read once here. None of it changes while the loop runs: the scan, the registration, the behind setting, the
+        // frame and the capture are all settled before a consume classifies.
+        var indices = deltaCache.ChangedIndices;
+        var states = deltaCache.CurrentStates;
+        var applyQueue = _applyQueue;
         var candidates = _candidates;
         var hideQueue = _hideQueue;
         var boxes = _boxes;
         var ledger = _ledger;
+        var confirmation = _confirmation;
+        var scheduler = _scheduler;
+        var pcFollow = _pcFollow;
+        var behind = _behind;
+        int registered = _registry.Count;
+        bool behindActive = behind.Active;
+        int frame = Time.frameCount;
+        var metrics = RuntimeMeasurement.Active;
         int count = 0;
         int actionable = 0;
-        for (int change = 0; change < _deltaCache.ChangedCount; change++)
+        for (int change = 0; change < changed; change++)
         {
-            int i = _deltaCache.ChangedIndices[change];
-            if (i >= _registry.Count || boxes.Valid(i) != 1)
+            int i = indices[change];
+            if (i >= registered || boxes.Valid(i) != 1)
                 continue;
             actionable++;
-            byte state = _deltaCache.CurrentStates[change];
+            byte state = states[change];
             candidates.SetLastState(i, state);
             // Transition does nothing for an owned uncertain/outside lane (the hide holds); skip the call so these lanes, most of a turn's
             // changes, never touch the renderer record.
-            if (_pcFollow.IsFollow(i) && !debugVisible && (state <= 1 || !ledger.IsOwned(i)))
+            if (pcFollow.IsFollow(i) && !debugVisible && (state <= 1 || !ledger.IsOwned(i)))
                 _follow.Transition(i, state);
+            // Transition can claim the slot (state 1 adopts a follower-hidden detail), so ownership is read after it. Nothing below changes it.
+            bool owned = ledger.IsOwned(i);
             bool behindFar = false;
             bool revealBehind = false;
-            if (_behind.Active)
+            if (behindActive)
             {
-                bool behindHold = state == 3 && _deltaCache.IsBehindHold(i);
-                behindFar = behindHold && _deltaCache.IsBehindFar(i);
+                bool behindHold = state == 3 && deltaCache.IsBehindHold(i);
+                behindFar = behindHold && deltaCache.IsBehindFar(i);
                 if (ledger.IsBehindHide(i))
                 {
                     if (state == 1)
@@ -114,59 +139,60 @@ internal sealed class LaneClassifier
                         revealBehind = !behindHold;
                 }
             }
+            // The proof tables change through the Unsynced mutators; the audit lane is synced once, after the lane's last change. A valid box has a
+            // query and can never be cold, so every intermediate sync would have placed the slot where the last one does.
             if (state == 1)
             {
-                _confirmation.AddDesired(i);
-                if (ledger.IsOwned(i))
+                confirmation.AddDesiredUnsynced(i);
+                if (owned)
                 {
                     candidates.SetAdmitted(i, true);
-                    _confirmation.RemoveWaiting(i);
+                    confirmation.RemoveWaitingUnsynced(i);
                 }
                 else if (!candidates.IsAdmitted(i))
                 {
-                    _confirmation.AddWaiting(i);
+                    confirmation.AddWaitingUnsynced(i, frame, metrics);
                 }
                 else
                 {
-                    _scheduler.QueueHide(i);
+                    scheduler.QueueHideUnsynced(i, metrics);
                 }
             }
-            else if (state == 3 && ledger.IsOwned(i) && !revealBehind)
+            else if (state == 3 && owned && !revealBehind)
             {
                 // A forced metadata revisit must preserve the same held
                 // ownership invariant as a filtered outside transition.
                 // A behind hide stays out of desired/admitted/held state: it has no occlusion proof.
                 if (!ledger.IsBehindHide(i))
                 {
-                    _confirmation.AddDesired(i);
+                    confirmation.AddDesiredUnsynced(i);
                     candidates.SetAdmitted(i, true);
-                    _confirmation.RemoveWaiting(i);
-                    _scheduler.CancelHide(i);
-                    _scheduler.RemoveRetry(i);
+                    confirmation.RemoveWaitingUnsynced(i);
+                    scheduler.CancelHideUnsynced(i);
+                    scheduler.RemoveRetryUnsynced(i);
                 }
             }
             else
             {
                 if (hideQueue.IsPending(i))
-                    _scheduler.CancelHide(i);
+                    scheduler.CancelHideUnsynced(i);
                 if (candidates.IsDesired(i))
-                    _confirmation.RemoveDesired(i);
+                    confirmation.RemoveDesiredUnsynced(i);
                 if (hideQueue.IsRetry(i))
-                    _scheduler.RemoveRetry(i);
+                    scheduler.RemoveRetryUnsynced(i);
                 if (candidates.IsWaiting(i))
-                    _confirmation.RemoveWaiting(i);
-                candidates.SetOccludedSamples(i, 0);
-                candidates.SetAdmitted(i, false);
+                    confirmation.RemoveWaitingUnsynced(i);
+                candidates.ClearAdmission(i);
                 // Leaving the query frustum is not evidence of visibility.
                 // Keep an existing hide until a visible/uncertain result;
                 // cancel future hides and admission for offscreen candidates.
                 // A behind hide is the exception: it reveals as soon as its lane is no longer behind.
-                if (ledger.IsOwned(i) && (state != 3 || revealBehind))
-                    _applyQueue[count++] = -i - 1;
+                if (owned && (state != 3 || revealBehind))
+                    applyQueue[count++] = -i - 1;
             }
-            if (_behind.Active)
-                _behind.Observe(i, state, behindFar, data, generation);
-            _auditLanes.Sync(i);
+            if (behindActive)
+                behind.Observe(i, state, behindFar, data, generation);
+            _auditLanes.SyncQueried(i);
         }
         _stats.SetActionable(actionable);
         return count;

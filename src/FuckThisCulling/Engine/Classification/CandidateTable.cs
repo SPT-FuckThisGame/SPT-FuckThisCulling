@@ -169,6 +169,16 @@ internal sealed class CandidateTable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void SetOccludedSamples(int slot, int samples) => _proof[slot].occludedSamples = samples;
 
+    /// <summary>Withdraws the slot's admission and zeroes its occluded-sample count: <see cref="SetAdmitted"/> false and <see cref="SetOccludedSamples"/> 0 in one record access.</summary>
+    /// <param name="slot">A registry slot.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void ClearAdmission(int slot)
+    {
+        ref var proof = ref _proof[slot];
+        proof.occludedSamples = 0;
+        proof.admitted = false;
+    }
+
     /// <summary>The last raw lane state the classifier saw for the slot, or <see cref="NoState"/> when none is recorded.</summary>
     /// <param name="slot">A registry slot.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

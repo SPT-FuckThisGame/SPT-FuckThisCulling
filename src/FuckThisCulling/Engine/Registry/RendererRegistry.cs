@@ -340,6 +340,9 @@ internal sealed class RendererRegistry
         /// </summary>
         internal bool viewed;
 
+        /// <summary>The slot's memo of its renderer's PC restoration history, resolved and validated by the retained ledger.</summary>
+        internal FuckThisCulling.PerfectCulling.PcRetainedDetails.SlotHandle retained;
+
         /// <summary>Copies the candidate's captured state into a fresh record (version 1).</summary>
         /// <param name="c">The admitted candidate.</param>
         internal Record(Candidate c)
@@ -383,6 +386,7 @@ internal sealed class RendererRegistry
             checkedPass = -1;
             checkedVersion = 0;
             startupCandidate = false;
+            retained = default;
             viewed = false;
         }
     }
@@ -603,6 +607,13 @@ internal sealed class RendererRegistry
 
     /// <summary>Whether the slot is a startup-hidden or retained-hidden candidate awaiting the startup claim; written with <see cref="SetStartupCandidate"/>.</summary>
     internal bool IsStartupCandidate(int slot) => _records[slot].startupCandidate;
+
+    /// <summary>
+    /// The slot's memo of its renderer's PC restoration history. The retained ledger (<c>PcRetainedDetails.HistoryAt</c>) is its only reader and writer;
+    /// the slot reset clears it with the record.
+    /// </summary>
+    /// <param name="slot">The slot.</param>
+    internal ref FuckThisCulling.PerfectCulling.PcRetainedDetails.SlotHandle RetainedHandle(int slot) => ref _records[slot].retained;
 
     /// <summary>Whether an unowned rigidbody, animator or legacy animation drives the slot (<see cref="CoverageClassifier.Owners.UnsupportedDriver"/>).</summary>
     internal bool HasUnsupportedDriver(int slot) => _records[slot].owners.UnsupportedDriver;

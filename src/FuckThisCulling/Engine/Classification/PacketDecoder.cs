@@ -100,6 +100,8 @@ internal sealed class PacketDecoder
     {
         if (sample.Present)
             sample.MarkGpuRepairs(_deltaCache);
+        // Settle the tiny-hole reset's deferred revisits against the packet this scan reads, so a held lane whose state does not change is not forced.
+        _deltaCache.ApplyTinyHoleRevisits(data);
         // A packet that does not carry this engine's mask layout (Read validates the length) is scanned in full.
         bool chain = sample.Present && _lastDecodedToken >= 0 && data.Length == sample.Words && data[sample.CompactWords] == (uint)_lastDecodedToken;
         bool used = false;

@@ -98,12 +98,12 @@ internal sealed class BehindFollowLanes
                     _pcFollow.EndFollowerClaim();
                 }
             }
-            _pcFollow.EndUncertain(r);
+            _pcFollow.EndUncertain(index, r);
             return;
         }
         if (state == 0)
         {
-            _pcFollow.EndUncertain(r);
+            _pcFollow.EndUncertain(index, r);
             return;
         }
         // Held outside (state 3) stays held; an owned state-2 entry is restored first and followed right after.
@@ -114,7 +114,8 @@ internal sealed class BehindFollowLanes
             return;
         // A casting detail inside the preserved-shadow radius is not followed: the follower's enabled=false would drop its shadow. The decision is made once
         // here; a followed detail the player later approaches stays shadowless until its lane state changes (the sweep walks owned entries only).
-        if (ShadowProxyController.CastsShadow(r.shadowCastingMode) && _shadows.InRadius(index, false))
+        // Both terms are pure, so the radius test goes first: a lane beyond the radius never pays the native shadowCastingMode read.
+        if (_shadows.InRadius(index, false) && ShadowProxyController.CastsShadow(r.shadowCastingMode))
             return;
         _pcFollow.Follow(index, r);
     }

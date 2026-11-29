@@ -188,12 +188,18 @@ internal sealed class UncertainFollowers
     /// renderers whose ownership was lost; there is no state cap, because only follow-eligible PC details reach here.
     /// </remarks>
     /// <param name="renderer">The uncertain detail.</param>
-    internal void FollowUncertain(Renderer renderer)
+    /// <param name="handle">The slot's history memo (<see cref="PcRetainedDetails.HistoryAt"/>); refreshed when this call creates the renderer's history.</param>
+    internal void FollowUncertain(Renderer renderer, ref PcRetainedDetails.SlotHandle handle)
     {
-        var snapshot = _gate.CurrentSnapshot;
-        if (renderer == null || snapshot == null || _owner.RetentionStopped || _followHeads.Count == 0 || _followTombstones.Contains(renderer))
+        if (renderer == null)
             return;
-        if (_owner.TryGetLive(renderer, out var active) && active.Follower)
+        var state = _owner.HistoryAt(ref handle, renderer);
+        // A live follower is already followed. Every guard below returns without effect too, so testing this first only saves their lookups; a renderer
+        // without history cannot be live.
+        if (state != null && _owner.TryGetLive(renderer, out var active) && active.Follower)
+            return;
+        var snapshot = _gate.CurrentSnapshot;
+        if (snapshot == null || _owner.RetentionStopped || _followHeads.Count == 0 || _followTombstones.Contains(renderer))
             return;
         // Engine-owned, externally hidden or inactive renderers are not drawn: nothing to hand back.
         if (!renderer.enabled || renderer.forceRenderingOff || !renderer.gameObject.activeInHierarchy || !_gate.CanDisable(renderer))
@@ -206,12 +212,12 @@ internal sealed class UncertainFollowers
         bool wanted = false;
         // No state cap: follower state is keyed by renderer and only renderers with a captured bake membership
         // (followHeads) reach here, so it is bounded by the follow-eligible PC detail population.
-        if (!_owner.TryGetHistory(renderer, out var state))
+        if (state == null)
         {
             if (!snapshot.Renderers.TryGetValue(renderer, out var baseline))
                 return;
             state = new RetainedDetail { Baseline = baseline, Follower = true };
-            _owner.SetHistory(renderer, state);
+            _owner.AddHistoryAt(renderer, state, ref handle);
         }
         // Lifecycle/ownership loss is permanent; an unclaimed startup-retained detail still belongs to startup retention.
         else if (!state.OwnEnabled || !state.OwnForced || !state.Transferred && !state.Follower)

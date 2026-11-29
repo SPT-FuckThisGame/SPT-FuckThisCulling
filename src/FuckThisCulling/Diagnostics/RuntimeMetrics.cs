@@ -309,6 +309,8 @@ internal sealed class RuntimeMetrics : IDisposable
         OtherNoOwned,
         /// <summary>Other-camera callbacks skipped because the camera's culling mask excluded the owned renderers.</summary>
         OtherMaskExcluded,
+        /// <summary>Other-camera callbacks skipped because the camera is an orthographic capture into a render texture.</summary>
+        OtherCaptureCamera,
         /// <summary>Prepare calls rejected because the camera was not the gameplay camera.</summary>
         PrepareWrongCamera,
         /// <summary>Prepare calls rejected because the engine was disposed.</summary>

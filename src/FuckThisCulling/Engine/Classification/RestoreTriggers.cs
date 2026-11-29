@@ -131,7 +131,10 @@ internal sealed class RestoreTriggers
     /// </summary>
     /// <param name="c">The camera about to render.</param>
     /// <param name="inclusiveStart">The metrics timestamp of the callback's start.</param>
-    /// <returns>The number of owned slots to restore, or -1 when the camera needs no restoration (not a game camera, nothing owned, or its mask excludes the eligible layers).</returns>
+    /// <returns>
+    /// The number of owned slots to restore, or -1 when the camera needs no restoration (not a game camera, nothing owned, its mask excludes the eligible
+    /// layers, or it is an orthographic capture into a render texture).
+    /// </returns>
     internal int BeginOtherCamera(Camera c, long inclusiveStart)
     {
         var metrics = Metrics;
@@ -156,6 +159,16 @@ internal sealed class RestoreTriggers
         if ((c.cullingMask & _registry.EligibleLayerMask) == 0)
         {
             metrics?.Add(RuntimeMetrics.Counter.OtherMaskExcluded);
+            if (metrics != null)
+                metrics.Elapsed(RuntimeMetrics.Counter.OtherCameraMs, inclusiveStart);
+            return -1;
+        }
+        // Orthographic render-texture cameras are data captures (heightmaps, minimaps), not views a player looks through. They see the same hidden set
+        // as Perfect Culling's global hides would give them, and restoring for them caused a full restore and paced re-hide every few seconds
+        // (WinterOutbreak's far-snow height capture).
+        if (c.orthographic && c.targetTexture != null)
+        {
+            metrics?.Add(RuntimeMetrics.Counter.OtherCaptureCamera);
             if (metrics != null)
                 metrics.Elapsed(RuntimeMetrics.Counter.OtherCameraMs, inclusiveStart);
             return -1;

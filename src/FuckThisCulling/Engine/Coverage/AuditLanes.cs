@@ -10,8 +10,9 @@ namespace FuckThisCulling.Engine;
 /// </summary>
 /// <remarks>
 /// A derived projection over the registry, the query boxes, the suppression ledger, the candidate table and the hide queue: <see cref="Sync"/> recomputes one
-/// slot's lane from them, and the engine calls it at every statement that changes any of those inputs for the slot. Lane membership before
-/// <see cref="Initialize"/> is empty and <see cref="Sync"/> does nothing until then.
+/// slot's lane from them, and the engine calls it at every statement that changes any of those inputs for the slot. The changed-lane loop of a consume
+/// batches that per lane: it changes the inputs through the <c>…Unsynced</c> mutators and calls <see cref="SyncQueried"/> once after the lane's last change.
+/// Lane membership before <see cref="Initialize"/> is empty and <see cref="Sync"/> does nothing until then.
 /// Slots are registry slot indices; nothing here stores a renderer. A slot is purged from every structure by <see cref="RemoveAudited"/> and
 /// <see cref="Wake"/> before its version changes, and <see cref="ResetSlot"/> clears what is left when a different renderer reuses it.
 /// Not thread-safe; main thread only.
@@ -246,7 +247,8 @@ internal sealed class AuditLanes
     {
         if (!_ready)
             return;
-        if (QualifiesForCold(slot))
+        bool audited = _audited.Contains(slot);
+        if (audited && QualifiesForCold(slot))
         {
             _fast.Remove(slot);
             ref var lane = ref _lanes[slot];
@@ -254,14 +256,37 @@ internal sealed class AuditLanes
             _schedule.Add(lane.node);
             return;
         }
-        var node = _lanes[slot].node;
-        if (_schedule.Contains(node))
+        PlaceOutsideCold(slot, audited);
+    }
+
+    /// <summary>
+    /// <see cref="Sync"/> for a slot whose query box is valid (<c>QueryBoxes.Valid(slot) == 1</c>). A valid box has a query, so
+    /// <see cref="QualifiesForCold"/> is false whatever the other inputs are, and the slot is placed exactly as <see cref="Sync"/> places it. The caller
+    /// guarantees the box is valid and stays valid until the call; the changed-lane loop of a consume checks that before it classifies a lane.
+    /// </summary>
+    /// <param name="slot">A registry slot with a valid query box.</param>
+    internal void SyncQueried(int slot)
+    {
+        if (!_ready)
+            return;
+        PlaceOutsideCold(slot, _audited.Contains(slot));
+    }
+
+    // The non-cold half of Sync: leaves the schedule when the slot is in it (a promotion when it stays audited), then joins or leaves the fast lane. The
+    // schedule's count bounds the node read, so a consume with an empty cold lane never touches the per-slot lane record.
+    private void PlaceOutsideCold(int slot, bool audited)
+    {
+        if (_schedule.Count != 0)
         {
-            _schedule.Remove(node);
-            if (_audited.Contains(slot) && !_registry.IsRetired(slot))
-                RuntimeMeasurement.Active?.Add(RuntimeMetrics.Counter.ColdRecoveryPromotions);
+            var node = _lanes[slot].node;
+            if (_schedule.Contains(node))
+            {
+                _schedule.Remove(node);
+                if (audited && !_registry.IsRetired(slot))
+                    RuntimeMeasurement.Active?.Add(RuntimeMetrics.Counter.ColdRecoveryPromotions);
+            }
         }
-        if (!_audited.Contains(slot) || _registry.IsRetired(slot))
+        if (!audited || _registry.IsRetired(slot))
         {
             _fast.Remove(slot);
             return;
@@ -290,6 +315,7 @@ internal sealed class AuditLanes
             Sync(slot);
     }
 
+    // Evaluated for an audited slot only: Sync reads the audit membership once and passes the verdict on.
     private bool QualifiesForCold(int slot)
     {
         // Driver liveness is cached during registration/rebind/full refresh.
@@ -299,7 +325,7 @@ internal sealed class AuditLanes
         // drawing. Stale membership only delays savings; joining a new sibling
         // group waits for the scheduled full check like any cold entry.
         var registry = _registry;
-        return _policy.Enabled && _audited.Contains(slot) && registry.IsDynamic(slot) && !registry.IsRetired(slot) && !registry.AttachedToPlayer(slot) && !_lanes[slot].wake &&
+        return _policy.Enabled && registry.IsDynamic(slot) && !registry.IsRetired(slot) && !registry.AttachedToPlayer(slot) && !_lanes[slot].wake &&
             _lanes[slot].unsupportedDriver && registry.LacksMappedOwners(slot) &&
             _boxes.Valid(slot) == 0 && !_ledger.IsOwned(slot) && !_hideQueue.IsPending(slot) && !_candidates.IsDesired(slot) && !_candidates.IsWaiting(slot) && !_hideQueue.IsRetry(slot) && !_candidates.IsAdmitted(slot) && _candidates.OccludedSamples(slot) == 0;
     }

@@ -13,7 +13,8 @@ namespace FuckThisCulling.Engine;
 /// <remarks>
 /// <para>
 /// The per-slot proof state itself lives in <see cref="CandidateTable"/>; this component writes it at the statement positions the engine wrote the former
-/// entry fields at, and keeps the <see cref="HeldMask"/> and the <see cref="AuditLanes"/> in step after every desired or waiting change. It enqueues
+/// entry fields at, and keeps the <see cref="HeldMask"/> and the <see cref="AuditLanes"/> in step after every desired or waiting change (the changed-lane
+/// loop of a consume uses the <c>…Unsynced</c> variants and syncs the audit lane once per lane). It enqueues
 /// admitted slots through <see cref="HideScheduler"/> and never applies a hide itself. The caller owns the frame budget and the hold flag: it begins the
 /// shared frame budget, skips <see cref="Drain"/> while new occlusion is held and decides what a policy change restores.
 /// </para>
@@ -155,20 +156,38 @@ internal sealed class ConfirmationPolicy
     /// <param name="slot">The slot.</param>
     internal void AddDesired(int slot)
     {
+        if (AddDesiredUnsynced(slot))
+            _auditLanes.Sync(slot);
+    }
+
+    /// <summary><see cref="AddDesired"/> without the audit-lane sync, which the caller owes after the slot's last change (<see cref="AuditLanes.SyncQueried"/>). The held mask is synced.</summary>
+    /// <param name="slot">The slot.</param>
+    /// <returns>False (and no change) when the slot was already desired.</returns>
+    internal bool AddDesiredUnsynced(int slot)
+    {
         if (!_candidates.AddDesired(slot))
-            return;
+            return false;
         _heldMask.Sync(slot);
-        _auditLanes.Sync(slot);
+        return true;
     }
 
     /// <summary>Withdraws the desired mark of a slot and syncs the held mask and the audit lane. No-op when it is not desired.</summary>
     /// <param name="slot">The slot.</param>
     internal void RemoveDesired(int slot)
     {
+        if (RemoveDesiredUnsynced(slot))
+            _auditLanes.Sync(slot);
+    }
+
+    /// <summary><see cref="RemoveDesired"/> without the audit-lane sync, which the caller owes after the slot's last change. The held mask is synced.</summary>
+    /// <param name="slot">The slot.</param>
+    /// <returns>False (and no change) when the slot was not desired.</returns>
+    internal bool RemoveDesiredUnsynced(int slot)
+    {
         if (!_candidates.RemoveDesired(slot))
-            return;
+            return false;
         _heldMask.Sync(slot);
-        _auditLanes.Sync(slot);
+        return true;
     }
 
     /// <summary>
@@ -178,27 +197,49 @@ internal sealed class ConfirmationPolicy
     /// <param name="slot">The slot.</param>
     internal void AddWaiting(int slot)
     {
-        var candidates = _candidates;
-        if (candidates.IsWaiting(slot) || candidates.IsAdmitted(slot))
+        if (!CanStartWaiting(slot))
             return;
+        StartWaiting(slot, Time.frameCount, Metrics);
+        _auditLanes.Sync(slot);
+    }
+
+    /// <summary>
+    /// <see cref="AddWaiting"/> for the changed-lane loop: no audit-lane sync (the caller owes it after the slot's last change) and the consume's frame
+    /// number and capture handed in, so a lane does not read <c>Time.frameCount</c> and the active capture itself.
+    /// </summary>
+    /// <param name="slot">The slot.</param>
+    /// <param name="frame">The current <c>Time.frameCount</c>, stamped as the proof's start frame.</param>
+    /// <param name="metrics">The active capture, or null; it must be <see cref="RuntimeMeasurement.Active"/>.</param>
+    internal void AddWaitingUnsynced(int slot, int frame, RuntimeMetrics metrics)
+    {
+        if (CanStartWaiting(slot))
+            StartWaiting(slot, frame, metrics);
+    }
+
+    private bool CanStartWaiting(int slot) => !_candidates.IsWaiting(slot) && !_candidates.IsAdmitted(slot);
+
+    private void StartWaiting(int slot, int frame, RuntimeMetrics metrics)
+    {
+        var candidates = _candidates;
         int required = Math.Max(1, _effectiveConfirmationQueries);
         candidates.EnqueueWaiting(slot, required);
-        candidates.SetCensusProofStartFrame(slot, Time.frameCount);
-        var metrics = Metrics;
+        candidates.SetCensusProofStartFrame(slot, frame);
         if (metrics != null)
             candidates.SetMetricProof(slot, metrics.Id, metrics.CurrentFrame);
         candidates.SetOccludedSamples(slot, _validConfirmationSample ? 1 : 0);
-        _auditLanes.Sync(slot);
     }
 
     /// <summary>Cancels the confirmation of a slot, wherever it stands in the FIFO, and syncs the audit lane. No-op when it is not waiting.</summary>
     /// <param name="slot">The slot.</param>
     internal void RemoveWaiting(int slot)
     {
-        if (!_candidates.DequeueWaiting(slot))
-            return;
-        _auditLanes.Sync(slot);
+        if (_candidates.DequeueWaiting(slot))
+            _auditLanes.Sync(slot);
     }
+
+    /// <summary><see cref="RemoveWaiting"/> without the audit-lane sync, which the caller owes after the slot's last change.</summary>
+    /// <param name="slot">The slot.</param>
+    internal void RemoveWaitingUnsynced(int slot) => _candidates.DequeueWaiting(slot);
 
     /// <summary>Restarts the proof of every desired slot: a rejected pose breaks the temporal proof, not registry membership. Clears the pending request.</summary>
     internal void ReconfirmDesired()

@@ -49,7 +49,10 @@ try
     for(int token=401;token<=407;token++){KitSet(fake,"token",token);Consume(1);}Check(KitOwned(engine,0),"eight distinct accepted tokens admit");
     KitRestoreAll(engine);KitSet(KitConfirmation(engine),"_classificationInvalid",true);KitSet(fake,"token",408);Consume(1);Check(!KitOwned(engine,0)&&KitOccludedSamples(engine,0)==1,"invalidated view restarts proof");
     KitSet(engine,"_retained",null);KitSet(stable,"_typedValue",1);KitCall(KitConfirmation(engine),"ResetClassification");Consume(1);KitSet(KitRegistry(engine),"_eligibleLayerMask",1);other.cullingMask=1<<28;
-    KitCall(engine,"PreCull",other);Check(KitOwned(engine,0),"disjoint ambient layer cannot trigger world restoration");other.cullingMask=1;KitCall(engine,"PreCull",other);Check(!KitOwned(engine,0),"overlapping camera retains fail-open restoration");
+    KitCall(engine,"PreCull",other);Check(KitOwned(engine,0),"disjoint ambient layer cannot trigger world restoration");other.cullingMask=1;
+    var captureTarget=new RenderTexture(16,16,0);other.targetTexture=captureTarget;other.orthographic=true;KitCall(engine,"PreCull",other);Check(KitOwned(engine,0),"orthographic render-texture capture camera cannot trigger world restoration");
+    other.orthographic=false;KitCall(engine,"PreCull",other);Check(!KitOwned(engine,0),"overlapping perspective render-texture camera retains fail-open restoration");
+    other.targetTexture=null;UnityEngine.Object.DestroyImmediate(captureTarget);
     var matrix=Matrix4x4.Perspective(60,1.8f,.03f,10000);var render=matrix;render.m02=1.8f/2340;render.m12=-1.8f/1264;
     var helper=KitPartType(assembly,"StableProjection").GetMethod("StableQueryProjection",BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic);
     Matrix4x4 Stable(Matrix4x4 actual,Matrix4x4 original)=>(Matrix4x4)helper.Invoke(null,new object[]{actual,original,2340,1264});

@@ -411,11 +411,18 @@ internal sealed class RendererSuppression
         _registry.SetStartupCandidate(slot, false);
         if (_gate == null || _ledger.IsOwned(slot) || _boxes.Valid(slot) != 1 || r == null)
             return;
-        if (!(candidate && _gate.ClaimStartupHidden(r)) && !_gate.Retained.ClaimRetainedHidden(r))
+        if (!(candidate && _gate.ClaimStartupHidden(r)))
         {
-            // Eligible visible details enter ordinary Hi-Z ownership, not retained PC control.
-            _gate.Retained.ReleaseRetainedVisible(r);
-            return;
+            var retained = _gate.Retained;
+            // A renderer without PC history is never live, so neither call below could claim or adopt anything.
+            if (retained.HistoryAt(ref _registry.RetainedHandle(slot), r) == null)
+                return;
+            if (!retained.ClaimRetainedHidden(r))
+            {
+                // Eligible visible details enter ordinary Hi-Z ownership, not retained PC control.
+                retained.ReleaseRetainedVisible(r);
+                return;
+            }
         }
         _writer.SetStartupDisabled(slot, !r.enabled);
         _writer.SetStartupForced(slot, r.forceRenderingOff);

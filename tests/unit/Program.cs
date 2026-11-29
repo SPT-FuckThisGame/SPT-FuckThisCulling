@@ -26,6 +26,7 @@ internal static class Program
         {
             Group(DeltaCacheTests.Randomized);
             Group(DeltaCacheTests.TinyHoles);
+            Group(DeltaCacheTests.TinyHoleResetRevisits);
             Group(DeltaCacheTests.OwnedOutsideFlips);
             Group(DeltaCacheTests.BehindLanes);
             Group(DeltaCacheTests.VisibleReasons);

@@ -77,6 +77,25 @@ internal sealed class PcRetainedDetails
         internal List<RetainedSource> Sources = EmptySources;
     }
 
+    /// <summary>
+    /// One slot's memo of its renderer's restoration-history record (null when the renderer has none), so the engine's per-lane hot paths skip the
+    /// <c>Dictionary&lt;Renderer,...&gt;</c> lookup. The engine stores it per slot (<see cref="FuckThisCulling.Engine.RendererRegistry.RetainedHandle(int)"/>); the ledger resolves and validates it.
+    /// </summary>
+    /// <remarks>
+    /// Valid only while <see cref="Owner"/> is the resolving ledger and <see cref="Epoch"/> equals its history epoch. The default value is never valid (epochs start at 1).
+    /// </remarks>
+    internal struct SlotHandle
+    {
+        /// <summary>The ledger that resolved <see cref="Record"/>; a gate swapped under the engine invalidates the memo.</summary>
+        internal PcRetainedDetails Owner;
+
+        /// <summary>The ledger's history epoch when <see cref="Record"/> was resolved.</summary>
+        internal int Epoch;
+
+        /// <summary>The renderer's history record at <see cref="Epoch"/>; null when it had none.</summary>
+        internal RetainedDetail Record;
+    }
+
     #endregion
 
     private readonly PcGeometryGate _gate;
@@ -86,6 +105,8 @@ internal sealed class PcRetainedDetails
     private Dictionary<Renderer, RetainedDetail> _retainedDetails = [];
     // Keep restoration provenance after fail-open, relinquishment and engine transfer.
     private Dictionary<Renderer, RetainedDetail> _retainedHistory = [];
+    // Bumped whenever a history entry is added for a renderer other than through AddHistoryAt, replaced or cleared; a SlotHandle resolved under an older epoch is stale.
+    private int _historyEpoch = 1;
     // Entries both ledgers were last presized for; Clear keeps a Dictionary's buckets, so it stays valid across boundaries and a smaller population never rebuilds.
     private int _ledgerCapacity;
     private readonly List<Renderer> _retainedOrder = [];
@@ -177,10 +198,39 @@ internal sealed class PcRetainedDetails
     /// <param name="state">The history record when found.</param>
     internal bool TryGetHistory(Renderer renderer, out RetainedDetail state) => _retainedHistory.TryGetValue(renderer, out state);
 
-    /// <summary>Adds or replaces restoration provenance.</summary>
+    /// <summary>
+    /// Resolves the renderer's restoration-history record through the slot's memo: a dictionary lookup only when the memo is stale. Live records always have
+    /// history (the ledger adds both together), so a null result also means the renderer is not live.
+    /// </summary>
+    /// <param name="handle">The slot's memo; refreshed when stale.</param>
+    /// <param name="renderer">The slot's non-null renderer.</param>
+    /// <returns>The history record, or null when the renderer has none.</returns>
+    internal RetainedDetail HistoryAt(ref SlotHandle handle, Renderer renderer)
+    {
+        if (!ReferenceEquals(handle.Owner, this) || handle.Epoch != _historyEpoch)
+        {
+            _retainedHistory.TryGetValue(renderer, out var record);
+            handle.Owner = this;
+            handle.Epoch = _historyEpoch;
+            handle.Record = record;
+        }
+        return handle.Record;
+    }
+
+    /// <summary>
+    /// Adds restoration provenance for a renderer that has none and refreshes the creating slot's memo. The one history writer that does not bump the epoch:
+    /// only the follower creation path calls it, with the handle of the slot that owns the renderer, so every other slot's memo of this renderer stays valid.
+    /// </summary>
     /// <param name="renderer">The renderer.</param>
     /// <param name="state">Its provenance record.</param>
-    internal void SetHistory(Renderer renderer, RetainedDetail state) => _retainedHistory[renderer] = state;
+    /// <param name="handle">The creating slot's memo.</param>
+    internal void AddHistoryAt(Renderer renderer, RetainedDetail state, ref SlotHandle handle)
+    {
+        _retainedHistory[renderer] = state;
+        handle.Owner = this;
+        handle.Epoch = _historyEpoch;
+        handle.Record = state;
+    }
 
     /// <summary>True while any live record is a startup-retained detail rather than a follower.</summary>
     internal bool HasLiveStartupDetail()
@@ -273,6 +323,7 @@ internal sealed class PcRetainedDetails
         };
         _retainedDetails.Add(renderer, state);
         _retainedHistory[renderer] = state;
+        _historyEpoch++;
         _retainedOrder.Add(renderer);
         _readiness.NoteStartupRetained();
         _gate.RecordHandoffOutcome(renderer, "retained");
@@ -602,23 +653,29 @@ internal sealed class PcRetainedDetails
     /// <summary>
     /// True while the gate holds this renderer in a way the off-screen behind path must not take over: startup-retained (seed baseline accounting,
     /// suspend/resume semantics), or an uncertain follower that is currently HIDDEN by PC desired visibility (it needs nothing). A follower that leaves
-    /// the renderer drawn is releasable (<see cref="TryReleaseDrawnFollower"/>).
+    /// the renderer drawn is releasable (<see cref="TryReleaseDrawnFollower"/>). Resolves the history through the slot's memo; the native flags are read
+    /// only for a follower, whose hidden-ness is the answer.
     /// </summary>
-    /// <param name="renderer">The renderer.</param>
-    internal bool ControlsDetail(Renderer renderer)
+    /// <param name="handle">The slot's memo.</param>
+    /// <param name="renderer">The slot's renderer.</param>
+    internal bool ControlsDetailAt(ref SlotHandle handle, Renderer renderer)
     {
         if (renderer == null)
             return false;
-        if (_retainedDetails.TryGetValue(renderer, out var active))
-            return !active.Follower || !renderer.enabled || renderer.forceRenderingOff;
-        return _retainedHistory.TryGetValue(renderer, out var state) && state.Follower && state.Uncertain && !state.Transferred &&
-            (!renderer.enabled || renderer.forceRenderingOff);
+        var state = HistoryAt(ref handle, renderer);
+        // No history means not live either, so neither branch below could hold.
+        if (state == null)
+            return false;
+        // A live and a history-only uncertain follower both answer with hidden-ness.
+        if (state.Follower && state.Uncertain && !state.Transferred)
+            return !renderer.enabled || renderer.forceRenderingOff;
+        return _retainedDetails.TryGetValue(renderer, out var active) && (!active.Follower || !renderer.enabled || renderer.forceRenderingOff);
     }
 
     /// <summary>
     /// Hands a DRAWN uncertain follower to the engine: the follow request ends exactly as for a Hi-Z decision (<see cref="EndUncertain"/>: no flag written
     /// while drawn, baseline untouched, state Transferred, removed from the live set), so the engine's Hide is the only owner. The engine hands the renderer
-    /// back through <see cref="FollowUncertain"/> after its restore.
+    /// back through <see cref="FollowUncertainAt"/> after its restore.
     /// </summary>
     /// <param name="renderer">The renderer.</param>
     /// <returns>False for hidden, startup or unfollowed renderers.</returns>
@@ -800,9 +857,26 @@ internal sealed class PcRetainedDetails
     /// <param name="renderer">The renderer.</param>
     internal void EndUncertain(Renderer renderer) => _followers.EndUncertain(renderer);
 
+    /// <summary>
+    /// <see cref="EndUncertain"/> for a slot's renderer: the history is resolved through the slot's memo, so a renderer that never followed (or whose follow
+    /// already ended) costs no dictionary lookup.
+    /// </summary>
+    /// <param name="handle">The slot's memo.</param>
+    /// <param name="renderer">The slot's renderer.</param>
+    internal void EndUncertainAt(ref SlotHandle handle, Renderer renderer)
+    {
+        if (renderer == null)
+            return;
+        var state = HistoryAt(ref handle, renderer);
+        if (state == null || !state.Follower || state.Transferred)
+            return;
+        _followers.EndUncertain(renderer);
+    }
+
     /// <summary>Hi-Z reported an unowned <see cref="PcGeometryGate.CanDisable"/> detail uncertain/outside: live PC desired visibility decides it.</summary>
-    /// <param name="renderer">The renderer.</param>
-    internal void FollowUncertain(Renderer renderer) => _followers.FollowUncertain(renderer);
+    /// <param name="handle">The slot's memo; refreshed when the follow creates the renderer's history.</param>
+    /// <param name="renderer">The slot's renderer.</param>
+    internal void FollowUncertainAt(ref SlotHandle handle, Renderer renderer) => _followers.FollowUncertain(renderer, ref handle);
 
     #endregion
 
@@ -965,6 +1039,7 @@ internal sealed class PcRetainedDetails
     {
         _retainedDetails.Clear();
         _retainedHistory.Clear();
+        _historyEpoch++;
         _retainedOrder.Clear();
         _retainedRefresh = null;
         _retainedGroupCounter = null;

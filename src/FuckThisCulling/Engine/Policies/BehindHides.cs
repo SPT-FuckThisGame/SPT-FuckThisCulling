@@ -71,7 +71,7 @@ internal sealed class BehindHides
     /// <param name="registry">The slot registry the lane eligibility and the version stamp read.</param>
     /// <param name="boxes">The query boxes whose validity gates every lane and candidate.</param>
     /// <param name="ledger">The suppression ledger; a slot the engine owns is never a new candidate.</param>
-    /// <param name="gate">The PC gate whose <c>Retained.ControlsDetail</c> excludes startup-retained details and hidden followers; null when the engine has no gate.</param>
+    /// <param name="gate">The PC gate whose <c>Retained.ControlsDetailAt</c> excludes startup-retained details and hidden followers; null when the engine has no gate.</param>
     internal BehindHides(PluginSettings settings, RendererRegistry registry, QueryBoxes boxes, SuppressionLedger ledger, PcGeometryGate gate)
     {
         _settings = settings;
@@ -274,7 +274,7 @@ internal sealed class BehindHides
         var renderer = _registry.Renderer(slot);
         if (renderer == null || _boxes.Valid(slot) != 1)
             return false;
-        return _gate == null || !_gate.Retained.ControlsDetail(renderer);
+        return _gate == null || !_gate.Retained.ControlsDetailAt(ref _registry.RetainedHandle(slot), renderer);
     }
 
     #endregion

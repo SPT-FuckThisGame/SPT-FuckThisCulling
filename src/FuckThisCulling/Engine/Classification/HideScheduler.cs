@@ -153,18 +153,30 @@ internal sealed class HideScheduler
     /// <param name="slot">A registry slot.</param>
     internal void QueueHide(int slot)
     {
+        if (QueueHideUnsynced(slot, RuntimeMeasurement.Active))
+            _auditLanes.Sync(slot);
+    }
+
+    /// <summary>
+    /// <see cref="QueueHide"/> without the audit-lane sync, which the caller owes after the slot's last change (<see cref="AuditLanes.SyncQueried"/>), and with
+    /// the active capture handed in, so the changed-lane loop reads it once per consume.
+    /// </summary>
+    /// <param name="slot">A registry slot.</param>
+    /// <param name="metrics">The active capture, or null; it must be <see cref="RuntimeMeasurement.Active"/>.</param>
+    /// <returns>True when the slot was queued.</returns>
+    internal bool QueueHideUnsynced(int slot, RuntimeMetrics metrics)
+    {
         if (_queue.IsPending(slot) || _ledger.IsOwned(slot) || _queue.IsRetry(slot) || !_candidates.IsDesired(slot) || !_candidates.IsAdmitted(slot))
-            return;
+            return false;
         if (_deltaCache != null && _deltaCache.GetRawState(slot) == 3)
-            return;
+            return false;
         _queue.EnqueuePending(slot, _guards.Generation, _registry.Version(slot));
-        var metrics = RuntimeMeasurement.Active;
         if (metrics != null)
         {
             _queue.SetMetricEnqueue(slot, metrics.Id, metrics.CurrentFrame);
             metrics.Add(RuntimeMetrics.Counter.HideQueued);
         }
-        _auditLanes.Sync(slot);
+        return true;
     }
 
     /// <summary>Removes a queued slot, counting it as cancelled or, when the pump popped it, as dequeued. Does nothing for a slot that is not queued.</summary>
@@ -172,11 +184,21 @@ internal sealed class HideScheduler
     /// <param name="dequeued">True when the pump is dequeuing the slot rather than a purge cancelling it.</param>
     internal void CancelHide(int slot, bool dequeued = false)
     {
+        if (CancelHideUnsynced(slot, dequeued))
+            _auditLanes.Sync(slot);
+    }
+
+    /// <summary><see cref="CancelHide"/> without the audit-lane sync, which the caller owes after the slot's last change.</summary>
+    /// <param name="slot">A registry slot.</param>
+    /// <param name="dequeued">True when the pump is dequeuing the slot rather than a purge cancelling it.</param>
+    /// <returns>True when the slot was queued and has been removed.</returns>
+    internal bool CancelHideUnsynced(int slot, bool dequeued = false)
+    {
         if (!_queue.IsPending(slot))
-            return;
+            return false;
         RuntimeMeasurement.Active?.Add(dequeued ? RuntimeMetrics.Counter.HideDequeued : RuntimeMetrics.Counter.HideCancelled);
         _queue.RemovePending(slot);
-        _auditLanes.Sync(slot);
+        return true;
     }
 
     /// <summary>Cancels every queued hide, oldest first.</summary>
@@ -303,10 +325,17 @@ internal sealed class HideScheduler
     /// <param name="slot">A registry slot.</param>
     internal void RemoveRetry(int slot)
     {
-        if (!_queue.RemoveRetry(slot, _registry.Kind(slot)))
-            return;
-        _auditLanes.Sync(slot);
+        if (RemoveRetryUnsynced(slot))
+            _auditLanes.Sync(slot);
     }
+
+    /// <summary>
+    /// <see cref="RemoveRetry"/> without the audit-lane sync, which the caller owes after the slot's last change. The retry flag is tested before the slot's
+    /// kind is read, so a slot that is not retrying never touches its registry record.
+    /// </summary>
+    /// <param name="slot">A registry slot.</param>
+    /// <returns>True when the slot was retrying and has been removed.</returns>
+    internal bool RemoveRetryUnsynced(int slot) => _queue.IsRetry(slot) && _queue.RemoveRetry(slot, _registry.Kind(slot));
 
     private void AddRetry(int slot)
     {

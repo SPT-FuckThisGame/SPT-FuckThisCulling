@@ -159,12 +159,14 @@ internal sealed class PcFollowLanes
             return;
         }
         _budget--;
-        _gate.Retained.FollowUncertain(renderer);
+        _gate.Retained.FollowUncertainAt(ref _registry.RetainedHandle(slot), renderer);
     }
 
     /// <summary>Hi-Z decided (visible, or occluded without an engine claim): the follow ends and the engine lane owns the renderer.</summary>
+    /// <remarks>A renderer that never followed, or whose follow already ended, is answered from the slot's history memo without a dictionary lookup.</remarks>
+    /// <param name="slot">The slot.</param>
     /// <param name="renderer">The slot's renderer.</param>
-    internal void EndUncertain(Renderer renderer) => _gate.Retained.EndUncertain(renderer);
+    internal void EndUncertain(int slot, Renderer renderer) => _gate.Retained.EndUncertainAt(ref _registry.RetainedHandle(slot), renderer);
 
     /// <summary>Opens the bracket in which the engine claims a follower-hidden detail's hide as its own. Pair with <see cref="EndFollowerClaim"/> in a finally.</summary>
     internal void BeginFollowerClaim() => _gate.Retained.BeginFollowerClaim();

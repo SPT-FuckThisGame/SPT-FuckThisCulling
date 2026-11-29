@@ -122,6 +122,8 @@ void GateHold(object engine,MeshRenderer renderer,bool follower)
     KitSet(state,"Baseline",baseline);KitSet(state,"ExpectedEnabled",true);KitSet(state,"ExpectedForced",false);KitSet(state,"Follower",follower);KitSet(state,"Uncertain",follower);
     if(follower){((List<Renderer>)KitGet(gate,"Retained._followers._followOrder")).Add(renderer);KitSet(state,"InFollowOrder",true);}
     ((System.Collections.IDictionary)KitGet(gate,"Retained._retainedDetails")).Add(renderer,state);((System.Collections.IDictionary)KitGet(gate,"Retained._retainedHistory")).Add(renderer,state);
+    // The engine's per-slot history memos are valid only for the ledger's history epoch; this direct injection bypasses the ledger's writers.
+    KitSet(gate,"Retained._historyEpoch",(int)KitGet(gate,"Retained._historyEpoch")+1);
     KitCall(KitGet(gate,"Retained"),"ApplyRetainedVisibility",renderer,false);
 }
 // Three engine-owned hides plus one gate-held follower (as DisabledLodCpuFixture "gate mix"): the gate hold counts as the fourth hidden member.

@@ -148,6 +148,8 @@ void GateHold(object engine,MeshRenderer renderer,bool follower)
     KitSet(state,"Baseline",baseline);KitSet(state,"ExpectedEnabled",true);KitSet(state,"ExpectedForced",false);KitSet(state,"Follower",follower);KitSet(state,"Uncertain",follower);
     if(follower){((List<Renderer>)KitGet(gate,"Retained._followers._followOrder")).Add(renderer);KitSet(state,"InFollowOrder",true);}
     ((System.Collections.IDictionary)KitGet(gate,"Retained._retainedDetails")).Add(renderer,state);((System.Collections.IDictionary)KitGet(gate,"Retained._retainedHistory")).Add(renderer,state);
+    // The engine's per-slot history memos are valid only for the ledger's history epoch; this direct injection bypasses the ledger's writers.
+    KitSet(gate,"Retained._historyEpoch",(int)KitGet(gate,"Retained._historyEpoch")+1);
     KitCall(RetainedOf(gate),"ApplyRetainedVisibility",renderer,false);
 }
 // A snippet cannot declare an IPcGateHoldObserver, so the order of the gate's hold callbacks against the native writes is observed through
