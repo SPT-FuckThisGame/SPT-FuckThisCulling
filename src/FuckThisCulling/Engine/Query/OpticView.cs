@@ -171,6 +171,12 @@ internal sealed class OpticView
     /// <summary>Whether the optic is live or was left less than the exit hold ago, so packets that carry no optic merge stay reveal-only.</summary>
     internal bool OpticHoldActive => _opticLive || Time.unscaledTime < _opticExitHoldUntil;
 
+    /// <summary>
+    /// Whether the optic rendered in the last observed frame with its Hi-Z resources built, so its view is served by optic-merged packets and the optic camera renders
+    /// without a restore.
+    /// </summary>
+    internal bool Served => _opticLive && _opticCommands != null;
+
     private static RuntimeMetrics Metrics => RuntimeMeasurement.Active;
 
     #endregion

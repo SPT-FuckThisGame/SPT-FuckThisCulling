@@ -417,6 +417,8 @@ internal sealed class RuntimeMetrics : IDisposable
         OwnerHooksAbsorbed,
         /// <summary>Owners released from their quiet period into the inspection queue, by going hook-free or by the maximum-wait cap.</summary>
         OwnerQuietReleased,
+        /// <summary>Other-camera callbacks skipped because the camera is a COTI thermal clone whose view the current hidden set already serves; appended last to keep the CSV column order.</summary>
+        OtherSharedView,
         /// <summary>Number of counters; not a counter itself and never written as a column.</summary>
         Count
     }

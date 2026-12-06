@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using FuckThisCulling.Diagnostics;
+using FuckThisCulling.Interop;
 using UnityEngine;
 
 namespace FuckThisCulling.Engine;
@@ -22,7 +23,7 @@ internal sealed class RetainedConsumeEntry
     /// <summary>The engine-root operations the entry needs. Built once by the root constructor; no member allocates per call.</summary>
     internal readonly struct RootSeams
     {
-        /// <summary>The gameplay camera the engine prepared; read only to describe a stale restore.</summary>
+        /// <summary>The gameplay camera the engine prepared; read to describe a stale restore and to recognize cameras that share its view.</summary>
         internal readonly Func<Camera> GameplayCamera;
         /// <summary>Whether the engine's diagnostic channel still has lines left.</summary>
         internal readonly Func<bool> DiagnosticAvailable;
@@ -59,6 +60,7 @@ internal sealed class RetainedConsumeEntry
     private readonly ConfirmationPolicy _confirmation;
     private readonly EngineStatistics _statistics;
     private readonly RootSeams _seams;
+    private readonly CotiThermalViews _cotiViews = new();
     // The armed churn trace (null when none is armed) and the slot it classifies lanes of while a retained result decodes.
     private ChurnTrace _trace;
     private QuerySlot _traceSlot;
@@ -212,8 +214,8 @@ internal sealed class RetainedConsumeEntry
     #region Other cameras
 
     /// <summary>
-    /// A camera that is not the gameplay camera renders: the engine's ownership is restored for it unless it is a supported optic, a non-game camera or one whose
-    /// culling mask excludes the eligible layers.
+    /// A camera that is not the gameplay camera renders: the engine's ownership is restored for it unless it is a supported optic, a non-game camera, one whose
+    /// culling mask excludes the eligible layers, or a COTI thermal clone whose view the current hidden set already serves (<see cref="CotiThermalViews"/>).
     /// </summary>
     /// <param name="c">The rendering camera.</param>
     internal void OtherCamera(Camera c)
@@ -226,6 +228,12 @@ internal sealed class RetainedConsumeEntry
         int count = _consumer.BeginOtherCamera(c, inclusiveStart);
         if (count < 0)
             return;
+        if (_cotiViews.SharesView(c, _seams.GameplayCamera(), _optic.Served))
+        {
+            metrics?.Add(RuntimeMetrics.Counter.OtherSharedView);
+            metrics?.Elapsed(RuntimeMetrics.Counter.OtherCameraMs, inclusiveStart);
+            return;
+        }
         long start = Stopwatch.GetTimestamp();
         if (!ReferenceEquals(_diagnosticRestoringCamera, c) && _seams.DiagnosticAvailable())
         {
